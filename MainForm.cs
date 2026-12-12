@@ -39,7 +39,7 @@ sealed class MainForm : Form
     readonly Computer pc = new() { IsMotherboardEnabled = true, IsCpuEnabled = true, IsGpuEnabled = false };
     WebView2? web; // only while the window is open: in the tray it is unloaded (~400 MB of browser processes)
     readonly System.Windows.Forms.Timer timer = new() { Interval = 2000 };
-    readonly NotifyIcon tray = new() { Text = "RgbFanControl" };
+    readonly NotifyIcon tray = new() { Text = "Pulse" };
     readonly bool admin = new WindowsPrincipal(WindowsIdentity.GetCurrent()).IsInRole(WindowsBuiltInRole.Administrator);
     readonly List<ISensor> temps = [];
     readonly List<Fan> fans = [];
@@ -78,7 +78,7 @@ sealed class MainForm : Form
     {
         this.startHidden = startHidden;
         if (startHidden) WindowState = FormWindowState.Minimized; // no flash at logon; OnShown hides it to the tray
-        Text = "RgbFanControl";
+        Text = "Pulse";
         Size = new Size(1280, 860);
         MinimumSize = new Size(1000, 680);
         StartPosition = FormStartPosition.CenterScreen;
@@ -155,9 +155,9 @@ sealed class MainForm : Form
             ApplyPreset(id);
             SendInit();
             Tick();
-            tray.ShowBalloonTip(1500, "RgbFanControl", "Профиль: " + PresetName(id), ToolTipIcon.None);
+            tray.ShowBalloonTip(1500, "Pulse", "Профиль: " + PresetName(id), ToolTipIcon.None);
         }
-        catch (Exception e) { tray.ShowBalloonTip(3000, "RgbFanControl", e.Message, ToolTipIcon.Error); }
+        catch (Exception e) { tray.ShowBalloonTip(3000, "Pulse", e.Message, ToolTipIcon.Error); }
     }
 
     sealed class DarkMenu() : ToolStripProfessionalRenderer(new DarkColors())
@@ -221,7 +221,7 @@ sealed class MainForm : Form
         }
         catch (Exception e)
         {
-            if (web == this.web) MessageBox.Show("Не удалось запустить интерфейс (WebView2): " + e.Message, "RgbFanControl");
+            if (web == this.web) MessageBox.Show("Не удалось запустить интерфейс (WebView2): " + e.Message, "Pulse");
         }
     }
 
@@ -274,7 +274,7 @@ sealed class MainForm : Form
     /// <summary>Settings + screen library into one zip, e.g. before reinstalling Windows.</summary>
     void Backup()
     {
-        using var dlg = new SaveFileDialog { Filter = "Копия RgbFanControl (*.zip)|*.zip", FileName = $"RgbFanControl {DateTime.Now:yyyy-MM-dd}.zip" };
+        using var dlg = new SaveFileDialog { Filter = "Копия Pulse (*.zip)|*.zip", FileName = $"Pulse {DateTime.Now:yyyy-MM-dd}.zip" };
         if (dlg.ShowDialog(this) != DialogResult.OK) return;
         Save();
         using (var zip = new ZipArchive(File.Create(dlg.FileName), ZipArchiveMode.Create))
@@ -291,10 +291,10 @@ sealed class MainForm : Form
     /// <summary>Replaces the settings with a backup and applies them now; screen files from it are added to the library.</summary>
     void Restore()
     {
-        using var dlg = new OpenFileDialog { Filter = "Копия RgbFanControl (*.zip)|*.zip" };
+        using var dlg = new OpenFileDialog { Filter = "Копия Pulse или RgbFanControl (*.zip)|*.zip" };
         if (dlg.ShowDialog(this) != DialogResult.OK) return;
         using var zip = ZipFile.OpenRead(dlg.FileName);
-        var entry = zip.GetEntry("config.json") ?? throw new FormatException("это не копия RgbFanControl: в архиве нет config.json");
+        var entry = zip.GetEntry("config.json") ?? throw new FormatException("это не копия Pulse: в архиве нет config.json");
         string json;
         using (var r = new StreamReader(entry.Open())) json = r.ReadToEnd();
         _ = JsonSerializer.Deserialize<Config>(json, Json) ?? throw new FormatException("config.json в копии пустой");

@@ -1,4 +1,6 @@
-# RgbFanControl
+# Pulse
+
+(раньше называлась RgbFanControl)
 
 Замена MSI Center и TRCC: подсветка, кулеры и экран водянки в одной программе.
 
@@ -17,7 +19,7 @@
 ## Установка
 1. [.NET 10 Desktop Runtime](https://dotnet.microsoft.com/download/dotnet/10.0)
 2. [PawnIO](https://pawnio.eu/) — драйвер для кулеров и датчиков
-3. Распаковать архив из релиза, запустить `RgbFanControl.exe` (попросит права администратора)
+3. Распаковать архив из релиза, запустить `Pulse.exe` (попросит права администратора)
 
 Видеокарта не трогается — она остаётся в MSI Afterburner.
 
@@ -25,4 +27,4 @@
 ```
 dotnet build -c Release
 ```
-Самопроверка: `RgbFanControl.exe --selftest`
+Самопроверка: `Pulse.exe --selftest`

@@ -9,7 +9,7 @@ using System.Text;
 /// </summary>
 static class Autostart
 {
-    const string TaskName = "RgbFanControl";
+    const string TaskName = "Pulse", OldTaskName = "RgbFanControl"; // the app was called RgbFanControl before
 
     public static string TaskXml(string exe, string user)
     {
@@ -17,7 +17,7 @@ static class Autostart
         return $"""
             <?xml version="1.0" encoding="UTF-16"?>
             <Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
-              <RegistrationInfo><Description>RgbFanControl: кулеры, подсветка и экран водянки</Description></RegistrationInfo>
+              <RegistrationInfo><Description>Pulse: кулеры, подсветка, экран водянки</Description></RegistrationInfo>
               <Triggers><LogonTrigger><Enabled>true</Enabled><UserId>{e(user)}</UserId></LogonTrigger></Triggers>
               <Principals><Principal id="Author"><UserId>{e(user)}</UserId><LogonType>InteractiveToken</LogonType><RunLevel>HighestAvailable</RunLevel></Principal></Principals>
               <Settings>
@@ -35,12 +35,13 @@ static class Autostart
     /// <summary>Creates (or refreshes, so a moved exe still starts) or deletes the logon task. Needs admin.</summary>
     public static void Set(bool on)
     {
+        if (Run($"/Query /TN {OldTaskName}").Code == 0) Schtasks($"/Delete /TN {OldTaskName} /F"); // would start the old exe too
         if (!on)
         {
             if (Enabled()) Schtasks($"/Delete /TN {TaskName} /F");
             return;
         }
-        var xml = Path.Combine(Path.GetTempPath(), "RgbFanControl-task.xml");
+        var xml = Path.Combine(Path.GetTempPath(), "Pulse-task.xml");
         File.WriteAllText(xml, TaskXml(Application.ExecutablePath, WindowsIdentity.GetCurrent().Name), Encoding.Unicode);
         try { Schtasks($"/Create /TN {TaskName} /XML \"{xml}\" /F"); }
         finally { File.Delete(xml); }

@@ -9,14 +9,14 @@ static class Program
         if (args is ["--lcdprobe", var zt]) return LcdProbe(zt);
 
         // Two copies would fight over the same fans.
-        using var single = new Mutex(true, "RgbFanControl.SingleInstance", out var first);
+        using var single = new Mutex(true, "Pulse.SingleInstance", out var first);
         var tray = args.Contains("--tray"); // started by Windows at logon: stay in the tray
         if (!first)
         {
             if (tray) return 1;
             // Opened again by hand: bring up the running copy's window instead.
             try { AllowSetForegroundWindow(-1); EventWaitHandle.OpenExisting(ShowEvent).Set(); }
-            catch { MessageBox.Show("Программа уже запущена — она в трее.", "RgbFanControl"); }
+            catch { MessageBox.Show("Программа уже запущена — она в трее.", "Pulse"); }
             return 1;
         }
 
@@ -28,7 +28,7 @@ static class Program
         return 0;
     }
 
-    const string ShowEvent = "RgbFanControl.Show";
+    const string ShowEvent = "Pulse.Show";
 
     // The new copy got focus from the user's click; this lets the running copy take it, or its window opens behind others.
     [System.Runtime.InteropServices.DllImport("user32.dll")] static extern bool AllowSetForegroundWindow(int processId);
