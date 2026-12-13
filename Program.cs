@@ -1,4 +1,6 @@
 using System.Globalization;
+using System.Diagnostics;
+using System.Security.Principal;
 
 static class Program
 {
@@ -6,6 +8,15 @@ static class Program
     static int Main(string[] args)
     {
         if (args is ["--selftest"]) return SelfTest();
+        if (args is ["--user-launch", var userPayload]) return ProgramLauncher.RunWorker(userPayload);
+        using var identity = WindowsIdentity.GetCurrent();
+        if (!new WindowsPrincipal(identity).IsInRole(WindowsBuiltInRole.Administrator))
+        {
+            var elevated = new ProcessStartInfo(Application.ExecutablePath) { UseShellExecute = true, Verb = "runas" };
+            foreach (var arg in args) elevated.ArgumentList.Add(arg);
+            try { Process.Start(elevated)?.Dispose(); return 0; }
+            catch (System.ComponentModel.Win32Exception e) when (e.NativeErrorCode == 1223) { return 1; }
+        }
         if (args is ["--lcdprobe", var zt]) return LcdProbe(zt);
 
         // Two copies would fight over the same fans.
@@ -54,6 +65,13 @@ static class Program
     {
         void Check(bool ok, string what) { if (!ok) throw new Exception("selftest: " + what); }
         static bool Throws(Action a) { try { a(); return false; } catch { return true; } }
+
+        ProgramLauncher.Cpu[] cpus = [new(0, 0, 1), new(1, 0, 1), new(2, 2, 0)];
+        Check(ProgramLauncher.Mask(cpus, [0, 1, 2]) == 0, "все потоки без ограничения");
+        Check(ProgramLauncher.Mask(cpus, [0, 2]) == 5, "выбор отдельных потоков");
+        Check(Throws(() => ProgramLauncher.Mask(cpus, [])), "пустой набор потоков");
+        Check(Throws(() => ProgramLauncher.Mask(cpus, [0, 0])), "повтор потока");
+        Check(Throws(() => ProgramLauncher.Mask(cpus, [4])), "несуществующий поток");
 
         var curve = Curve.Parse("30:25 50:35 70:60 85:100");
         Check(Curve.Interp(curve, 10) == 25, "ниже кривой");
@@ -115,6 +133,20 @@ static class Program
         Check(Auto.TempColor(30, 40, 85) is (_, _, 255) and var cold && cold.R < 100 && Auto.TempColor(95, 40, 85) == (255, 0, 0), "цвет от температуры");
         Check(LcdPlayer.PingPong(new[] { 1, 2, 3, 4 }).SequenceEqual(new[] { 1, 2, 3, 4, 3, 2 }) && LcdPlayer.PingPong(new[] { 1, 2 }).Length == 2, "туда-обратно");
         Check(ThermalrightLcd.Resolution(5, 1) == (320, 240) && ThermalrightLcd.Resolution(99, 0) == (480, 480), "разрешение экрана");
+        var layout = new LcdLayout("0", [new("clock", 10, 10, 1, "#ffffff"), new("music", 15, 164, 1, "#ffffff")]);
+        layout.Validate([]);
+        Check(layout.Has("music") && layout.Has("clock"), "источники виджетов");
+        Check(Throws(() => (layout with { Background = "../unknown" }).Validate([])), "неизвестный фон");
+        using (var panel = new PanelRenderer(layout))
+        using (var stream = new MemoryStream(panel.Draw(new PanelData(Track: "Проверка"), DateTime.Now)))
+        using (var image = new Bitmap(stream))
+            Check(image.Size == new Size(320, 240), "кадр конструктора");
+        string scenes = Path.Combine(AppContext.BaseDirectory, "wwwroot", "scenes");
+        var index = DiskIndex.Scan(scenes, default, _ => { });
+        Check(index.Files >= 3 && index.Bytes > 0, "сканирование файлов");
+        foreach (string mode in new[] { "tree", "files", "types" })
+            Check(index.Query(0, mode, "", null, "size", 0, default).Total == index.Bytes, "размеры " + mode);
+        Check(Throws(() => DiskIndex.Scan(scenes, new CancellationToken(true), _ => { })), "отмена сканирования");
 
         Console.WriteLine("selftest ok");
         return 0;
@@ -169,7 +201,8 @@ static class Curve
 
 record Config(int IntervalMs, FanRule[] Fans, string? Preset = null, RgbState? Rgb = null, FanProfile[]? Profiles = null, RgbState? RgbPrev = null,
                      LcdItem[]? LcdItems = null, string? LcdMedia = null, int LcdRotation = 0, bool Autostart = true,
-                     NightMode? Night = null, TempRgb? TempColor = null, bool DarkWhenLocked = true);
+                     NightMode? Night = null, TempRgb? TempColor = null, bool DarkWhenLocked = true,
+                     LcdDesign? Design = null);
 
 /// <summary>From..To (may cross midnight): fans on Preset, lighting off, AIO screen on its logo. Day state comes back after.</summary>
 record NightMode(bool Enabled = false, string From = "23:00", string To = "08:00", string Preset = "silent", bool RgbOff = true, bool LcdOff = true);

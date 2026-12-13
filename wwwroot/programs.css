@@ -1,0 +1,85 @@
+#programs .card { padding: 16px 20px; }
+#programs .row { gap: 10px; }
+#programs .row + .row { padding-top: 12px; margin-top: 12px; }
+#programs .programPicker { display: grid; grid-template-columns: minmax(0, 1fr) auto 42px; gap: 7px 10px; }
+#programs .programPicker :is(select, button) { height: 42px; padding-block: 0; border-radius: 11px; }
+#programs .programPicker button { display: grid; place-items: center; }
+#programs small { display: block; font-size: 13px; color: var(--muted); margin-top: 8px; }
+#programs #exePath { grid-column: 1 / -1; min-width: 0; margin: 0; white-space: nowrap; text-overflow: ellipsis; overflow: hidden; user-select: text; }
+.appPicker { position: relative; min-width: 0; }
+#programs #exeName, #appOptions [role=option] {
+  display: flex; align-items: center; gap: 10px; min-width: 0; padding-inline: 12px; cursor: pointer;
+}
+#programs #exeName {
+  width: 100%; font-weight: 600; background: rgba(0,0,0,.3); border: 1px solid var(--line); text-align: left;
+}
+#exeName::after { content: ""; margin-left: auto; width: 7px; height: 7px; border: solid var(--muted); border-width: 0 2px 2px 0; transform: translateY(-2px) rotate(45deg); flex: none; }
+#programs #exeName[aria-expanded=true] { border-color: #bf88ff; }
+#exeName[aria-expanded=true]::after { transform: translateY(2px) rotate(225deg); }
+.appIcon { flex: none; width: 22px; height: 22px; display: grid; place-items: center; }
+.appIcon img { width: 100%; height: 100%; object-fit: contain; }
+.appIcon:empty::before { content: ""; width: 16px; height: 12px; border: 1px solid #9b9eb8; border-top-width: 4px; border-radius: 4px; }
+.appIcon + span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#appMenu {
+  position: absolute; top: calc(100% + 6px); left: 0; right: 0; z-index: 10;
+  padding: 8px; background: #151624; border: 1px solid #39364c; border-radius: 14px;
+  box-shadow: 0 16px 44px #0009; color-scheme: dark;
+}
+#appSearch { width: 100%; outline: none; padding: 9px 12px; background: #0c0d16; border: 1px solid #57456f; border-radius: 9px; }
+#appSearch:focus { border-color: #b079ee; }
+#appSearch::placeholder { color: #999db6; }
+#appOptions { max-height: min(390px, 48vh); overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin; scrollbar-color: #484963 transparent; }
+.appGroup { padding: 12px 12px 5px; font-weight: 600; color: #acb0c7; font-size: 12px; }
+#appOptions [role=option] { border-radius: 8px; height: 38px; }
+#appOptions [role=option].highlight { background: #ffffff0c; }
+#appOptions [role=option]:hover { background: #ffffff16; }
+#appOptions [aria-selected=true] { color: #e1c5ff; background: #a64dff20; }
+#appOptions [aria-selected=true]::after { content: "✓"; margin-left: auto; color: #c58dff; }
+.appEmpty { padding: 18px; text-align: center; color: var(--muted); }
+#priority { max-width: 220px; }
+#programs h2 { margin: 20px 0 12px; }
+#threadCount { font-size: 13px; color: #c0c5dd; margin-top: 8px; }
+#programs .ghost { color: var(--text); background: var(--panel); }
+#removeProgram { padding: 0; font-size: 20px; }
+#programs button:disabled { opacity: .42; cursor: default; transform: none; box-shadow: none; }
+#programs select:focus-visible { outline: 2px solid #bf88ff; }
+#cpuPresets, .launchActions { display: flex; gap: 9px; flex-wrap: wrap; }
+#cpuPresets button, .cpuCore button {
+  font-weight: 600; font-size: 13px; padding: 8px 13px; border-radius: 10px;
+  background: var(--panel); border: 1px solid var(--line); color: #abb1cb;
+}
+#cpuPresets button[aria-pressed=true] { background: #a64dff30; border-color: #be84ff94; color: #f1dcff; }
+#coreMap > div { display: grid; grid-template-columns: repeat(auto-fit, minmax(65px, 1fr)); gap: 10px 8px; margin-top: 12px; }
+.cpuCore { display: flex; flex-wrap: wrap; gap: 3px; --cpu: #c08bff; }
+.cpuCore.efficient { --cpu: #55d6fb; }
+.cpuCore b { width: 100%; text-align: center; font-weight: 600; font-size: 12px; color: var(--cpu); }
+.cpuCore button { flex: 1; padding: 6px 1px; border-radius: 7px; font-variant-numeric: tabular-nums; }
+.cpuCore button[aria-pressed=true] {
+  color: var(--text); background: color-mix(in srgb, var(--cpu) 19%, transparent);
+  border-color: color-mix(in srgb, var(--cpu) 43%, transparent);
+}
+#programs button:enabled:hover { filter: brightness(1.25); border-color: #ffffff70; }
+#programs .launchActions { margin-top: 20px; }
+.launchActions button { display: flex; align-items: center; justify-content: center; gap: 9px; padding: 13px 23px; }
+#programs #cpuHint { margin-top: 14px; }
+@media (max-height: 770px) {
+  aside { padding-top: 15px; padding-bottom: 10px; }
+  .brand { padding-bottom: 10px; }
+  nav { gap: 2px; }
+  nav button { padding-block: 9px; }
+  .gauge { padding-top: 6px; }
+  .gauge .val { top: 46px; }
+  main:has(#programs.on) { padding-block: 20px; }
+  #programs header { margin-bottom: 14px; }
+}
+@media (max-height: 700px) {
+  main:has(#programs.on) { padding-block: 14px; padding-inline: 26px; }
+  #programs .card { padding: 10px 16px; }
+  #programs .row + .row { margin-top: 8px; padding-top: 8px; }
+  #programs h2 { margin: 10px 0; }
+  #threadCount { margin-top: 0; }
+  #programs header { margin-bottom: 9px; }
+  #programs header p { font-size: 13px; }
+  #coreMap > div, #programs #cpuHint, #programs .launchActions { margin-top: 8px; }
+  .launchActions button { padding-block: 10px; }
+}

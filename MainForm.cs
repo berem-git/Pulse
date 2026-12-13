@@ -8,7 +8,7 @@ using Microsoft.Web.WebView2.Core;
 using Microsoft.Web.WebView2.WinForms;
 
 /// <summary>Window + tray. Hardware lives here; the look lives in wwwroot/index.html (WebView2).</summary>
-sealed class MainForm : Form
+sealed partial class MainForm : Form
 {
     const float PanicTemp = 90; // at or above this, every curve-controlled fan goes to 100 %
     const float PumpMin = 50;   // a water pump must never run slow, whatever the preset or curve says
@@ -35,7 +35,7 @@ sealed class MainForm : Form
         public string? Error;
     }
 
-    // GPU stays out on purpose: it is tuned in MSI Afterburner, this app must never touch it.
+    // GPU control stays in MSI Afterburner.
     readonly Computer pc = new() { IsMotherboardEnabled = true, IsCpuEnabled = true, IsGpuEnabled = false };
     WebView2? web; // only while the window is open: in the tray it is unloaded (~400 MB of browser processes)
     readonly System.Windows.Forms.Timer timer = new() { Interval = 2000 };
@@ -97,10 +97,17 @@ sealed class MainForm : Form
         Directory.CreateDirectory(LcdPlayer.Dir);
         lcd = new LcdPlayer { Rotation = lcdRotation };
         LcdShow(lcdStart);
-        lcd.Changed += () => { if (IsHandleCreated) BeginInvoke(SendInit); };
+        lcd.Changed += () => { if (IsHandleCreated) BeginInvoke(() => { SyncDesign(); SendInit(); }); };
+        Shown += (_, _) =>
+        {
+            try { NightCheck(); SyncDesign(); }
+            catch (Exception e) { notice ??= e.Message; }
+        };
         if (admin)
             try { Autostart.Set(autostart); } // refresh every start: keeps the task pointing at this exe
             catch (Exception e) { notice ??= e.Message; }
+        try { programs.Load(); }
+        catch (Exception e) { notice ??= "Профили программ. " + e.Message; }
         timer.Tick += (_, _) => Tick();
         timer.Start();
         SystemEvents.SessionSwitch += OnSession;
@@ -131,6 +138,7 @@ sealed class MainForm : Form
     void UnloadWeb()
     {
         if (web is null || Visible) return;
+        ReleaseDiskIndex();
         Controls.Remove(web);
         web.Dispose(); // closes the browser processes; the next "Открыть" starts them again
         web = null;
@@ -217,7 +225,10 @@ sealed class MainForm : Form
 #endif
             cw.SetVirtualHostNameToFolderMapping("app.local", Path.Combine(AppContext.BaseDirectory, "wwwroot"), CoreWebView2HostResourceAccessKind.DenyCors);
             cw.SetVirtualHostNameToFolderMapping("lcd.local", LcdPlayer.Dir, CoreWebView2HostResourceAccessKind.Allow); // thumbnails
-            cw.WebMessageReceived += (_, e) => OnMessage(e.WebMessageAsJson);
+            cw.WebMessageReceived += (_, e) =>
+            {
+                if (e.Source == "https://app.local/index.html") OnMessage(e.WebMessageAsJson);
+            };
             cw.Navigate("https://app.local/index.html");
         }
         catch (Exception e)
@@ -268,6 +279,19 @@ sealed class MainForm : Form
         autostart = saved.Autostart;
         night = saved.Night ?? new();
         tempRgb = saved.TempColor ?? new();
+        design = saved.Design;
+        if (design != null)
+        {
+            try
+            {
+                // Keep the main layout from earlier versions without the retired widgets.
+                var home = design.Home;
+                home = home with { Widgets = home.Widgets.Where(w => w.Kind is not ("game" or "sensors")).ToArray() };
+                home.Validate(lcdItems);
+                design = design with { Home = home };
+            }
+            catch { design = null; notice = "Проверьте фон оформления экрана."; }
+        }
         darkLock = saved.DarkWhenLocked;
         ApplyRules(saved.Fans);
     }
@@ -305,10 +329,12 @@ sealed class MainForm : Form
         File.WriteAllText(ConfigPath, json);
 
         nightActive = false; // restored settings start from day; the next tick goes back to night if it is night
+        StopDesign();
         LoadConfig();
         lcd!.Rotation = lcdRotation;
         if (lcdDark) lcdBeforeDark = lcdStart; else LcdShow(lcdStart);
         Darkness();
+        SyncDesign();
         if (!rgbDark) RestoreRgbLook();
         if (admin) Autostart.Set(autostart);
         Save(); SendInit(); BuildTrayMenu(); Tick();
@@ -453,6 +479,7 @@ sealed class MainForm : Form
             height = lcd?.Size?.H ?? 0,
             error = lcd?.Error,
             current = lcd?.Current,
+            design,
             rotation = lcd?.Rotation ?? 0,
             items = lcdItems.Select(i => new { id = i.Id, name = i.Name, bounce = i.Bounce, speed = i.Speed, thumb = $"https://lcd.local/{i.Id}.png" }),
         },
@@ -463,6 +490,67 @@ sealed class MainForm : Form
 
     LcdItem LcdFind(JsonElement m) => lcdItems.FirstOrDefault(i => i.Id == m.GetProperty("id").GetString()) ?? throw new Exception("нет такого файла");
 
+    readonly ProgramProfiles programs = new();
+    bool launching;
+    ProgramCatalog.Entry[] catalog = [];
+    bool discovering;
+    readonly HashSet<string> requestedIcons = new(StringComparer.OrdinalIgnoreCase);
+
+    async Task SendIcons(IEnumerable<string> paths)
+    {
+        var target = web;
+        var pending = paths.Where(requestedIcons.Add).ToArray();
+        foreach (var batch in pending.Chunk(12))
+        {
+            var icons = await Task.Run(() => batch.Select(path => new { path, src = ProgramCatalog.ReadIcon(path) }).ToArray());
+            if (IsDisposed || target != web) return;
+            Send(new { type = "programIcons", icons });
+        }
+    }
+
+    async Task DiscoverPrograms()
+    {
+        if (discovering) return;
+        discovering = true;
+        try
+        {
+            catalog = await Task.Run(ProgramCatalog.Discover);
+            if (!IsDisposed)
+            {
+                Send(new { type = "programCatalog", catalog });
+                await SendIcons(catalog.Select(x => x.Path));
+            }
+        }
+        catch (Exception e) { if (!IsDisposed) Toast("Список приложений. " + e.Message, true); }
+        finally { discovering = false; }
+    }
+
+    void SendPrograms() => Send(new
+    {
+        type = "programInfo", cpus = programs.Cpus, paths = programs.Items.Select(p => p.Path),
+        profile = programs.Selected, launching
+    });
+
+    async Task LaunchProgram()
+    {
+        if (launching) return;
+        launching = true;
+        try
+        {
+            var profile = programs.Selected ?? throw new InvalidOperationException("Выберите программу.");
+            var path = profile.Path;
+            var request = new ProgramLauncher.Request(path, profile.Priority, profile.Threads);
+            await Task.Run(() => ProgramLauncher.Schedule(request));
+            if (!IsDisposed) Toast(Path.GetFileName(path) + " запущен");
+        }
+        catch (Exception e) { if (!IsDisposed) Toast(e.Message, true); }
+        finally
+        {
+            launching = false;
+            if (!IsDisposed) Send(new { type = "launchDone" });
+        }
+    }
+
     void OnMessage(string json)
     {
         try
@@ -470,6 +558,67 @@ sealed class MainForm : Form
             var m = JsonDocument.Parse(json).RootElement;
             switch (m.GetProperty("type").GetString())
             {
+                case "diskVolumes":
+                    SendVolumes();
+                    break;
+                case "diskScan":
+                    var drive = m.GetProperty("drive").GetString();
+                    BeginInvoke(() => { try { ChooseDisk(drive); } catch (Exception e) { Toast(e.Message, true); } });
+                    break;
+                case "diskStop":
+                    diskScan?.Cancel();
+                    break;
+                case "diskQuery":
+                    _ = QueryDisk(m);
+                    break;
+                case "diskShow":
+                    RevealDiskItem(m.GetProperty("id").GetInt32());
+                    break;
+                case "programInfo":
+                    requestedIcons.Clear();
+                    SendPrograms();
+                    _ = SendIcons(programs.Items.Select(p => p.Path));
+                    break;
+                case "discoverPrograms":
+                    _ = DiscoverPrograms();
+                    break;
+                case "addFromCatalog":
+                    if (launching) break;
+                    var entry = catalog.Single(x => x.Path == m.GetProperty("path").GetString());
+                    programs.Add(entry.Path);
+                    SendPrograms();
+                    break;
+                case "selectProgram":
+                    if (launching) break;
+                    programs.Select(m.GetProperty("index").GetInt32());
+                    SendPrograms();
+                    break;
+                case "saveProgram":
+                    try
+                    {
+                        programs.Change(m.GetProperty("priority").GetString()!,
+                            m.GetProperty("threads").Deserialize<int[]>()!);
+                    }
+                    catch { SendPrograms(); throw; }
+                    break;
+                case "removeProgram":
+                    if (launching) break;
+                    programs.Remove();
+                    SendPrograms();
+                    break;
+                case "pickProgram":
+                    if (launching) break;
+                    using (var dialog = new OpenFileDialog { Title = "Выберите программу", Filter = "Программы (*.exe)|*.exe", RestoreDirectory = true })
+                    {
+                        if (dialog.ShowDialog(this) != DialogResult.OK) break;
+                        programs.Add(dialog.FileName);
+                        SendPrograms();
+                        _ = SendIcons([dialog.FileName]);
+                    }
+                    break;
+                case "launchProgram":
+                    _ = LaunchProgram();
+                    break;
                 case "ready":
                     SendInit();
                     Tick();
@@ -488,7 +637,7 @@ sealed class MainForm : Form
                     tempRgb = tempRgb with { Enabled = false }; // a chosen effect wins over the temperature color
                     Save();
                     if (wasTemp) SendInit();
-                    Toast($"Подсветка: {fx.Name}" + (wasTemp ? " · цвет от температуры выключен" : ""));
+                    Toast($"Подсветка: {fx.Name}");
                     break;
 
                 case "tempRgb":
@@ -522,6 +671,7 @@ sealed class MainForm : Form
 
                 case "rgbUndo":
                     MysticLight.Undo();
+                    tempRgb = tempRgb with { Enabled = false };
                     (rgb, rgbPrev) = (rgbPrev, rgb); // pressing it again goes forward again
                     Save();
                     SendInit();
@@ -572,9 +722,15 @@ sealed class MainForm : Form
                     Tick();
                     break;
 
+                case "layoutPreview":
+                    PreviewLayout(m);
+                    break;
+                case "layoutApply":
+                    ApplyDesign(m);
+                    break;
                 case "lcdPlay":
                     var item = LcdFind(m);
-                    LcdShow(item.Id);
+                    ChooseMedia(item.Id);
                     Save(); SendInit();
                     Toast("На экране: " + item.Name);
                     break;
@@ -598,13 +754,18 @@ sealed class MainForm : Form
                     break;
 
                 case "lcdOff":
-                    lcd!.Play(null);
+                    ChooseMedia(null);
                     Save(); SendInit();
                     Toast("Экран: логотип водянки");
                     break;
 
                 case "lcdDelete":
                     var del = LcdFind(m);
+                    if (design?.Home.Background == del.Id)
+                    {
+                        if (design.Enabled) throw new InvalidOperationException("Сначала смените фон в конструкторе.");
+                        design = design with { Home = design.Home with { Background = "0" } };
+                    }
                     if (lcd!.Current == del.Id) lcd.Play(null);
                     lcdItems.Remove(del);
                     foreach (var ext in new[] { ".zt", ".png" }) File.Delete(Path.Combine(LcdPlayer.Dir, del.Id + ext));
@@ -666,7 +827,7 @@ sealed class MainForm : Form
                     File.WriteAllBytes(Path.Combine(LcdPlayer.Dir, newId + ".png"), m.GetProperty("thumb").GetBytesFromBase64());
                     lcdUpload.Clear();
                     lcdItems.Add(new LcdItem(newId, title.Length is > 0 and <= 60 ? title : "Без названия"));
-                    lcd!.Play(newId);
+                    ChooseMedia(newId);
                     Save(); SendInit();
                     Toast("Добавлено и включено на экране");
                     break;
@@ -684,7 +845,7 @@ sealed class MainForm : Form
         var (rules, pre) = nightActive ? (dayRules, dayPreset) : (CurrentRules(), preset);
         var screen = lcdDark ? lcdBeforeDark : lcd?.Current;
         File.WriteAllText(ConfigPath, JsonSerializer.Serialize(new Config(timer.Interval, rules, pre, rgb, [.. profiles], rgbPrev,
-            [.. lcdItems], screen, lcd?.Rotation ?? 0, autostart, night, tempRgb, darkLock), Json));
+            [.. lcdItems], screen, lcd?.Rotation ?? 0, autostart, night, tempRgb, darkLock, design), Json));
     }
 
     /// <summary>Same name = overwrite, so a profile can be updated after tweaking curves. Applies it right away.</summary>
@@ -740,6 +901,7 @@ sealed class MainForm : Form
             else if (lcdBeforeDark is not null) LcdShow(lcdBeforeDark);
             lcdDark = lcdWant;
         }
+        SyncDesign();
         if (rgbWant != rgbDark)
         {
             rgbDark = rgbWant;
@@ -880,7 +1042,9 @@ sealed class MainForm : Form
 
     protected override void OnFormClosed(FormClosedEventArgs e)
     {
+        ReleaseDiskIndex();
         SystemEvents.SessionSwitch -= OnSession; // static events: would keep calling a closed form
+        StopDesign();
         SystemEvents.PowerModeChanged -= OnPower;
         timer.Stop();
         RestoreBios();

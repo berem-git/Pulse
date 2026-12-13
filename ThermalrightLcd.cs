@@ -131,6 +131,8 @@ sealed class LcdPlayer : IDisposable
     readonly object gate = new();
     readonly Thread thread;
     string? media;
+    LcdLayout? layout;
+    public volatile PanelData Data = new();
     int version;
     bool stop;
 
@@ -150,9 +152,9 @@ sealed class LcdPlayer : IDisposable
 
     /// <param name="bounce">play 0→N→0 instead of 0→N, 0→N: no jump at the loop point</param>
     /// <param name="speed">2 = twice as fast: frame delays are divided by it</param>
-    public void Play(string? id, bool bounce = false, double speed = 1)
+    public void Play(string? id, bool bounce = false, double speed = 1, LcdLayout? design = null)
     {
-        lock (gate) { media = id; this.bounce = bounce; this.speed = Math.Clamp(speed, 0.25, 4); version++; Error = null; Monitor.PulseAll(gate); }
+        lock (gate) { media = id; layout = design; this.bounce = bounce; this.speed = Math.Clamp(speed, 0.25, 4); version++; Error = null; Monitor.PulseAll(gate); }
     }
 
     /// <summary>1 2 3 4 → 1 2 3 4 3 2 (ends are not doubled, so the turn is smooth).</summary>
@@ -205,7 +207,8 @@ sealed class LcdPlayer : IDisposable
         while (true)
         {
             string? id; int v;
-            lock (gate) { if (stop) break; (id, v) = (media, version); }
+            LcdLayout? scene;
+            lock (gate) { if (stop) break; (id, v, scene) = (media, version, layout); }
             try
             {
                 lcd ??= ThermalrightLcd.Open();
@@ -213,6 +216,16 @@ sealed class LcdPlayer : IDisposable
                 // shortcut: RGB565 panels (PM 32/50) are not handled, only JPEG ones like the user's PM 5; add a JPEG->RGB565 step if one shows up.
                 if (!lcd.Jpeg) { Set((lcd.Width, lcd.Height), $"модель экрана {lcd.Pm} не поддерживается"); Wait(10_000, v); continue; }
                 Set((lcd.Width, lcd.Height), Error);
+                if (scene != null)
+                {
+                    try { ShowDesign(lcd, scene, v); }
+                    catch (Exception e) when (e is not IOException || e is FileNotFoundException)
+                    {
+                        Set(Size, "Оформление. " + e.Message);
+                        Wait(5000, v);
+                    }
+                    continue;
+                }
                 if (id is null) { Wait(1000, v); continue; } // nothing chosen: the panel shows its own logo
 
                 (byte[] Jpeg, int DelayMs)[] frames;
@@ -248,6 +261,40 @@ sealed class LcdPlayer : IDisposable
             }
         }
         lcd?.Dispose();
+    }
+
+    void ShowDesign(ThermalrightLcd panel, LcdLayout scene, int v)
+    {
+        using var renderer = new PanelRenderer(scene);
+        var frames = scene.BuiltIn ? null : Zt.Read(Path.Combine(Dir, scene.Background + ".zt"));
+        int deg = Rotation, index = 0;
+        long next = 0;
+        byte[]? packet = null;
+        PanelData? previous = null;
+        int minute = -1, progress = -1;
+        var clock = scene.Has("clock");
+        do
+        {
+            long ms = Environment.TickCount64;
+            var data = Data;
+            var now = DateTime.Now;
+            int bar = (int)(PanelRenderer.Fraction(data) * 217);
+            bool animate = scene.BuiltIn || frames?.Length > 1;
+            if (packet == null || previous != data || clock && minute != now.Minute || bar != progress || animate && ms >= next)
+            {
+                var jpeg = renderer.Draw(data, now, frames?[index].Jpeg);
+                if (deg != 0 || panel.Width != 320 || panel.Height != 240) jpeg = Rotate(jpeg, deg, panel.Width, panel.Height);
+                packet = panel.Frame(jpeg);
+                if (ms >= next)
+                {
+                    next = ms + (frames == null ? 500 : frames[index].DelayMs);
+                    if (frames != null) index = (index + 1) % frames.Length;
+                }
+                previous = data; minute = now.Minute; progress = bar;
+            }
+            lock (gate) if (stop || v != version) return;
+            panel.Write(packet);
+        } while (Wait(frames?.Length > 1 ? (int)Math.Clamp(next - Environment.TickCount64, 16, 150) : 150, v));
     }
 
     public void Dispose()

@@ -1,0 +1,73 @@
+#lcd [hidden], #disks [hidden] { display:none!important; }
+aside { overflow-y:auto; scrollbar-width:thin; scrollbar-color:#474354 transparent; }
+@media(max-height:830px){aside{padding:14px 16px}.brand{padding-bottom:8px}nav{gap:3px}nav button{padding-block:9px}.gauge{padding-top:6px}.gauge .val{top:45px}}
+@media(max-height:690px){nav button{padding-block:7px}.gauge svg{width:120px;height:120px}.gauge .val{top:35px}.gauge .val b{font-size:26px}.backup{margin-top:6px}}
+#designer small,.diskNote,.diskMeta,#diskCount { color:#a0a4bc;font-size:13px;display:block;margin-top:4px; }
+.studioTabs,.studioLine,.diskTools,.diskMeta,#diskPages { display:flex; align-items:center;gap:12px; justify-content:space-between; }
+.studioTabs { justify-content:start;gap:22px;border-bottom:1px solid var(--line);margin-bottom:18px;height:52px; }
+.studioTabs [data-studio]{height:100%;font-weight:600;color:var(--muted);position:relative;padding:0}
+.studioTabs .on { color:white }
+.studioTabs .on:after {content:"";position:absolute;bottom:0;height:3px;border-radius:5px;left:0;right:0;background:var(--accent)}
+.studioTabs .primary { margin-left:auto;padding:10px 18px;font-size:14px;margin-bottom:10px; }
+.studioGrid { display:grid;grid-template-columns: minmax(0,1.54fr) minmax(305px,1fr);gap:16px; }
+.stage,.inspector {padding:18px 20px;min-width:0}
+.stage {background:radial-gradient(ellipse at center,#5031695e,transparent 73%),radial-gradient(#ffffff0c 1px,transparent 1px) 0 0 / 16px 16px,#10111b;display:flex;flex-direction:column;justify-content:space-between;align-items:center;gap:24px}
+.stage>.studioLine {width:100%;flex-wrap:wrap}
+#designScreen { width:min(94%,470px);aspect-ratio:4/3;position:relative;border-radius:20px;box-shadow:0 0 0 10px #0b0b11,0 0 0 11px #484254,0 12px 48px #07030c;overflow:hidden;background:#13131d }
+#designImage,#handles {position:absolute;inset:0;width:100%;height:100%;user-select:none}
+#handles button { position:absolute;cursor:grab;touch-action:none;border-radius:6px; }
+#handles button:hover,#handles button.chosen {outline:1px dashed #fffd;outline-offset:-2px;background:#ffffff08}
+#handles button:active {cursor:grabbing}
+.inspector>.studioLine>b {font-size:16px}
+.inspector>.studioLine>button:not(.switch) {color:#c5a0fa;font-size:13px}
+#widgetList {margin:10px 0}
+#widgetList .studioLine {border-bottom:1px solid var(--line);min-height:42px}
+#widgetList button:first-child {text-align:left;flex:1;padding:8px 0;font-weight:600}
+#widgetList .chosen {color:#d5b1ff}
+#widgetList .switch {transform:scale(.82);transform-origin:right}
+#widgetStyle {display:flex;align-items:center;gap:12px;font-size:13px;margin:15px 0 20px;color:#b5b2cb}
+#widgetStyle input[type=range] {flex:1;min-width:50px;width:100%}
+#widgetStyle input[type=color] {width:36px;height:26px;background:none;border:none;cursor:pointer}
+#scenes {display:flex;gap:10px;margin:12px 0}
+#scenes button {height:53px;flex:1;background:center/cover;border-radius:10px}
+#scenes .chosen {outline:2px solid #c497ff;outline-offset:2px}
+#mediaBg {width:100%;padding-right:30px;text-overflow:ellipsis}
+#weatherSettings {display:flex;align-items:center;gap:16px;color:var(--muted);font-size:13px}
+#weatherCity {flex:1;min-width:0;width:100%}
+#volumes {display:grid;grid-template-columns:repeat(auto-fit,minmax(124px,1fr));gap:10px}
+#volumes button {padding:16px;text-align:left;border-radius:14px;min-width:0}
+#volumes button:hover,#volumes button.active {border-color:#b579f4;background:#a64dff19}
+#volumes strong {font-size:19px}
+#volumes small {display:block;font-size:12px;color:#a4a6ba}
+#volumes i,.diskBar {display:block;height:5px;background:#ffffff12;border-radius:4px;overflow:hidden;margin:10px 0}
+#volumes em,.diskBar em {display:block;height:100%;background:var(--accent);border-radius:4px}
+.diskMeta {margin:12px 0 16px;min-height:30px}
+.diskMeta span {overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#diskResults .studioLine {flex-wrap:wrap}
+#trail {display:flex;flex-wrap:wrap;align-items:center;gap:6px;max-width:100%;color:var(--muted)}
+#trail button {max-width:230px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;padding:5px 0;font-weight:600}
+#trail button:hover,#trail button:last-child {color:#e3ceff}
+#diskMap {height:clamp(190px,28vh,360px);position:relative;margin:14px 0 18px;border-radius:15px;overflow:hidden;background:#14141f}
+#diskMap button {position:absolute;text-align:left;display:flex;flex-direction:column;justify-content:center;align-items:flex-start;padding:0;overflow:hidden;border:1.5px solid #0c0d16;border-radius:7px}
+#diskMap button:hover {filter:brightness(1.25);outline:2px solid white;outline-offset:-3px}
+#diskMap b,#diskMap span {text-overflow:ellipsis;white-space:nowrap;overflow:hidden;max-width:100%;padding:0 10px;text-shadow:0 1px 3px #0007}
+#diskMap span {font-size:12px;opacity:.85}
+.diskTools {margin-bottom:12px;flex-wrap:wrap}
+#diskSearch {width:220px}
+#diskSort {max-width:200px;flex:1}
+#diskCount {margin-left:auto}
+#diskRows {padding:5px 16px;overflow:hidden}
+.diskRow {display:grid;grid-template-columns:minmax(130px,1fr) minmax(60px,.42fr) 90px 92px 34px;align-items:center;gap:14px;min-height:42px;border-bottom:1px solid var(--line);font-variant-numeric:tabular-nums;font-size:13px;text-align:right}
+.diskRow:last-child {border:none}
+.diskRow:first-child {font-size:12px;color:#9296ad}
+.diskRow>*:first-child {text-align:left;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.diskRow button {font-weight:600;padding:8px 2px}
+.diskRow button:hover {color:#cdabff}
+.diskRow .diskBar {height:6px}
+.diskRow em {background:#ab72e9}
+.diskRow i {display:inline-block;width:9px;height:9px;border-radius:3px;margin-right:10px}
+#diskPages {justify-content:center;margin:14px 0}
+#diskPages button {padding:6px 14px}
+.diskNote {margin:18px 0;line-height:1.6}
+#disks button:disabled{opacity:.4;cursor:default}
+@media(max-width:1120px){ main:has(#lcd.on),main:has(#disks.on){padding:20px 24px 36px}.stage,.inspector{padding:14px}.studioTabs{gap:14px}.studioTabs .primary{font-size:13px;padding:10px}.studioGrid{gap:10px} }

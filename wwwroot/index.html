@@ -353,6 +353,8 @@
   #toast.error::before { content: "!"; color: var(--bad); }
   .banner { padding: 14px 18px; border-radius: 14px; margin-bottom: 18px; background: rgba(255, 84, 112, .08); border: 1px solid rgba(255, 84, 112, .3); }
 </style>
+<link rel="stylesheet" href="programs.css">
+<link rel="stylesheet" href="studio.css">
 </head>
 <body>
 <aside>
@@ -370,6 +372,10 @@
     <button data-page="night">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"/></svg>
       Ночь</button>
+    <button data-page="programs">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><rect x="2" y="4" width="20" height="16" rx="3"/><path d="M2 8h20M10 11v6l5-3z"/></svg>
+      Программы</button>
+    <button data-page="disks"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><rect x="2" y="12" width="20" height="8" rx="2"/><path d="M2 14 5 5h14l3 9M6 16h2m2 0h1"/></svg>Диски</button>
   </nav>
   <div class="gauge">
     <svg viewBox="0 0 120 120">
@@ -446,11 +452,13 @@
   </section>
 
   <section id="lcd">
-    <header class="page"><div><h1>Экран водянки</h1><p>Фото, GIF или видео на экран Thermalright. Крутится, пока программа работает (можно в трее).</p></div><div class="pill" id="lcdPill">…</div></header>
+    <header class="page"><div><h1>Экран водянки</h1><p id="lcdStatus">Thermalright · Медиатека</p></div><div class="pill" id="lcdPill">…</div></header>
+    <div class="studioTabs"><button class="on" data-studio="library">Медиатека</button><button data-studio="designer">Конструктор</button><button class="primary" id="applyLayout" hidden>Применить на экране</button></div>
+    <div id="library">
     <div class="lcd-top">
       <div class="card lcd-now"><div class="screen"><div id="lcdNowImg">логотип</div></div><div class="lcd-info"><b id="lcdNowName">—</b><small id="lcdNowHint">сейчас на экране</small>
         <label class="bounce" id="bounceRow" title="Анимация идёт вперёд, потом назад — без рывка, когда она начинается заново"><button class="switch" id="bounce"></button><span>Туда-обратно<small>0 → 100 → 0, без рывка на стыке</small></span></label>
-        <div class="lcd-speed" id="speedRow"><span>Скорость</span><div class="seg" id="lcdSpeed"><button data-v="0.5">0.5×</button><button data-v="0.75">0.75×</button><button data-v="1">1×</button><button data-v="1.5">1.5×</button><button data-v="2">2×</button></div></div></div></div>
+        <div class="lcd-speed" id="lcdSpeedRow"><span>Скорость</span><div class="seg" id="lcdSpeed"><button data-v="0.5">0.5×</button><button data-v="0.75">0.75×</button><button data-v="1">1×</button><button data-v="1.5">1.5×</button><button data-v="2">2×</button></div></div></div></div>
       <div class="card lcd-actions" id="lcdActions">
         <label class="primary">Добавить фото, GIF или видео<input type="file" id="lcdFile" accept="image/*,video/*" hidden></label>
         <div class="lcd-rot"><span>Поворот экрана</span><div class="seg" id="lcdRot"><button data-v="0">0°</button><button data-v="90">90°</button><button data-v="180">180°</button><button data-v="270">270°</button></div></div>
@@ -461,6 +469,72 @@
     </div>
     <h2>Библиотека</h2>
     <div class="lcd-grid" id="lcdGrid"></div>
+    </div>
+    <div id="designer" hidden>
+      <div class="studioGrid">
+        <div class="card stage">
+          <div class="studioLine"><b>Предпросмотр</b></div>
+          <div id="designScreen"><img id="designImage" alt="Макет экрана"><div id="handles"></div></div>
+          <small id="previewInfo">Пример данных · Перетащите виджет на экране</small>
+        </div>
+        <div class="card inspector">
+          <div class="studioLine"><b>Виджеты</b><button id="resetLayout">Сбросить макет</button></div>
+          <div id="widgetList"></div>
+          <label id="weatherSettings" hidden>Город<input id="weatherCity" class="inp" maxlength="80" title="Погода от Open-Meteo · обновление каждые 30 минут"></label>
+          <div id="widgetStyle"><b id="styleName"></b><input id="widgetScale" type="range" min="0.6" max="1.3" step="0.05" aria-label="Размер виджета"><input id="widgetColor" type="color" aria-label="Цвет текста"></div>
+          <div class="studioLine"><b>Фон</b><button id="mediaLink">Загрузить в медиатеку</button></div>
+          <div id="scenes"></div>
+          <select id="mediaBg" aria-label="Фон из медиатеки"></select>
+        </div>
+      </div>
+    </div>
+  </section>
+  <section id="programs">
+    <header class="page"><div><h1>Программы</h1><p>Профили сохраняются автоматически. Настройки действуют только при запуске через Pulse.</p></div></header>
+    <div class="card">
+      <div class="row programPicker">
+        <div class="appPicker">
+          <button id="exeName" aria-haspopup="listbox" aria-expanded="false" aria-controls="appOptions" disabled>Выберите программу</button>
+          <div id="appMenu" hidden>
+            <input type="search" id="appSearch" role="combobox" aria-label="Поиск игр и приложений" aria-controls="appOptions" aria-expanded="true" aria-autocomplete="list" placeholder="Поиск игр и приложений по названию или пути…" autocomplete="off" spellcheck="false">
+            <div id="appOptions" role="listbox" aria-label="Программы"></div>
+          </div>
+        </div>
+        <button id="pickProgram" class="ghost">+ Добавить</button>
+        <button id="removeProgram" class="ghost" title="Убрать из списка и удалить настройки" aria-label="Удалить профиль" disabled>×</button>
+        <small id="exePath">Исполняемый файл Windows (.exe)</small>
+      </div>
+      <div class="row"><label for="priority">Приоритет процесса</label>
+        <select id="priority">
+          <option value="default">По умолчанию</option>
+          <option value="idle">Низкий</option><option value="below">Ниже обычного</option>
+          <option value="normal">Обычный</option><option value="above">Выше обычного</option>
+          <option value="high">Высокий</option>
+        </select>
+      </div>
+    </div>
+    <div class="row"><h2>Ядра и потоки</h2><span id="threadCount" aria-live="polite"></span></div>
+    <div class="card">
+      <div id="cpuPresets"></div>
+      <div id="coreMap"></div>
+      <small id="cpuHint">Определяем ядра…</small>
+    </div>
+    <div class="launchActions">
+      <button class="primary" id="runUser" disabled>Запустить</button>
+    </div>
+  </section>
+  <section id="disks">
+    <header class="page"><div><h1>Диски</h1><p>Выберите диск или папку для анализа занятого места.</p></div><button id="diskFolder" class="ghost">Выбрать папку…</button></header>
+    <div id="volumes"></div>
+    <div class="diskMeta"><span id="diskStatus">Сканирование запускается вручную</span><button class="ghost" id="diskStop" hidden>Остановить</button></div>
+    <div id="diskResults" hidden>
+      <div class="studioLine"><div id="trail"></div><div class="seg"><button data-disk="tree" class="on">Папки</button><button data-disk="files">Файлы</button><button data-disk="types">Типы</button></div></div>
+      <div id="diskMap"></div>
+      <div class="diskTools"><input type="search" class="inp" id="diskSearch" placeholder="Поиск по имени…"><select id="diskSort"><option value="size">Сначала крупные</option><option value="small">Сначала мелкие</option><option value="name">По имени</option></select><span id="diskCount"></span></div>
+      <div class="card" id="diskRows"></div>
+      <div id="diskPages"><button class="ghost" id="diskPrev">←</button><span></span><button class="ghost" id="diskNext">→</button></div>
+    </div>
+    <p class="diskNote">Размеры файлов логические. Ссылки и недоступные папки пропускаются. При сворачивании в трей результаты освобождаются.</p>
   </section>
 </main>
 <div id="toast"></div>
@@ -634,7 +708,7 @@ function led(code, i, t, base, rainbow) {
 }
 function draw(ms) {
   const w = canvas.clientWidth, h = canvas.clientHeight, dpr = devicePixelRatio;
-  if (!w) return requestAnimationFrame(draw); // lighting page hidden
+  if (!w) return;
   if (canvas.width !== w * dpr) { canvas.width = w * dpr; canvas.height = h * dpr; }
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0); ctx.clearRect(0, 0, w, h);
   const t = ms / 1000 * [.55, 1, 1.8][ui.speed], fx = fxOf(ui.effect), base = hex2rgb(ui.color), br = ui.brightness / 10;
@@ -652,9 +726,13 @@ function draw(ms) {
     ctx.fillStyle = `rgb(${Math.max(r, 28)},${Math.max(g, 30)},${Math.max(b, 42)})`;
     ctx.beginPath(); ctx.roundRect(pad + i * gap - 4, y - 7, 8, 14, 3); ctx.fill();
   }
-  requestAnimationFrame(draw);
+  previewFrame = requestAnimationFrame(draw);
 }
-requestAnimationFrame(draw);
+let previewFrame = requestAnimationFrame(draw);
+new ResizeObserver(() => {
+  cancelAnimationFrame(previewFrame);
+  if (canvas.clientWidth) previewFrame=requestAnimationFrame(draw);
+}).observe(canvas);
 
 /* ---------- fans page ---------- */
 const ICONS = {
@@ -987,14 +1065,16 @@ function renderLcd() {
   $("#lcdPill").textContent = L.error ? L.error : L.connected ? `Подключён · ${L.width}×${L.height}` : "Экран не найден (или открыт TRCC)";
   const cur = L.items.find(i => i.id === L.current);
   // preview = what you see on the mounted AIO, so upright: rotation only turns the frames sent to the panel
-  playPreview($("#lcdNowImg"), cur);
+  if ($("#lcd.on") && !$("#library").hidden) playPreview($("#lcdNowImg"), cur);
   document.querySelectorAll("#lcdRot button").forEach(b => b.classList.toggle("on", +b.dataset.v === (L.rotation ?? 0)));
-  $("#lcdNowName").textContent = cur ? cur.name : "Логотип водянки";
-  $("#lcdNowHint").textContent = cur ? "сейчас на экране" : "ничего не выбрано";
+  if (L.design?.enabled) $("#lcdNowImg").textContent="Макет";
+  $("#lcdNowName").textContent = L.design?.enabled ? "Конструктор" : cur ? cur.name : "Логотип водянки";
+  $("#lcdNowHint").textContent = L.design?.enabled ? "Выбор файла отключит виджеты" : cur ? "сейчас на экране" : "ничего не выбрано";
+  $("#lcdColor").disabled = !cur;
   $("#bounceRow").style.display = cur ? "" : "none";
   $("#bounce").classList.toggle("on", !!cur?.bounce);
   $("#bounce").onclick = () => cur && post({ type: "lcdBounce", id: cur.id, on: !cur.bounce });
-  $("#speedRow").style.display = cur ? "" : "none";
+  $("#lcdSpeedRow").style.display = cur ? "" : "none";
   document.querySelectorAll("#lcdSpeed button").forEach(b => { b.classList.toggle("on", +b.dataset.v === (cur?.speed ?? 1)); b.onclick = () => cur && post({ type: "lcdSpeed", id: cur.id, speed: +b.dataset.v }); });
   const grid = $("#lcdGrid"); grid.innerHTML = "";
   if (!L.items.length) grid.append(el("div", "card empty", "<b>Пока пусто</b>Добавь фото, GIF или видео."));
@@ -1169,7 +1249,6 @@ window.chrome?.webview?.addEventListener("message", e => {
   else if (m.type === "toast") toast(m.text, m.error);
   else if (m.type === "fanCheck") renderFanCheck(m);
 });
-post({ type: "ready" });
 
 // Opened outside the app (plain browser): show demo data so the design can be checked.
 if (!window.chrome?.webview) {
@@ -1193,5 +1272,9 @@ if (!window.chrome?.webview) {
     fans: names.map((n, i) => ({ id: "/lpc/control/" + i, rpm: [980, 2100, 760, 640][i], duty: [41, 63, 47, 50][i], temp: 54 })) });
 }
 </script>
+<script src="programs.js"></script>
+<script src="studio.js"></script>
+<script src="disks.js"></script>
+<script>post({ type: "ready" });</script>
 </body>
 </html>
