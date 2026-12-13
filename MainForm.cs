@@ -95,7 +95,8 @@ sealed class MainForm : Form
         tray.Visible = true;
         try { rgbBoot = MysticLight.Read(); } catch { /* no lighting controller: temperature color just won't work */ }
         Directory.CreateDirectory(LcdPlayer.Dir);
-        lcd = new LcdPlayer(lcdStart, lcdItems.FirstOrDefault(i => i.Id == lcdStart)?.Bounce ?? false) { Rotation = lcdRotation };
+        lcd = new LcdPlayer { Rotation = lcdRotation };
+        LcdShow(lcdStart);
         lcd.Changed += () => { if (IsHandleCreated) BeginInvoke(SendInit); };
         if (admin)
             try { Autostart.Set(autostart); } // refresh every start: keeps the task pointing at this exe
@@ -306,8 +307,7 @@ sealed class MainForm : Form
         nightActive = false; // restored settings start from day; the next tick goes back to night if it is night
         LoadConfig();
         lcd!.Rotation = lcdRotation;
-        var bounce = lcdItems.FirstOrDefault(i => i.Id == lcdStart)?.Bounce ?? false;
-        if (lcdDark) lcdBeforeDark = lcdStart; else lcd.Play(lcdStart, bounce);
+        if (lcdDark) lcdBeforeDark = lcdStart; else LcdShow(lcdStart);
         Darkness();
         if (!rgbDark) RestoreRgbLook();
         if (admin) Autostart.Set(autostart);
@@ -454,9 +454,12 @@ sealed class MainForm : Form
             error = lcd?.Error,
             current = lcd?.Current,
             rotation = lcd?.Rotation ?? 0,
-            items = lcdItems.Select(i => new { id = i.Id, name = i.Name, bounce = i.Bounce, thumb = $"https://lcd.local/{i.Id}.png" }),
+            items = lcdItems.Select(i => new { id = i.Id, name = i.Name, bounce = i.Bounce, speed = i.Speed, thumb = $"https://lcd.local/{i.Id}.png" }),
         },
     });
+
+    /// <summary>Plays an item with its own bounce and speed (null or unknown id = the panel logo).</summary>
+    void LcdShow(string? id) { var it = lcdItems.FirstOrDefault(i => i.Id == id); lcd?.Play(it?.Id, it?.Bounce ?? false, it?.Speed ?? 1); }
 
     LcdItem LcdFind(JsonElement m) => lcdItems.FirstOrDefault(i => i.Id == m.GetProperty("id").GetString()) ?? throw new Exception("нет такого файла");
 
@@ -571,7 +574,7 @@ sealed class MainForm : Form
 
                 case "lcdPlay":
                     var item = LcdFind(m);
-                    lcd!.Play(item.Id, item.Bounce);
+                    LcdShow(item.Id);
                     Save(); SendInit();
                     Toast("На экране: " + item.Name);
                     break;
@@ -580,9 +583,18 @@ sealed class MainForm : Form
                     var bi = LcdFind(m);
                     var nb = bi with { Bounce = m.GetProperty("on").GetBoolean() };
                     lcdItems[lcdItems.IndexOf(bi)] = nb;
-                    if (lcd!.Current == nb.Id) lcd.Play(nb.Id, nb.Bounce);
+                    if (lcd!.Current == nb.Id) LcdShow(nb.Id);
                     Save(); SendInit();
                     Toast(nb.Bounce ? "Туда-обратно: 0 → 100 → 0" : "По кругу: 0 → 100, 0 → 100");
+                    break;
+
+                case "lcdSpeed":
+                    var si = LcdFind(m);
+                    var sp = m.GetProperty("speed").GetDouble();
+                    if (sp is < 0.25 or > 4) throw new FormatException("скорость: от 0.25× до 4×");
+                    lcdItems[lcdItems.IndexOf(si)] = si with { Speed = sp };
+                    if (lcd!.Current == si.Id) LcdShow(si.Id);
+                    Save(); SendInit();
                     break;
 
                 case "lcdOff":
@@ -725,7 +737,7 @@ sealed class MainForm : Form
         if (lcdWant != lcdDark)
         {
             if (lcdWant) { lcdBeforeDark = lcd?.Current; lcd?.Play(null); }
-            else if (lcdBeforeDark is not null) lcd?.Play(lcdBeforeDark, lcdItems.FirstOrDefault(i => i.Id == lcdBeforeDark)?.Bounce ?? false);
+            else if (lcdBeforeDark is not null) LcdShow(lcdBeforeDark);
             lcdDark = lcdWant;
         }
         if (rgbWant != rgbDark)

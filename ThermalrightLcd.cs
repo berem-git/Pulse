@@ -140,16 +140,20 @@ sealed class LcdPlayer : IDisposable
     public event Action? Changed;                       // raised on the player thread
 
     bool bounce;
+    double speed = 1;
 
-    public LcdPlayer(string? id, bool bounce = false)
+    public LcdPlayer()
     {
-        (media, this.bounce) = (id, bounce);
         thread = new Thread(Run) { IsBackground = true, Name = "LCD" };
         thread.Start();
     }
 
     /// <param name="bounce">play 0→N→0 instead of 0→N, 0→N: no jump at the loop point</param>
-    public void Play(string? id, bool bounce = false) { lock (gate) { media = id; this.bounce = bounce; version++; Error = null; Monitor.PulseAll(gate); } }
+    /// <param name="speed">2 = twice as fast: frame delays are divided by it</param>
+    public void Play(string? id, bool bounce = false, double speed = 1)
+    {
+        lock (gate) { media = id; this.bounce = bounce; this.speed = Math.Clamp(speed, 0.25, 4); version++; Error = null; Monitor.PulseAll(gate); }
+    }
 
     /// <summary>1 2 3 4 → 1 2 3 4 3 2 (ends are not doubled, so the turn is smooth).</summary>
     public static T[] PingPong<T>(T[] f) => f.Length > 2 ? [.. f, .. f[1..^1].Reverse()] : f;
@@ -217,8 +221,9 @@ sealed class LcdPlayer : IDisposable
                     frames = Zt.Read(Path.Combine(Dir, id + ".zt"));
                     var deg = Rotation;
                     if (deg != 0) frames = [.. frames.Select(f => (Rotate(f.Jpeg, deg, lcd.Width, lcd.Height), f.DelayMs))];
-                    bool pp; lock (gate) pp = bounce;
+                    bool pp; double sp; lock (gate) (pp, sp) = (bounce, speed);
                     if (pp) frames = PingPong(frames);
+                    if (sp != 1) frames = [.. frames.Select(f => (f.Jpeg, Math.Max(10, (int)(f.DelayMs / sp))))];
                 }
                 catch (Exception e)
                 {

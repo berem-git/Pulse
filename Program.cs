@@ -191,7 +191,7 @@ static class Auto
         return (f(5), f(3), f(1));
     }
 }
-record LcdItem(string Id, string Name, bool Bounce = false);
+record LcdItem(string Id, string Name, bool Bounce = false, double Speed = 1);
 record FanProfile(string Id, string Name, FanRule[] Fans);
 record FanRule(string Control, string Sensor, string Curve);
 record RgbState(byte Effect, int Speed, int Brightness, string Color, bool Rainbow);

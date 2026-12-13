@@ -244,6 +244,19 @@
   .bounce { display: flex; align-items: center; gap: 12px; margin-top: 22px; cursor: pointer; font-weight: 600; }
   .bounce span { display: flex; flex-direction: column; gap: 3px; }
   .bounce span small { font-weight: 500; font-size: 12px; }
+  .lcd-speed { display: flex; align-items: center; gap: 12px; margin-top: 16px; font-weight: 600; }
+  .lcd-speed .seg button { padding: 6px 10px; }
+  .crop-ov { position: fixed; inset: 0; z-index: 50; display: grid; place-items: center; background: rgba(0, 0, 0, .6); backdrop-filter: blur(4px); }
+  .crop { padding: 22px; display: grid; gap: 12px; }
+  .crop > b { font-size: 16px; }
+  .crop > small { color: var(--muted); margin-top: -6px; }
+  .crop-stage { position: relative; overflow: hidden; border-radius: 10px; background: #000; cursor: crosshair; touch-action: none; justify-self: center; }
+  .crop-stage canvas { display: block; }
+  .crop-box { position: absolute; border: 2px solid #fff; border-radius: 4px; box-shadow: 0 0 0 9999px rgba(0, 0, 0, .6); cursor: move; }
+  .crop-foot { display: flex; align-items: center; gap: 12px; }
+  .crop-foot span { color: var(--muted); font-size: 13px; font-weight: 600; }
+  .crop-foot input[type=range] { flex: 1; width: auto; }
+  .crop-foot .primary { padding: 11px 22px; font-size: 14px; }
   .tile .pp { position: absolute; top: 16px; left: 16px; padding: 3px 8px; border-radius: 8px; background: rgba(0, 0, 0, .6); font-size: 12px; font-weight: 700; }
   .lcd-rot { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 6px 2px; color: var(--muted); font-weight: 600; }
   .lcd-now b { display: block; font-size: 20px; margin-bottom: 6px; }
@@ -436,7 +449,8 @@
     <header class="page"><div><h1>Экран водянки</h1><p>Фото, GIF или видео на экран Thermalright. Крутится, пока программа работает (можно в трее).</p></div><div class="pill" id="lcdPill">…</div></header>
     <div class="lcd-top">
       <div class="card lcd-now"><div class="screen"><div id="lcdNowImg">логотип</div></div><div class="lcd-info"><b id="lcdNowName">—</b><small id="lcdNowHint">сейчас на экране</small>
-        <label class="bounce" id="bounceRow" title="Анимация идёт вперёд, потом назад — без рывка, когда она начинается заново"><button class="switch" id="bounce"></button><span>Туда-обратно<small>0 → 100 → 0, без рывка на стыке</small></span></label></div></div>
+        <label class="bounce" id="bounceRow" title="Анимация идёт вперёд, потом назад — без рывка, когда она начинается заново"><button class="switch" id="bounce"></button><span>Туда-обратно<small>0 → 100 → 0, без рывка на стыке</small></span></label>
+        <div class="lcd-speed" id="speedRow"><span>Скорость</span><div class="seg" id="lcdSpeed"><button data-v="0.5">0.5×</button><button data-v="0.75">0.75×</button><button data-v="1">1×</button><button data-v="1.5">1.5×</button><button data-v="2">2×</button></div></div></div></div>
       <div class="card lcd-actions" id="lcdActions">
         <label class="primary">Добавить фото, GIF или видео<input type="file" id="lcdFile" accept="image/*,video/*" hidden></label>
         <div class="lcd-rot"><span>Поворот экрана</span><div class="seg" id="lcdRot"><button data-v="0">0°</button><button data-v="90">90°</button><button data-v="180">180°</button><button data-v="270">270°</button></div></div>
@@ -907,8 +921,8 @@ function renderFanCheck(progress) {
 let anim = { key: null, stop() {} };
 async function playPreview(box, cur) {
   const key = cur ? cur.id + (cur.bounce ? "~" : "") : "";
-  if (key === anim.key && box.firstChild) return;
-  anim.stop(); const mine = anim = { key, stop() {} };
+  if (key === anim.key && box.firstChild) { anim.speed = cur?.speed ?? 1; return; }
+  anim.stop(); const mine = anim = { key, speed: cur?.speed ?? 1, stop() {} };
   if (!cur) { box.textContent = "логотип"; return; }
   box.innerHTML = `<i style="background-image:url('${cur.thumb}')"></i>`; // still frame until the file is loaded
   try {
@@ -926,7 +940,7 @@ async function playPreview(box, cur) {
     await Promise.all(frames.map(f => { const im = new Image(); im.src = f.url; return im.decode().catch(() => {}); })); // no blank flashes
     const seq = cur.bounce && frames.length > 2 ? [...frames, ...frames.slice(1, -1).reverse()] : frames, i = box.querySelector("i");
     let k = 0;
-    const step = () => { if (mine !== anim) return; i.style.backgroundImage = `url('${seq[k].url}')`; mine.t = setTimeout(step, seq[k].ms); k = (k + 1) % seq.length; };
+    const step = () => { if (mine !== anim) return; i.style.backgroundImage = `url('${seq[k].url}')`; mine.t = setTimeout(step, Math.max(10, seq[k].ms / mine.speed)); k = (k + 1) % seq.length; };
     step();
   } catch { /* stays on the still thumbnail */ }
 }
@@ -980,6 +994,8 @@ function renderLcd() {
   $("#bounceRow").style.display = cur ? "" : "none";
   $("#bounce").classList.toggle("on", !!cur?.bounce);
   $("#bounce").onclick = () => cur && post({ type: "lcdBounce", id: cur.id, on: !cur.bounce });
+  $("#speedRow").style.display = cur ? "" : "none";
+  document.querySelectorAll("#lcdSpeed button").forEach(b => { b.classList.toggle("on", +b.dataset.v === (cur?.speed ?? 1)); b.onclick = () => cur && post({ type: "lcdSpeed", id: cur.id, speed: +b.dataset.v }); });
   const grid = $("#lcdGrid"); grid.innerHTML = "";
   if (!L.items.length) grid.append(el("div", "card empty", "<b>Пока пусто</b>Добавь фото, GIF или видео."));
   for (const it of L.items) {
@@ -995,45 +1011,101 @@ $("#lcdOff").onclick = () => post({ type: "lcdOff" });
 
 const b64 = async blob => { const u = new Uint8Array(await blob.arrayBuffer()); let s = ""; for (let i = 0; i < u.length; i += 0x8000) s += String.fromCharCode(...u.subarray(i, i + 0x8000)); return btoa(s); };
 
-// Photo / GIF / video -> JPEG frames at the screen size (cover + center crop), sent to the app one by one.
+const clamp = (v, lo, hi) => Math.min(Math.max(v, lo), hi);
+
+// Which part of the picture goes on the screen: a W:H frame over the first frame, dragged with the mouse,
+// sized with the wheel or slider. Starts as the biggest frame that fits, centered (what was cut before).
+// Resolves to the source rectangle in source pixels, or null when cancelled.
+function cropPick(src, sw, sh, W, H) {
+  return new Promise(done => {
+    const k = Math.min(Math.min(720, innerWidth - 120) / sw, Math.min(440, innerHeight - 260) / sh); // source px → stage px
+    const dw = Math.round(sw * k), dh = Math.round(sh * k);
+    const ov = el("div", "crop-ov", `<div class="card crop"><b>Что показать на экране</b><small>Двигай рамку мышью, размер — колесом мыши или ползунком</small>
+      <div class="crop-stage" style="width:${dw}px;height:${dh}px"><canvas width="${dw}" height="${dh}"></canvas><div class="crop-box"></div></div>
+      <div class="crop-foot"><span>Приблизить</span><input type="range" min="0" max="100" value="0"><button class="ghost" data-a="no">Отмена</button><button class="primary" data-a="ok">Готово</button></div></div>`);
+    ov.querySelector("canvas").getContext("2d").drawImage(src, 0, 0, dw, dh);
+    const stage = ov.querySelector(".crop-stage"), frame = ov.querySelector(".crop-box"), range = ov.querySelector("input");
+    const full = Math.min(sw / W, sh / H); // source px per screen px when the frame is as big as it gets
+    let z = 0, cx = sw / 2, cy = sh / 2;
+    const rect = () => {
+      const s = full / (1 + z / 100 * 3), w = W * s, h = H * s; // up to 4× closer
+      cx = clamp(cx, w / 2, sw - w / 2); cy = clamp(cy, h / 2, sh - h / 2);
+      return { x: cx - w / 2, y: cy - h / 2, w, h };
+    };
+    const paint = () => {
+      const r = rect();
+      Object.assign(frame.style, { left: r.x * k + "px", top: r.y * k + "px", width: r.w * k + "px", height: r.h * k + "px" });
+      range.value = z; range.style.setProperty("--p", z + "%");
+    };
+    range.oninput = () => { z = +range.value; paint(); };
+    stage.onwheel = e => { e.preventDefault(); z = clamp(z - Math.sign(e.deltaY) * 8, 0, 100); paint(); };
+    stage.onpointerdown = e => {
+      if (e.target !== frame) { const b = stage.getBoundingClientRect(); cx = (e.clientX - b.left) / k; cy = (e.clientY - b.top) / k; paint(); } // click beside: jump there
+      stage.setPointerCapture(e.pointerId);
+      const [x0, y0, cx0, cy0] = [e.clientX, e.clientY, cx, cy];
+      stage.onpointermove = m => { cx = cx0 + (m.clientX - x0) / k; cy = cy0 + (m.clientY - y0) / k; paint(); };
+      stage.onpointerup = () => stage.onpointermove = null;
+    };
+    const end = r => { ov.remove(); document.removeEventListener("keydown", key); done(r); };
+    const key = e => { if (e.key === "Escape") end(null); else if (e.key === "Enter") end(rect()); };
+    document.addEventListener("keydown", key);
+    ov.querySelector("[data-a=no]").onclick = () => end(null);
+    ov.querySelector("[data-a=ok]").onclick = () => end(rect());
+    document.body.append(ov); paint();
+  });
+}
+
+// Photo / GIF / video -> JPEG frames at the screen size (the part picked in cropPick), sent to the app one by one.
 async function lcdAddFile(file) {
   const L = S.lcd;
   if (!L?.connected) return toast("Экран водянки не найден", true);
   const W = L.width, H = L.height, cv = el("canvas"), ctx = cv.getContext("2d");
   cv.width = W; cv.height = H;
-  const draw = (src, sw, sh) => { const k = Math.max(W / sw, H / sh); ctx.fillStyle = "#000"; ctx.fillRect(0, 0, W, H); ctx.drawImage(src, (W - sw * k) / 2, (H - sh * k) / 2, sw * k, sh * k); };
+  let crop;
+  const draw = src => { ctx.fillStyle = "#000"; ctx.fillRect(0, 0, W, H); ctx.drawImage(src, crop.x, crop.y, crop.w, crop.h, 0, 0, W, H); };
   const jpeg = () => new Promise(r => cv.toBlob(r, "image/jpeg", .9));
   const box = $("#lcdActions"), bar = $("#lcdProgBar"), txt = $("#lcdProgText");
   const progress = (p, s) => { bar.style.width = p * 100 + "%"; txt.textContent = s; };
-  let thumb = null, count = 0;
+  let thumb = null, count = 0, video = null;
   const frame = async delay => { if (!thumb) thumb = await b64(await new Promise(r => cv.toBlob(r, "image/png"))); post({ type: "lcdFrame", jpeg: await b64(await jpeg()), delay: Math.round(delay) }); count++; };
   box.classList.add("busy"); progress(0, "Готовлю…");
   try {
-    post({ type: "lcdBegin" });
+    // Open the file and show its first frame for cropping, then convert every frame the same way.
+    let run;
     if (file.type.startsWith("video/")) {
-      const v = el("video"); v.muted = true; v.preload = "auto"; v.src = URL.createObjectURL(file);
+      const v = video = el("video"); v.muted = true; v.preload = "auto"; v.src = URL.createObjectURL(file);
       await new Promise((ok, bad) => { v.onloadeddata = ok; v.onerror = () => bad(new Error("видео не открывается (кодек?)")); });
-      const fps = 24, dur = Math.min(v.duration || 0, 60); // shortcut: first 60 s at 24 fps (<= 1440 frames), enough for a loop
-      for (let t = 0; t < dur; t += 1 / fps) {
-        await new Promise(r => { v.onseeked = r; v.currentTime = t; });
-        draw(v, v.videoWidth, v.videoHeight); await frame(1000 / fps);
-        progress(t / dur, `Видео: ${Math.round(t / dur * 100)} %`);
-      }
-      URL.revokeObjectURL(v.src);
+      crop = await cropPick(v, v.videoWidth, v.videoHeight, W, H);
+      run = async () => {
+        const fps = 24, dur = Math.min(v.duration || 0, 60); // shortcut: first 60 s at 24 fps (<= 1440 frames), enough for a loop
+        for (let t = 0; t < dur; t += 1 / fps) {
+          await new Promise(r => { v.onseeked = r; v.currentTime = t; });
+          draw(v); await frame(1000 / fps);
+          progress(t / dur, `Видео: ${Math.round(t / dur * 100)} %`);
+        }
+      };
     } else if (/gif|webp|png/.test(file.type) && "ImageDecoder" in window) {
       const dec = new ImageDecoder({ data: await file.arrayBuffer(), type: file.type });
       await dec.tracks.ready;
-      const n = Math.min(dec.tracks.selectedTrack.frameCount, 3000);
-      for (let i = 0; i < n; i++) {
-        const { image } = await dec.decode({ frameIndex: i });
-        draw(image, image.displayWidth, image.displayHeight);
-        await frame(n === 1 ? 1000 : Math.max(20, (image.duration ?? 100000) / 1000)); image.close();
-        progress((i + 1) / n, `Кадры: ${i + 1} из ${n}`);
-      }
+      const first = (await dec.decode({ frameIndex: 0 })).image;
+      crop = await cropPick(first, first.displayWidth, first.displayHeight, W, H); first.close();
+      run = async () => {
+        const n = Math.min(dec.tracks.selectedTrack.frameCount, 3000);
+        for (let i = 0; i < n; i++) {
+          const { image } = await dec.decode({ frameIndex: i });
+          draw(image);
+          await frame(n === 1 ? 1000 : Math.max(20, (image.duration ?? 100000) / 1000)); image.close();
+          progress((i + 1) / n, `Кадры: ${i + 1} из ${n}`);
+        }
+      };
     } else {
       const img = await createImageBitmap(file);
-      draw(img, img.width, img.height); await frame(1000);
+      crop = await cropPick(img, img.width, img.height, W, H);
+      run = async () => { draw(img); await frame(1000); };
     }
+    if (!crop) return; // cancelled: nothing was sent yet
+    post({ type: "lcdBegin" });
+    await run();
     if (!count) throw new Error("в файле нет кадров");
     progress(1, "Сохраняю…");
     post({ type: "lcdEnd", name: file.name.replace(/\.[^.]+$/, ""), thumb });
@@ -1041,6 +1113,7 @@ async function lcdAddFile(file) {
     toast("Не получилось: " + e.message, true);
   } finally {
     box.classList.remove("busy");
+    if (video) URL.revokeObjectURL(video.src);
   }
 }
 $("#lcdFile").onchange = e => { const f = e.target.files[0]; e.target.value = ""; if (f) lcdAddFile(f); };
