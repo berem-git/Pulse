@@ -793,21 +793,34 @@ function fanCard(f) {
   }
   card.paintNow = paintNow;
 
-  let drag = -1;
+  // Point under the cursor by distance, not e.target: a repaint between the two clicks of a double click swaps the circles,
+  // and the dblclick then lands on the svg itself. Measured in screen pixels because the svg is stretched.
+  const hit = e => {
+    const r = svg.getBoundingClientRect(), [x, y] = local(e);
+    let best = -1, bd = 12;
+    pts.forEach(([t, p], i) => { const d = Math.hypot((X(t) - x) * r.width / W, (Y(p) - y) * r.height / H); if (d < bd) { bd = d; best = i; } });
+    return best;
+  };
+  let drag = -1, moved = false, start = [0, 0];
   svg.addEventListener("pointerdown", e => {
-    if (e.target.classList.contains("pt")) { drag = +e.target.dataset.i; dragging = true; svg.setPointerCapture(e.pointerId); }
+    const i = hit(e);
+    if (i >= 0) { drag = i; moved = false; start = [e.clientX, e.clientY]; dragging = true; svg.setPointerCapture(e.pointerId); }
   });
   svg.addEventListener("pointermove", e => {
-    if (drag < 0) return;
+    if (drag < 0 || !moved && Math.hypot(e.clientX - start[0], e.clientY - start[1]) < 4) return; // a hand on a click shakes a bit
     const [x, y] = local(e);
     const lo = drag > 0 ? pts[drag - 1][0] + 1 : 0, hi = drag < pts.length - 1 ? pts[drag + 1][0] - 1 : 100;
-    pts[drag] = [Math.round(Math.min(Math.max(fromX(x), lo), hi)), Math.round(Math.min(Math.max(fromY(y), 0), 100))];
+    const np = [Math.round(Math.min(Math.max(fromX(x), lo), hi)), Math.round(Math.min(Math.max(fromY(y), 0), 100))];
+    if (np[0] === pts[drag][0] && np[1] === pts[drag][1]) return; // jitter: nothing to redraw
+    pts[drag] = np; moved = true;
     paint();
   });
-  svg.addEventListener("pointerup", () => { if (drag >= 0) { drag = -1; dragging = false; send(); } });
+  // A plain click is not a change: sending makes the app save and re-read all sensors.
+  svg.addEventListener("pointerup", () => { if (drag >= 0) { drag = -1; dragging = false; if (moved) send(); } });
   svg.addEventListener("dblclick", e => {
-    if (e.target.classList.contains("pt")) {
-      if (pts.length > 1) pts.splice(+e.target.dataset.i, 1);
+    const i = hit(e);
+    if (i >= 0) {
+      if (pts.length > 1) pts.splice(i, 1);
     } else {
       const [x, y] = local(e), t = Math.round(fromX(x));
       if (pts.some(p => p[0] === t)) return;
