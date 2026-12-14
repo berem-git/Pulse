@@ -1,10 +1,11 @@
 using System.Diagnostics;
 
 // Depth-first layout keeps every subtree contiguous. Store a name once, reconstruct paths on demand.
-sealed class DiskIndex
+sealed partial class DiskIndex
 {
     readonly record struct Node(string Name, int Parent, long Bytes, int Files, int End);
     readonly List<Node> nodes = [];
+    readonly HashSet<int> removed = [];
     public int Skipped { get; private set; }
     public int Folders { get; private set; }
     public long Bytes => nodes[0].Bytes;
@@ -64,8 +65,60 @@ sealed class DiskIndex
     public string FullPath(int id)
     {
         var parts = new Stack<string>();
-        for (int i = id; i >= 0; i = nodes[i].Parent) parts.Push(nodes[i].Name);
+        for (int i = id; i >= 0; i = nodes[i].Parent)
+        {
+            if (removed.Contains(i)) throw new FileNotFoundException("Объект уже удалён.");
+            parts.Push(nodes[i].Name);
+        }
         return Path.Combine(parts.ToArray());
+    }
+
+    public string CheckedPath(int id, string expected)
+    {
+        if (id <= 0 || id >= nodes.Count || FullPath(id) != expected ||
+            !Path.IsPathFullyQualified(expected) || Path.GetFullPath(expected) != expected)
+            throw new ArgumentException("Обновите результаты сканирования.");
+        for (string? p = expected; p != null; p = Path.GetDirectoryName(p))
+        {
+            var attrs = File.GetAttributes(p);
+            if (p != p.TrimEnd(' ', '.') || attrs.HasFlag(FileAttributes.ReparsePoint) ||
+                Path.GetFileName(p).Equals("$Recycle.Bin", StringComparison.OrdinalIgnoreCase) ||
+                (p == expected && (attrs.HasFlag(FileAttributes.System) ||
+                    attrs.HasFlag(FileAttributes.Directory) != (nodes[id].Files >= 0))))
+                throw new IOException("Нельзя изменить системный объект, ссылку или изменившийся путь.");
+        }
+        return expected;
+    }
+
+    public void Rename(int id, string expected, string name)
+    {
+        string source = CheckedPath(id, expected);
+        if (string.IsNullOrWhiteSpace(name) || name.Length > 255 || name != name.TrimEnd(' ', '.') ||
+            name.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0 ||
+            System.Text.RegularExpressions.Regex.IsMatch(name, @"^(CON|PRN|AUX|NUL|COM[0-9¹²³]|LPT[0-9¹²³]|CONIN\$|CONOUT\$) *(\.|$)",
+                System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.CultureInvariant))
+            throw new ArgumentException("Недопустимое имя файла или папки.");
+        string target = Path.Combine(Path.GetDirectoryName(source)!, name);
+        if (nodes[id].Files < 0) File.Move(source, target);
+        else Directory.Move(source, target);
+        nodes[id] = nodes[id] with { Name = name };
+    }
+
+    // Keep ids stable for the current trail and skip whole removed subtrees.
+    public void Remove(int id)
+    {
+        var item = nodes[id];
+        if (id <= 0 || !removed.Add(id)) throw new ArgumentException("Недопустимый объект.");
+        for (int i = id; i < item.End;)
+        {
+            if (i != id && removed.Contains(i)) { i = nodes[i].End; continue; }
+            if (nodes[i++].Files >= 0) Folders--;
+        }
+        for (int i = item.Parent; i >= 0; i = nodes[i].Parent)
+        {
+            var parent = nodes[i];
+            nodes[i] = parent with { Bytes = parent.Bytes - item.Bytes, Files = parent.Files - (item.Files < 0 ? 1 : item.Files) };
+        }
     }
 
     Row Item(int i)
@@ -90,6 +143,7 @@ sealed class DiskIndex
             token.ThrowIfCancellationRequested();
             int id = i;
             var n = nodes[id];
+            if (removed.Contains(id)) { i = n.End; continue; }
             i = mode == "tree" ? n.End : i + 1;
             if (mode != "tree" && n.Files >= 0) continue;
             if (mode == "types" || extension != null)

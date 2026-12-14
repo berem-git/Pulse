@@ -2,8 +2,8 @@ using System.Drawing.Drawing2D;
 using System.Drawing.Imaging;
 using System.Globalization;
 
-record LcdWidget(string Kind, float X, float Y, float Scale, string Color);
-record LcdLayout(string Background, LcdWidget[] Widgets)
+record LcdWidget(string Kind, float X, float Y, float Scale, string Color, float Opacity = 1);
+record LcdLayout(string Background, LcdWidget[] Widgets, bool Grid = false, bool Fade = true, bool Atmosphere = false)
 {
     public bool Has(string kind) => Widgets.Any(w => w.Kind == kind);
     public bool BuiltIn => Background is "0" or "1" or "2";
@@ -12,17 +12,17 @@ record LcdLayout(string Background, LcdWidget[] Widgets)
         if (!BuiltIn && !library.Any(i => i.Id == Background)) throw new ArgumentException("Выберите доступный фон.");
         if (Widgets.Length > 3 || Widgets.Select(w => w.Kind).Distinct().Count() != Widgets.Length ||
             Widgets.Any(w => w.Kind is not ("clock" or "weather" or "music") ||
-            w.X is < 0 or > 320 || w.Y is < 0 or > 240 || w.Scale is < .5f or > 1.5f ||
+            w.X is < 0 or > 320 || w.Y is < 0 or > 240 || w.Opacity is < 0 or > 1 || w.Scale is < .5f or > 1.5f ||
             !System.Text.RegularExpressions.Regex.IsMatch(w.Color, "^#[0-9a-fA-F]{6}$")))
             throw new ArgumentException("Проверьте настройки виджетов.");
     }
 }
 record LcdDesign(bool Enabled, LcdLayout Home, string City);
 record PanelData(string? Track = null, string? Artist = null, byte[]? Art = null, long Position = 0, long Duration = 0,
-    long PlayingSince = 0, string? Weather = null);
+    long PlayingSince = 0, string? Weather = null, Sky? Sky = null);
 
 // Owned by the panel thread. The normal media player never constructs a renderer.
-sealed class PanelRenderer : IDisposable
+sealed partial class PanelRenderer : IDisposable
 {
     readonly LcdLayout layout;
     readonly Bitmap canvas = new(320, 240);
@@ -33,12 +33,28 @@ sealed class PanelRenderer : IDisposable
     };
     readonly Dictionary<int, Font> fonts = [];
     static readonly CultureInfo Russian = CultureInfo.GetCultureInfo("ru-RU");
-    public PanelRenderer(LcdLayout layout, string? thumbnail = null)
+    // One LCD-sized master per built-in scene, cloned for independent rendering threads.
+    static readonly Dictionary<string, Bitmap> scenes = new();
+    static Bitmap Scene(string id)
     {
-        this.layout = layout;
-        if (layout.BuiltIn || thumbnail != null)
+        lock (scenes)
         {
-            using var image = new Bitmap(thumbnail ?? Path.Combine(AppContext.BaseDirectory, "wwwroot", "scenes", layout.Background + ".png"));
+            if (!scenes.TryGetValue(id, out var scaled))
+            {
+                using var image = new Bitmap(Path.Combine(AppContext.BaseDirectory, "wwwroot", "scenes", id + ".png"));
+                scenes[id] = scaled = new Bitmap(image, 320, 240);
+            }
+            return (Bitmap)scaled.Clone();
+        }
+    }
+    public PanelRenderer(LcdLayout layout, string? thumbnail = null, bool live = false)
+    {
+        animateWidgets = live && layout.Fade;
+        this.layout = layout;
+        if (layout.BuiltIn) still = Scene(layout.Background);
+        else if (thumbnail != null)
+        {
+            using var image = new Bitmap(thumbnail);
             still = new Bitmap(image, 320, 240);
         }
     }
@@ -58,8 +74,9 @@ sealed class PanelRenderer : IDisposable
             g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.AntiAliasGridFit;
             if (still != null)
             {
-                g.DrawImageUnscaled(still, 0, 0);
-                if (layout.BuiltIn)
+                if (layout.Atmosphere && layout.BuiltIn) DrawSky(g, still, data.Sky, now);
+                else g.DrawImageUnscaled(still, 0, 0);
+                if (layout.BuiltIn && !layout.Atmosphere)
                 {
                     double t = Environment.TickCount64 / 1100d;
                     for (int i = 1; i <= 30; i++)
@@ -76,7 +93,7 @@ sealed class PanelRenderer : IDisposable
                 g.DrawImage(image, 0, 0, 320, 240);
             }
             else g.Clear(Color.MidnightBlue);
-            foreach (var w in layout.Widgets) DrawWidget(g, w, data, now);
+            DrawWidgets(g, data, now);
         }
         using var output = new MemoryStream();
         canvas.Save(output, ImageFormat.Jpeg);
@@ -106,11 +123,11 @@ sealed class PanelRenderer : IDisposable
                 Text(now.ToString("ddd, d MMMM", Russian), 12, 3, 45, 140);
                 break;
             case "weather":
-                var split = (d.Weather ?? "—|Нет данных").Split('|', 2);
-                Text(split[0], 21, 0, 0, 123, true);
+                var split = (d.Weather ?? "—|Загрузка…").Split('|', 2);
+                Text(split[0], split[0].Length > 11 ? 14 : split[0].Length > 9 ? 16 : 19, 0, 0, 123, true);
                 Text(split.ElementAtOrDefault(1) ?? "", 12, 0, 28, 123, true);
                 break;
-            case "music":
+            case "music" when !string.IsNullOrWhiteSpace(d.Track):
                 if (d.Art is { Length: > 0 })
                 {
                     using var stream = new MemoryStream(d.Art);
@@ -118,8 +135,8 @@ sealed class PanelRenderer : IDisposable
                     g.DrawImage(cover, 8, 8, 44, 44);
                 }
                 else Text("♫", 24, 17, 11, 34);
-                Text(d.Track ?? "Музыка на паузе", 14, 61, 6, 221);
-                Text(d.Artist ?? "Медиасеанс Windows", 12, 61, 26, 221);
+                Text(d.Track, 14, 61, 6, 221);
+                if (!string.IsNullOrWhiteSpace(d.Artist)) Text(d.Artist, 12, 61, 26, 221);
                 g.FillRectangle(Brushes.DimGray, 61, 49, 217, 2);
                 g.FillRectangle(ink, 61, 49, (float)Fraction(d)*217, 2);
                 break;
@@ -130,6 +147,6 @@ sealed class PanelRenderer : IDisposable
     public void Dispose()
     {
         foreach (var font in fonts.Values) font.Dispose();
-        format.Dispose(); canvas.Dispose(); still?.Dispose();
+        previousFrame?.Dispose(); layer?.Dispose(); format.Dispose(); canvas.Dispose(); still?.Dispose();
     }
 }

@@ -376,6 +376,9 @@
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><rect x="2" y="4" width="20" height="16" rx="3"/><path d="M2 8h20M10 11v6l5-3z"/></svg>
       Программы</button>
     <button data-page="disks"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><rect x="2" y="12" width="20" height="8" rx="2"/><path d="M2 14 5 5h14l3 9M6 16h2m2 0h1"/></svg>Диски</button>
+    <button data-page="systemInfo"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><rect x="2" y="4" width="20" height="14" rx="2"/><path d="M12 18v3m-5 0h10"/></svg>Система</button>
+    <button data-page="startups"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M12 2v10M6 5a9 9 0 1 0 12 0"/></svg>Автозагрузка</button>
+    <button data-page="cleanup"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"><path d="m3 15 10-11a2 2 0 0 1 3 0l5 5-11 12H8zM9 9l7 7m-6 5h12"/></svg>Очистка</button>
   </nav>
   <div class="gauge">
     <svg viewBox="0 0 120 120">
@@ -453,6 +456,15 @@
 
   <section id="lcd">
     <header class="page"><div><h1>Экран водянки</h1><p id="lcdStatus">Thermalright · Медиатека</p></div><div class="pill" id="lcdPill">…</div></header>
+    <div class="card" id="weatherPanel">
+      <div class="studioLine">
+        <img id="weatherThumb" alt="" src="weather/1-morning.jpg">
+        <div><b id="weatherTitle">Фон по погоде</b><small id="weatherHint"></small></div>
+        <button id="weatherExamples" aria-expanded="false" aria-controls="weatherStrip">Примеры</button>
+        <button id="atmosphere" class="switch" role="switch" aria-checked="false" aria-labelledby="weatherTitle" aria-describedby="weatherHint"></button>
+      </div>
+      <div id="weatherStrip" hidden></div>
+    </div>
     <div class="studioTabs"><button class="on" data-studio="library">Медиатека</button><button data-studio="designer">Конструктор</button><button class="primary" id="applyLayout" hidden>Применить на экране</button></div>
     <div id="library">
     <div class="lcd-top">
@@ -473,8 +485,12 @@
     <div id="designer" hidden>
       <div class="studioGrid">
         <div class="card stage">
-          <div class="studioLine"><b>Предпросмотр</b></div>
+          <div class="studioLine"><b>Предпросмотр</b><label><input type="checkbox" id="snapGrid"> Сетка 8 px</label></div>
           <div id="designScreen"><img id="designImage" alt="Макет экрана"><div id="handles"></div></div>
+          <div class="savedDesigns"><b>Мои оформления</b>
+            <div class="studioLine"><select id="layoutList" aria-label="Оформление"></select><button class="ghost" id="layoutDelete">Удалить</button></div>
+            <div class="studioLine"><input id="layoutName" class="inp" placeholder="Название оформления" maxlength="48"><button class="ghost" id="layoutStore">Сохранить</button></div>
+          </div>
           <small id="previewInfo">Пример данных · Перетащите виджет на экране</small>
         </div>
         <div class="card inspector">
@@ -482,6 +498,8 @@
           <div id="widgetList"></div>
           <label id="weatherSettings" hidden>Город<input id="weatherCity" class="inp" maxlength="80" title="Погода от Open-Meteo · обновление каждые 30 минут"></label>
           <div id="widgetStyle"><b id="styleName"></b><input id="widgetScale" type="range" min="0.6" max="1.3" step="0.05" aria-label="Размер виджета"><input id="widgetColor" type="color" aria-label="Цвет текста"></div>
+          <label class="studioLine" id="opacityLine">Непрозрачность<input id="opacity" type="range" min="0" max="100"><output id="alpha"></output></label>
+          <label class="effect"><input id="fade" type="checkbox"> Плавное появление и скрытие</label>
           <div class="studioLine"><b>Фон</b><button id="mediaLink">Загрузить в медиатеку</button></div>
           <div id="scenes"></div>
           <select id="mediaBg" aria-label="Фон из медиатеки"></select>
@@ -523,11 +541,58 @@
       <button class="primary" id="runUser" disabled>Запустить</button>
     </div>
   </section>
+  <section id="systemInfo" class="utility">
+    <header class="page"><div><h1>Система</h1><p id="systemTime">Выделите текст и нажмите Ctrl+C</p></div>
+      <div class="studioLine"><button class="ghost" id="copySystem" disabled>Скопировать всё</button><button class="ghost" data-reload="systemInfo">Обновить</button></div>
+    </header>
+    <div class="infoCards" id="systemData"></div>
+  </section>
+  <section id="startups" class="utility">
+    <header class="page"><div><h1>Автозагрузка</h1><p>Программы, которые запускаются при входе в Windows.</p></div><button class="ghost" data-reload="startups">Обновить</button></header>
+    <div class="diskTools"><input class="inp" type="search" id="startFilter" placeholder="Поиск по названию"><span id="startCount"></span></div>
+    <div class="card entries" id="startData"></div>
+    <p class="diskNote">Записи Run и ярлыки в папках автозагрузки. Изменения вступят в силу при следующем входе. Запуск Pulse настраивается в боковом меню.</p>
+  </section>
+  <section id="cleanup" class="utility">
+    <header class="page"><div><h1>Очистка</h1><p>Временные файлы и кеш DirectX, Chrome и Edge.</p></div><button class="primary" id="cleanScan">Анализировать</button></header>
+    <div class="diskTools" id="cleanOptions">
+      <label>Временные файлы <select id="tempAge"><option value="1">Старше суток</option><option value="3">Старше 3 дней</option><option value="7" selected>Старше 7 дней</option><option value="30">Старше 30 дней</option></select></label>
+      <label>Кеш <select id="cacheAge"><option value="all">За всё время</option><option value="old">Тот же срок</option></select></label>
+    </div>
+    <div class="card entries" id="cleanData">Нажмите «Анализировать», чтобы проверить временные файлы, кеш DirectX, Chrome и Edge.</div>
+    <div class="studioLine" id="cleanFooter" hidden><b id="cleanTotal"></b><button class="ghost" id="cleanRemove" disabled>В корзину</button></div>
+    <p class="diskNote">Раскройте категорию, чтобы проверить файлы. Закройте браузеры перед очисткой. Место освободится после очистки корзины.</p>
+  </section>
   <section id="disks">
-    <header class="page"><div><h1>Диски</h1><p>Выберите диск или папку для анализа занятого места.</p></div><button id="diskFolder" class="ghost">Выбрать папку…</button></header>
+    <header class="page"><div><h1>Диски</h1><p>Выберите диск или папку и нажмите «Сканировать».</p></div>
+      <div class="studioLine"><button id="diskFolder" class="ghost">Выбрать папку…</button><button id="diskScan" class="primary" disabled>Сканировать</button></div>
+    </header>
+    <details class="card extras" id="driveHealth"><summary>Состояние SSD <span>SMART</span></summary>
+      <div class="studioLine"><small>Остаток ресурса — оценка накопителя. Прочерк означает, что данных нет.</small><button class="ghost" data-reload="health">Обновить</button></div>
+      <div class="infoCards" id="healthData"></div></details>
     <div id="volumes"></div>
-    <div class="diskMeta"><span id="diskStatus">Сканирование запускается вручную</span><button class="ghost" id="diskStop" hidden>Остановить</button></div>
+    <div class="diskMeta"><span id="diskStatus" role="status"></span><button class="ghost" id="diskStop" hidden>Остановить</button></div>
+    <div id="diskMenu" popover>
+      <strong></strong>
+      <button data-action="show">Показать в Проводнике</button>
+      <button data-action="copy">Копировать путь</button>
+      <button data-action="rename">Переименовать…</button>
+      <button data-action="recycle">Удалить в корзину…</button>
+    </div>
+    <dialog id="diskRename" aria-labelledby="renameTitle">
+      <form method="dialog">
+        <h3 id="renameTitle">Переименовать</h3>
+        <p></p>
+        <input class="inp" aria-label="Новое имя" required maxlength="255" autocomplete="off">
+        <div class="studioLine"><button type="button" class="ghost">Отмена</button><button class="primary">Сохранить</button></div>
+      </form>
+    </dialog>
     <div id="diskResults" hidden>
+      <details class="card extras" id="copies"><summary>Дубликаты файлов <span>SHA-256</span></summary>
+        <div class="studioLine"><select id="copySize"><option value="0">Все непустые файлы</option><option value="1" selected>От 1 МБ</option><option value="10">От 10 МБ</option><option value="100">От 100 МБ</option></select><button class="ghost" id="copySearch">Найти дубликаты</button></div>
+        <p class="diskNote" id="copyInfo">Поиск по всему просканированному пути. Перед удалением проверьте, нужна ли копия программе.</p>
+        <div id="copyData"></div>
+      </details>
       <div class="studioLine"><div id="trail"></div><div class="seg"><button data-disk="tree" class="on">Папки</button><button data-disk="files">Файлы</button><button data-disk="types">Типы</button></div></div>
       <div id="diskMap"></div>
       <div class="diskTools"><input type="search" class="inp" id="diskSearch" placeholder="Поиск по имени…"><select id="diskSort"><option value="size">Сначала крупные</option><option value="small">Сначала мелкие</option><option value="name">По имени</option></select><span id="diskCount"></span></div>
@@ -1067,7 +1132,11 @@ function renderLcd() {
   // preview = what you see on the mounted AIO, so upright: rotation only turns the frames sent to the panel
   if ($("#lcd.on") && !$("#library").hidden) playPreview($("#lcdNowImg"), cur);
   document.querySelectorAll("#lcdRot button").forEach(b => b.classList.toggle("on", +b.dataset.v === (L.rotation ?? 0)));
-  if (L.design?.enabled) $("#lcdNowImg").textContent="Макет";
+  if (L.design?.enabled) {
+    anim.stop(); anim={key:"design",stop(){}};
+    $("#lcdNowImg").textContent="Макет";
+    if ($("#lcd.on") && !$("#library").hidden) post({type:"currentFrame"});
+  }
   $("#lcdNowName").textContent = L.design?.enabled ? "Конструктор" : cur ? cur.name : "Логотип водянки";
   $("#lcdNowHint").textContent = L.design?.enabled ? "Выбор файла отключит виджеты" : cur ? "сейчас на экране" : "ничего не выбрано";
   $("#lcdColor").disabled = !cur;
@@ -1207,7 +1276,7 @@ function onInit(m) {
   $("#autorun").classList.toggle("on", !!m.autostart);
   $("#darkLock").classList.toggle("on", m.darkLock !== false);
   if (m.rgb) Object.assign(ui, { effect: m.rgb.effect, color: m.rgb.color.toLowerCase(), rainbow: m.rgb.rainbow, speed: m.rgb.speed, brightness: m.rgb.brightness });
-  syncRgb(); renderPresets(); if (!dragging) renderFans(); renderLcd();
+  syncRgb(); renderPresets(); if (!dragging) renderFans(); if ($("#lcd.on")) renderLcd();
   renderTempRgb(); renderNight(); renderFanCheck();
 }
 
@@ -1275,6 +1344,7 @@ if (!window.chrome?.webview) {
 <script src="programs.js"></script>
 <script src="studio.js"></script>
 <script src="disks.js"></script>
+<script src="tools.js"></script>
 <script>post({ type: "ready" });</script>
 </body>
 </html>

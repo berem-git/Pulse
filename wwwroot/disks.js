@@ -13,18 +13,112 @@
     b.textContent=label; b.onclick=action; b.title=title||label;
     return b;
   }
-  const status=text=>$("#diskStatus").textContent=text;
-  function scanning(on) {
+  const status=text=>$("#diskStatus").title=$("#diskStatus").textContent=text;
+  let summary, target;
+  const menu=$("#diskMenu"), dialog=$("#diskRename"), input=dialog.querySelector("input");
+  let copyPage=0,copyEdit=false,skipped=0;
+  function clearCopies(){
+    $("#copyData").replaceChildren();$("#copies").open=false;
+    $("#copyInfo").textContent="Поиск по всему просканированному пути. Перед удалением проверьте, нужна ли копия программе.";
+  }
+  $("#copySearch").onclick=()=>{
+    scanning(true);
+    $("#copyData").replaceChildren();
+    status("Поиск дубликатов…");
+    post({type:"copySearch",minimum:Number($("#copySize").value)*1048576});
+  };
+  function showCopies(r){
+    copyPage=r.page;
+    const data=$("#copyData");data.replaceChildren();
+    $("#copyInfo").textContent="Групп "+number(r.count)+" · Лишние копии "+bytes(r.bytes)+" · Пропущено "+number(skipped);
+    for(const g of r.groups){
+      const block=el("div","copyGroup");
+      const label=document.createElement("b");label.textContent=bytes(g.rows[0].bytes)+" × "+number(g.count);
+      block.append(label);
+      for(const file of g.rows){
+        const row=el("div","copyRow");
+        row.append(button(file.path,()=>select(file),"Показать в Проводнике"),button("В корзину…",()=>{target=file;copyEdit=true;edit("copyRecycle")}));
+        block.append(row);
+      }
+      if(g.count>g.rows.length)block.append("Показаны первые 100 файлов группы.");
+      data.append(block);
+    }
+    if(r.pages>1){
+      const pages=el("div","studioLine");
+      const move=page=>post({type:"copyPage",page});
+      if(r.page)pages.append(button("←",()=>move(r.page-1)));
+      pages.append((r.page+1)+" / "+r.pages);
+      if(r.page+1<r.pages)pages.append(button("→",()=>move(r.page+1)));
+      data.append(pages);
+    }
+  }
+  function choose(path) {
+    if(busy || path===activeDrive) return;
+    clearTimeout(debounce);
+    clearCopies();activeDrive=path;last=summary=null;
+    $("#diskResults").hidden=true;
+    post({type:"diskClear"});
+    document.querySelectorAll("#volumes button").forEach(b=>b.classList.toggle("active",b.dataset.drive===path));
+    status("Выбрано · "+path);
+    scanning(false);
+  }
+  function scanning(on,editing=false) {
     busy=on;
-    $("#diskStop").hidden=!on;
+    $("#diskStop").hidden=!on||editing;
+    $("#diskScan").disabled=on||!activeDrive;
+    $("#diskResults").inert=on;
     $("#diskFolder").disabled=on;
     document.querySelectorAll("#volumes button").forEach(b=>b.disabled=on);
   }
   function query(p=0) {
     clearTimeout(debounce);
-    if (busy) return;
+    if (busy || !summary) return;
     post({type:"diskQuery",folder,mode,extension,page:p,sort:$("#diskSort").value,text:$("#diskSearch").value.trim()});
   }
+  let menuScroll;
+  function showMenu(item,x,y) {
+    menuScroll=$("main").scrollTop;
+    target=item;
+    menu.querySelector("strong").textContent=item.name;
+    menu.title=item.path;
+    menu.showPopover();
+    menu.style.left=Math.max(8,Math.min(x,innerWidth-menu.offsetWidth-8))+"px";
+    menu.style.top=Math.max(8,Math.min(y,innerHeight-menu.offsetHeight-8))+"px";
+    menu.querySelector("button").focus({preventScroll:true});
+  }
+  function context(node,item) {
+    if(item.id>0) node.oncontextmenu=e=>{
+      e.preventDefault();
+      showMenu(item,e.clientX,e.clientY);
+    };
+  }
+  function edit(action,name) {
+    scanning(true,true);
+    status(action==="rename"?"Переименование…":"Удаление…");
+    post({type:"diskEdit",action,id:target.id,path:target.path,name});
+  }
+  menu.onclick=e=>{
+    const action=e.target.dataset.action;
+    if(!action)return;
+    menu.hidePopover();
+    if(action==="rename"){
+      dialog.querySelector("p").textContent=target.path;
+      input.value=target.name;
+      dialog.showModal();
+      input.focus();
+      const dot=input.value.lastIndexOf(".");
+      input.setSelectionRange(0,target.files<0 && dot>0?dot:input.value.length);
+    } else if(action==="recycle") edit(action);
+    else post({type:action==="copy"?"diskCopy":"diskShow",id:target.id});
+  };
+  dialog.querySelector(".ghost").onclick=()=>dialog.close();
+  dialog.querySelector("form").onsubmit=e=>{
+    e.preventDefault();
+    dialog.close();
+    if(input.value!==target.name) edit("rename",input.value);
+  };
+  $("main").addEventListener("scroll",()=>{if(menuScroll!==$("main").scrollTop)menu.hidePopover()});
+  window.addEventListener("resize",()=>menu.hidePopover());
   function open(id,view,ext=null) {
     folder=id; mode=view; extension=ext;
     $("#diskSearch").value="";
@@ -59,6 +153,7 @@
           const name=document.createElement("b");name.textContent=t.name;b.append(name);
           if(h>46){ const value=document.createElement("span");value.textContent=bytes(t.bytes);b.append(value); }
         }
+        context(b,t);
         host.append(b); return;
       }
       let sum=items[0].bytes,k=1;
@@ -94,7 +189,13 @@
       const count=document.createElement("span");count.textContent=t.files<0?"—":number(t.files);
       const size=document.createElement("b");size.textContent=bytes(t.bytes);
       row.append(name,bar,count,size);
-      if(t.id>=0)row.append(button("↗",()=>post({type:"diskShow",id:t.id}),"Показать в Проводнике"));
+      if(t.id>0){
+        context(row,t);
+        row.append(button("⋯",e=>{
+          const rect=e.currentTarget.getBoundingClientRect();
+          showMenu(t,rect.left,rect.bottom);
+        },"Действия с объектом"));
+      }
       host.append(row);
     }
     $("#diskPages").hidden=r.pages<=1;
@@ -104,7 +205,14 @@
   new ResizeObserver(()=>{if(last) map(last)}).observe($("#diskMap"));
   $('nav [data-page="disks"]').addEventListener("click",()=>post({type:"diskVolumes"}));
   $("#diskStop").onclick=()=>post({type:"diskStop"});
-  $("#diskFolder").onclick=()=>post({type:"diskScan",drive:null});
+  $("#diskFolder").onclick=()=>post({type:"diskPick"});
+  $("#diskScan").onclick=()=>{
+    if(busy||!activeDrive)return;
+    clearCopies();last=summary=null;
+    $("#diskResults").hidden=true;
+    scanning(true);
+    post({type:"diskScan",drive:activeDrive});
+  };
   $("#diskSort").onchange=()=>query();
   $("#diskSearch").oninput=()=>{clearTimeout(debounce);debounce=setTimeout(()=>query(),220)};
   $("#diskPrev").onclick=()=>query(page-1);
@@ -114,7 +222,7 @@
     if(m.type==="volumes"){
       const host=$("#volumes");host.replaceChildren();
       for(const drive of m.drives){
-        const b=button("",()=>post({type:"diskScan",drive:drive.path}),"Сканировать "+drive.path+" · Всего "+bytes(drive.size));
+        const b=button("",()=>choose(drive.path),"Выбрать "+drive.path+" · Всего "+bytes(drive.size));
         b.className="card";b.disabled=busy;b.dataset.drive=drive.path;
         b.classList.toggle("active",drive.path===activeDrive);
         b.innerHTML="<strong></strong><i><em></em></i><small></small>";
@@ -124,6 +232,13 @@
         host.append(b);
       }
     }
+    if(m.type==="copyProgress") status("Сравнение файлов · "+number(m.n));
+    if(m.type==="copyError"){scanning(false);status(m.message)}
+    if(m.type==="copies"){
+      scanning(false);skipped=m.skipped??skipped;showCopies(m.result);
+      status(activeDrive+" · "+bytes(summary.bytes)+" · Файлов "+number(summary.files));
+    }
+    if(m.type==="diskSelected")choose(m.path);
     if(m.type==="diskStart"){
       last=null;activeDrive=m.path;scanning(true);$("#diskResults").hidden=true;
       document.querySelectorAll("#volumes button").forEach(b=>b.classList.toggle("active",b.dataset.drive===m.path));
@@ -132,12 +247,18 @@
     if(m.type==="diskProgress"){
       const p=m.progress;status(number(p.files)+" файлов · "+bytes(p.bytes)+" · "+p.path);
     }
-    if(m.type==="diskReady"){
+    if(m.type==="diskReady"||m.type==="diskEdited"){
+      summary=m.type==="diskReady"?m:{...summary,...m};
       scanning(false);
-      status(bytes(m.bytes)+" · Файлов "+number(m.files)+" · Папок "+number(m.folders)+" · "+m.seconds.toFixed(1)+" с · Пропущено "+number(m.skipped));
-      open(0,"tree");
+      status(bytes(m.bytes)+" · Файлов "+number(m.files)+" · Папок "+number(m.folders)+" · "+summary.seconds.toFixed(1)+" с · Пропущено "+number(summary.skipped));
+      if(m.type==="diskReady")open(0,"tree");
+      else {
+        if(copyEdit)post({type:"copyPage",page:copyPage});
+        else clearCopies();
+        copyEdit=false;query(page);post({type:"diskVolumes"});
+      }
     }
     if(m.type==="diskEnd"){scanning(false);status(m.message);}
-    if(m.type==="diskResult")render(m.result);
+    if(m.type==="diskResult"&&summary&&!busy)render(m.result);
   });
 })();

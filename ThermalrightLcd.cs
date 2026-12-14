@@ -226,6 +226,7 @@ sealed class LcdPlayer : IDisposable
                     }
                     continue;
                 }
+                lastDesignFrame = null;
                 if (id is null) { Wait(1000, v); continue; } // nothing chosen: the panel shows its own logo
 
                 (byte[] Jpeg, int DelayMs)[] frames;
@@ -263,9 +264,12 @@ sealed class LcdPlayer : IDisposable
         lcd?.Dispose();
     }
 
+    volatile byte[]? lastDesignFrame;
+    public byte[]? DesignFrame => lastDesignFrame;
     void ShowDesign(ThermalrightLcd panel, LcdLayout scene, int v)
     {
-        using var renderer = new PanelRenderer(scene);
+        using var renderer = new PanelRenderer(scene, live: true);
+        renderer.TransitionFrom(lastDesignFrame);
         var frames = scene.BuiltIn ? null : Zt.Read(Path.Combine(Dir, scene.Background + ".zt"));
         int deg = Rotation, index = 0;
         long next = 0;
@@ -280,9 +284,9 @@ sealed class LcdPlayer : IDisposable
             var now = DateTime.Now;
             int bar = (int)(PanelRenderer.Fraction(data) * 217);
             bool animate = scene.BuiltIn || frames?.Length > 1;
-            if (packet == null || previous != data || clock && minute != now.Minute || bar != progress || animate && ms >= next)
+            if (packet == null || renderer.Fading || previous != data || clock && minute != now.Minute || bar != progress || animate && ms >= next)
             {
-                var jpeg = renderer.Draw(data, now, frames?[index].Jpeg);
+                var jpeg = lastDesignFrame = renderer.Draw(data, now, frames?[index].Jpeg);
                 if (deg != 0 || panel.Width != 320 || panel.Height != 240) jpeg = Rotate(jpeg, deg, panel.Width, panel.Height);
                 packet = panel.Frame(jpeg);
                 if (ms >= next)

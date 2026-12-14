@@ -8,6 +8,16 @@ static class Program
     static int Main(string[] args)
     {
         if (args is ["--selftest"]) return SelfTest();
+        if (args is ["--check-tools"])
+        {
+            var cards = PcInfo.SystemCards();
+            var drives = PcInfo.Drives();
+            Console.WriteLine($"System cards: {cards.Count}, drives: {drives.Count}");
+            foreach (var drive in drives) Console.WriteLine(drive.Title + " · " + string.Join(" · ", drive.Fields.Values));
+            foreach (var group in Cleanup.Find(default).GroupBy(c => c.Category))
+                Console.WriteLine($"{group.Key}: {group.Count()} ({group.Sum(c=>c.Bytes)/1048576d:N1} MB)");
+            return cards.Count > 0 && drives.Count > 0 ? 0 : 1;
+        }
         if (args is ["--user-launch", var userPayload]) return ProgramLauncher.RunWorker(userPayload);
         using var identity = WindowsIdentity.GetCurrent();
         if (!new WindowsPrincipal(identity).IsInRole(WindowsBuiltInRole.Administrator))
@@ -141,15 +151,102 @@ static class Program
         using (var stream = new MemoryStream(panel.Draw(new PanelData(Track: "Проверка"), DateTime.Now)))
         using (var image = new Bitmap(stream))
             Check(image.Size == new Size(320, 240), "кадр конструктора");
+        using (var music = new PanelRenderer(new LcdLayout("test", [new("music", 15, 164, 1, "#ffffff")])))
+        using (var empty = new PanelRenderer(new LcdLayout("test", [])))
+        {
+            var now = DateTime.Now;
+            var background = empty.Draw(new(), now);
+            Check(!music.Draw(new(Track: "Трек", PlayingSince: 1), now).SequenceEqual(background), "музыка при воспроизведении");
+            Check(music.Draw(new(), now).SequenceEqual(background), "скрытие музыки после остановки");
+        }
         string scenes = Path.Combine(AppContext.BaseDirectory, "wwwroot", "scenes");
         var index = DiskIndex.Scan(scenes, default, _ => { });
         Check(index.Files >= 3 && index.Bytes > 0, "сканирование файлов");
         foreach (string mode in new[] { "tree", "files", "types" })
             Check(index.Query(0, mode, "", null, "size", 0, default).Total == index.Bytes, "размеры " + mode);
         Check(Throws(() => DiskIndex.Scan(scenes, new CancellationToken(true), _ => { })), "отмена сканирования");
+        var temp = Directory.CreateTempSubdirectory("PulseDiskTest-");
+        try
+        {
+            var sub = temp.CreateSubdirectory("folder");
+            string sample = Path.Combine(sub.FullName, "sample.txt");
+            File.WriteAllText(sample, "test");
+            File.WriteAllText(Path.Combine(sub.FullName, "other.txt"), "1");
+            var disk = DiskIndex.Scan(temp.FullName, default, _ => { });
+            var file = disk.Query(0, "files", "sample", null, "size", 0, default).Rows.Single();
+            Check(Throws(() => disk.CheckedPath(0, temp.FullName)), "защита корня");
+            foreach (var bad in new[] { @"..\escape", "NUL.txt", "other.txt", "test." })
+                Check(Throws(() => disk.Rename(file.Id, sample, bad)), "запрет переименования " + bad);
+            disk.Rename(file.Id, sample, "новое.log");
+            Check(File.Exists(disk.FullPath(file.Id)) && !File.Exists(sample), "переименование файла");
+            disk.Rename(1, sub.FullName, "renamed");
+            Check(File.Exists(disk.FullPath(file.Id)), "путь после переименования папки");
+            string renamed = disk.FullPath(file.Id);
+            string copy = Path.Combine(temp.FullName,"copy.txt");
+            File.Copy(renamed,copy);
+            File.WriteAllText(Path.Combine(temp.FullName,"same-size.txt"),"xxxx");
+            var duplicateIndex = DiskIndex.Scan(temp.FullName,default,_=>{});
+            var duplicate = duplicateIndex.Query(0,"files","copy",null,"size",0,default).Rows.Single();
+            Check(Throws(()=>duplicateIndex.FindCopies(0,new CancellationToken(true),_=>{})),"отмена поиска дубликатов");
+            duplicateIndex.FindCopies(0,default,_=>{});
+            duplicateIndex.VerifyCopy(duplicate.Id,copy);
+            File.WriteAllText(renamed,"edit");
+            Check(Throws(()=>duplicateIndex.VerifyCopy(duplicate.Id,copy)),"защита последней копии");
+            disk.Remove(file.Id);
+            Check(disk.Bytes == 1 && disk.Files == 1, "размер после удаления файла из индекса");
+            disk.Remove(1);
+            foreach (var mode in new[] { "tree", "files", "types" })
+                Check(disk.Folders == 1 && disk.Query(0, mode, "", null, "size", 0, default).Count == 0, "удаление поддерева " + mode);
+            TestWeather(Path.Combine(temp.FullName,"weather.json")).GetAwaiter().GetResult();
+        }
+        finally { temp.Delete(true); }
 
         Console.WriteLine("selftest ok");
         return 0;
+    }
+
+    sealed class WeatherStub : HttpMessageHandler
+    {
+        public int Requests;
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken token)
+        {
+            Requests++;
+            var body = request.RequestUri!.AbsolutePath.EndsWith("search")
+                ? """{"results":[{"latitude":42.87,"longitude":74.59}]}"""
+                : """{"current":{"temperature_2m":-4,"weather_code":3},"utc_offset_seconds":21600}""";
+            return Task.FromResult(new HttpResponseMessage { Content = new StringContent(body) });
+        }
+    }
+
+    static async Task TestWeather(string path)
+    {
+        var stub = new WeatherStub();
+        using var client = new HttpClient(stub);
+        using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        using var changed = new SemaphoreSlim(0);
+        var messages = System.Threading.Channels.Channel.CreateUnbounded<string>();
+        bool connected = false;
+        Task Run() => PanelFeeds.WatchWeather("Бишкек", (text, _) => messages.Writer.TryWrite(text), stop.Token,
+            client, path, () => Volatile.Read(ref connected), changed);
+        async Task Expect(string part, int requests)
+        {
+            string text = await messages.Reader.ReadAsync(stop.Token);
+            if (!text.Contains(part) || stub.Requests != requests)
+                throw new Exception($"weather selftest: {text}, requests={stub.Requests}");
+        }
+        var worker = Run();
+        await Expect("Нет сети", 0);
+        Volatile.Write(ref connected, true);
+        changed.Release();
+        await Expect("Облачно", 2);
+        Volatile.Write(ref connected, false);
+        changed.Release();
+        await Expect("Бишкек · ", 2);
+        Volatile.Write(ref connected, true);
+        changed.Release();
+        await Expect("Облачно", 3);
+        stop.Cancel();
+        try { await worker; } catch (OperationCanceledException) { }
     }
 }
 
@@ -202,7 +299,7 @@ static class Curve
 record Config(int IntervalMs, FanRule[] Fans, string? Preset = null, RgbState? Rgb = null, FanProfile[]? Profiles = null, RgbState? RgbPrev = null,
                      LcdItem[]? LcdItems = null, string? LcdMedia = null, int LcdRotation = 0, bool Autostart = true,
                      NightMode? Night = null, TempRgb? TempColor = null, bool DarkWhenLocked = true,
-                     LcdDesign? Design = null);
+                     LcdDesign? Design = null, Dictionary<string, LcdDesign>? Layouts = null);
 
 /// <summary>From..To (may cross midnight): fans on Preset, lighting off, AIO screen on its logo. Day state comes back after.</summary>
 record NightMode(bool Enabled = false, string From = "23:00", string To = "08:00", string Preset = "silent", bool RgbOff = true, bool LcdOff = true);

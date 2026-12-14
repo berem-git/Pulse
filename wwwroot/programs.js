@@ -217,7 +217,10 @@
     refresh();
   }
 
-  $('nav [data-page="programs"]').addEventListener("click", () => post({ type: "discoverPrograms" }));
+  $('nav [data-page="programs"]').addEventListener("click", () => {
+    post({type:"programInfo"});
+    post({type:"discoverPrograms"});
+  });
   $("#pickProgram").onclick = () => post({ type: "pickProgram" });
   $("#removeProgram").onclick = () => {
     if (confirm("Удалить профиль из Pulse? Сам файл останется на диске.")) {
@@ -239,5 +242,4 @@
     if (data.type === "programCatalog") { catalog = data.catalog; fillList(); refresh(); }
     if (data.type === "launchDone") { busy = false; refresh(); }
   });
-  post({ type: "programInfo" });
 })();

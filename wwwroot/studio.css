@@ -32,8 +32,87 @@ aside { overflow-y:auto; scrollbar-width:thin; scrollbar-color:#474354 transpare
 #scenes button {height:53px;flex:1;background:center/cover;border-radius:10px}
 #scenes .chosen {outline:2px solid #c497ff;outline-offset:2px}
 #mediaBg {width:100%;padding-right:30px;text-overflow:ellipsis}
+#weatherPanel {padding:13px 17px;margin-bottom:16px}
+#weatherPanel:has(.switch.on) {border-color:#b781ff55;background:linear-gradient(110deg,#a64dff16,#2fd4ff09)}
+#weatherPanel .studioLine>div {flex:1}
+#weatherPanel b {font-size:15px}
+#weatherHint {display:block;margin-top:3px;font-size:13px;color:var(--muted)}
+#weatherThumb {width:70px;height:49px;object-fit:cover;border-radius:9px}
+#weatherExamples {color:#c9a2ff;font-size:13px;padding:8px}
+#weatherStrip {display:grid;grid-template-columns:repeat(8,1fr);gap:10px;margin-top:14px}
+#weatherStrip figure {color:#bdb9d1;text-align:center;font-size:12px}
+#weatherStrip img {display:block;border-radius:8px;width:100%;margin-bottom:4px}
+@media(max-width:1100px){#weatherStrip {grid-template-columns:repeat(4,1fr)}}
+#cleanOptions label {display:flex;align-items:center;gap:10px;color:var(--muted)}
+#cleanOptions select {width:auto;color:var(--text)}
 #weatherSettings {display:flex;align-items:center;gap:16px;color:var(--muted);font-size:13px}
 #weatherCity {flex:1;min-width:0;width:100%}
+#handles.grid {background:linear-gradient(#ffffff29 1px,transparent 1px),linear-gradient(90deg,#ffffff29 1px,transparent 1px);background-size:2.5% 3.33333%}
+.savedDesigns {width:100%;display:grid;gap:9px}
+.savedDesigns :is(input,select){min-width:0;width:100%;flex:1}
+.savedDesigns .ghost{padding:10px;width:105px}
+#designer label,.effect {font-size:13px;color:#bcbad0}
+.effect {display:block;margin:13px 0}
+#designer input[type=checkbox]{accent-color:#ab63ed;vertical-align:middle}
+#opacity {flex:1;min-width:0}
+#alpha {width:36px}
+.utility [hidden]{display:none!important}
+.utility button:disabled{opacity:.45;cursor:default}
+.utility .primary {font-size:14px;padding:13px 18px}
+.utility .page,.extras .studioLine {gap:12px;flex-wrap:wrap}
+.entries,.extras,.infoCards .card {padding:16px 20px}
+.entries:has(.toolRow) {padding-block:4px}
+.extras {margin-bottom:16px}
+.extras summary {cursor:pointer;font-weight:650}
+.extras summary::marker {color:#b277fb}
+.extras summary span {float:right;font-size:11px;color:#c398f4;letter-spacing:1px;margin:3px 0}
+.extras>.studioLine {margin:14px 0}
+.extras small,.toolRow small,.infoCards span,#startCount,.copyRow small{color:var(--muted);font-size:13px}
+.infoCards {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,340px),1fr));gap:12px}
+.infoCards h3,.copyGroup b {color:#d3b3fc;margin-bottom:10px;font-size:15px}
+.infoCards .wide{grid-column:1/-1}
+#systemData,#healthData {user-select:text;cursor:text}
+.infoCards ::selection {background:#7245b4;color:white}
+#systemData {grid-template-columns:repeat(auto-fit,minmax(min(100%,410px),1fr));font-variant-numeric:tabular-nums}
+#systemData .card {min-width:0}
+#systemData .card:not(.wide):last-of-type {grid-column:1/-1}
+#systemData .ramSummary {display:grid;grid-template-columns:repeat(auto-fit,minmax(116px,1fr));gap:12px;padding:4px 0 16px}
+#systemData .ramSummary .studioLine {display:grid;gap:3px;border:0;padding:0}
+#systemData .ramSummary b {font-size:16px;max-width:100%;text-align:left}
+.ramTable {width:100%;border-collapse:collapse;text-align:left;font-size:13px}
+.ramTable td,.ramTable th {padding:9px 8px;border-top:1px solid var(--line);overflow-wrap:anywhere}
+.ramTable th {font-size:12px;color:var(--muted);font-weight:500}
+.ramTable td:first-child,.ramTable th:first-child {padding-left:0}
+.ramTable td:first-child {color:#d3b3fc;font-weight:600}
+.ramTable td:last-child,.ramTable th:last-child {text-align:right;padding-right:0}
+.ramCard {container-type:inline-size}
+@container (max-width:720px) {
+  .ramTable thead {display:none}
+  .ramTable,.ramTable tbody {display:block}
+  .ramTable tbody {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(250px,100%),1fr));gap:18px}
+  .ramTable tr {display:block}
+  .ramTable td {display:flex;gap:12px;justify-content:space-between;text-align:right;padding:6px 0}
+  .ramTable td::before {content:attr(data-label);color:var(--muted);font-weight:400}
+}
+.infoCards .studioLine{font-size:13px;padding:7px 0;align-items:baseline}
+.infoCards b {text-align:right;font-weight:600;overflow-wrap:anywhere;max-width:68%}
+.infoCards .studioLine+.studioLine,.toolRow+.toolRow,.copyGroup+.copyGroup{border-top:1px solid var(--line)}
+.toolRow,.copyRow {display:flex;align-items:center;gap:15px;padding:13px 0;overflow-wrap:anywhere}
+.toolRow>div,.toolRow>button:first-of-type:not(.switch),.copyRow>button:first-child {text-align:left;flex:1;min-width:0}
+.toolRow small {display:block;margin-top:3px}
+.toolRow .switch {flex:none}
+.toolRow input{width:17px;height:17px;accent-color:#a64dff}
+.toolRow button:hover,.copyRow button:hover{color:#c798ff}
+.fileList {max-height:290px;overflow:auto;background:#0002;border-radius:10px;padding:0 12px;font-size:13px}
+.fileList:empty{display:none}
+.fileList .studioLine{padding:7px 0;overflow-wrap:anywhere}
+.fileList span,.toolRow>b,.copyRow button:last-child{white-space:nowrap}
+#cleanFooter{margin-top:16px}
+#cleanRemove,.copyRow button:last-child{color:#ff879b}
+.copyGroup{padding:12px 0}
+.copyRow {font-size:13px;padding:7px 0}
+#copyData .studioLine {justify-content:center}
+@media(max-height:930px){aside{padding-block:12px}.brand{padding-bottom:6px}nav{gap:2px}nav button{padding-block:8px}}
 #volumes {display:grid;grid-template-columns:repeat(auto-fit,minmax(124px,1fr));gap:10px}
 #volumes button {padding:16px;text-align:left;border-radius:14px;min-width:0}
 #volumes button:hover,#volumes button.active {border-color:#b579f4;background:#a64dff19}
@@ -70,4 +149,19 @@ aside { overflow-y:auto; scrollbar-width:thin; scrollbar-color:#474354 transpare
 #diskPages button {padding:6px 14px}
 .diskNote {margin:18px 0;line-height:1.6}
 #disks button:disabled{opacity:.4;cursor:default}
+#disks header.page {gap:16px;flex-wrap:wrap}
+#diskScan,#diskRename .primary {padding:13px 20px;font-size:14px;white-space:nowrap}
+#diskScan:disabled {box-shadow:none;transform:none}
+#diskMenu,#diskRename {background:#181925;color:var(--text);border:1px solid #393b50;border-radius:15px;box-shadow:0 16px 52px #0008}
+#diskMenu {position:fixed;inset:auto;margin:0;width:245px;padding:6px}
+#diskMenu strong {display:block;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;font-size:12px;color:#aaaec6;border-bottom:1px solid var(--line);padding:8px 10px 11px;margin-bottom:4px}
+#diskMenu button {display:block;text-align:left;width:100%;padding:10px;border-radius:9px;font-size:14px}
+#diskMenu button:hover,#diskMenu button:focus-visible,.diskRow button:last-child:hover {background:#ffffff0d}
+#diskMenu [data-action=recycle] {color:#ff8298}
+.diskRow button:last-child {border-radius:8px;font-size:18px;line-height:1}
+#diskRename {width:min(440px,90vw);padding:22px;margin:auto}
+#diskRename::backdrop {background:#050510aa}
+#diskRename p {color:var(--muted);font-size:13px;overflow-wrap:anywhere;max-height:100px;overflow:auto;margin:10px 0 16px}
+#diskRename input {width:100%}
+#diskRename .studioLine {justify-content:flex-end;margin-top:20px}
 @media(max-width:1120px){ main:has(#lcd.on),main:has(#disks.on){padding:20px 24px 36px}.stage,.inspector{padding:14px}.studioTabs{gap:14px}.studioTabs .primary{font-size:13px;padding:10px}.studioGrid{gap:10px} }

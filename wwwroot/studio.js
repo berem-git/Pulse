@@ -8,12 +8,58 @@
     const [,,,x,y] = widgets[kind];
     return {kind,x,y,scale:1,color:"#ffffff"};
   }
-  const defaults = () => ({background:"0",widgets:["clock","weather","music"].map(widget)});
+  const defaults = () => ({background:"1",widgets:["clock","weather","music"].map(widget)});
   const initial = () => ({home:defaults(),city:"Бишкек"});
+  let saved={};
   let draft = initial(), tab = "library", selected, dirty = false, delay, lastPreview;
   const layout = () => draft.home;
   const lookup = kind => layout().widgets.find(w => w.kind === kind);
   const editing = () => $("#lcd.on") && tab === "designer";
+  const variants = {morning:"Утро",day:"День",heat:"Жара",evening:"Вечер",cloud:"Пасмурно",rain:"Дождь",snow:"Снег",night:"Ночь"};
+  const builtIn = bg => ["0","1","2"].includes(bg);
+  function weatherPanel(){
+    const library=tab==="library", current=library?S.lcd?.design:draft;
+    const home=current?.home, bg=builtIn(home?.background)?home.background:"1";
+    const on=!!(home?.atmosphere && builtIn(home.background) && (!library||current.enabled));
+    const toggle=$("#atmosphere");
+    toggle.classList.toggle("on",on);
+    toggle.setAttribute("aria-checked",String(on));
+    const city=current?.city||"Бишкек";
+    $("#weatherHint").textContent=library ?
+      (on ? city+" · Включено · Погода и время суток меняют пейзаж" : "Включить пейзаж в конструкторе · "+city) :
+      (dirty ? "Для сохранения нажмите «Применить на экране»" : city+" · "+(on?"Погода и время суток":"Без погодных эффектов"));
+    const strip=$("#weatherStrip");
+    if(strip.dataset.bg!==bg){
+      strip.dataset.bg=bg;
+      $("#weatherThumb").src="weather/"+bg+"-morning.jpg";
+      strip.replaceChildren();
+      for(const [key,label] of Object.entries(variants)){
+        const figure=document.createElement("figure"), img=new Image();
+        img.alt="";img.loading="lazy";img.src="weather/"+bg+"-"+key+".jpg";
+        figure.append(img,label);strip.append(figure);
+      }
+    }
+  }
+  $("#weatherExamples").onclick=e=>{
+    const strip=$("#weatherStrip");
+    strip.hidden=!strip.hidden;
+    e.currentTarget.setAttribute("aria-expanded",String(!strip.hidden));
+    e.currentTarget.textContent=strip.hidden?"Примеры":"Скрыть";
+  };
+  $("#atmosphere").onclick=()=>{
+    const on=$("#atmosphere").getAttribute("aria-checked")!=="true";
+    if(tab==="library"&&!dirty){
+      draft=structuredClone(S.lcd?.design||initial());
+    }
+    if(on&&!builtIn(layout().background))layout().background="1";
+    layout().atmosphere=on;
+    if(tab==="library"&&!dirty){
+      if(!draft.city)draft.city="Бишкек";
+      post({type:"layoutApply",design:draft});
+    } else {
+      dirty=true;changeTab("designer");
+    }
+  };
   function preview() {
     clearTimeout(delay);
     if (!editing()) return;
@@ -35,7 +81,8 @@
   function select(kind) {
     selected = kind;
     const w = lookup(kind);
-    $("#widgetStyle").hidden = !w;
+    $("#widgetStyle").hidden = $("#opacityLine").hidden = !w;
+    if(w) $("#alpha").textContent=($("#opacity").value=Math.round((w.opacity??1)*100))+"%";
     if (w) {
       $("#styleName").textContent = widgets[kind][0].split(" ")[0];
       $("#widgetColor").value = w.color;
@@ -59,6 +106,7 @@
         box.onpointermove = move => {
           w.x = ox + (move.clientX-e.clientX)*320/rect.width;
           w.y = oy + (move.clientY-e.clientY)*240/rect.height;
+          if(layout().grid){ w.x=Math.round(w.x/8)*8; w.y=Math.round(w.y/8)*8; }
           position(w,box);
           dirty = true;
           if (performance.now() - (lastPreview || 0) > 60) { preview(); lastPreview = performance.now(); }
@@ -108,19 +156,24 @@
     const media = $("#mediaBg");
     media.replaceChildren(new Option("Фото, GIF или видео из медиатеки",""), ...(S.lcd?.items||[]).map(it=>new Option(it.name,it.id)));
     media.value = [...media.options].some(o=>o.value===layout().background) ? layout().background : "";
-    $("#weatherSettings").hidden = !lookup("weather");
+    $("#snapGrid").checked=!!layout().grid;
+    $("#handles").classList.toggle("grid",!!layout().grid);
+    $("#fade").checked=layout().fade??true;
+    weatherPanel();
+    $("#weatherSettings").hidden = !lookup("weather") && !(layout().atmosphere && !media.value);
     if (document.activeElement !== $("#weatherCity")) $("#weatherCity").value = draft.city;
     preview();
   }
   function changeTab(name) {
     tab = name;
+    weatherPanel();
     document.querySelectorAll("[data-studio]").forEach(b=>{
       $("#"+b.dataset.studio).hidden = b.dataset.studio !== tab;
       b.classList.toggle("on",b.dataset.studio===tab);
     });
     $("#applyLayout").hidden = tab==="library";
-    if (tab==="library") renderLcd();
-    else {
+    renderLcd();
+    if (tab!=="library") {
       anim.stop(); anim = {key:null,stop(){}};
       render();
     }
@@ -130,26 +183,69 @@
     if (b.dataset.page==="lcd") changeTab(tab);
     else { anim.stop(); anim = {key:null,stop(){}}; }
   }));
+  $("#opacity").oninput=e=>{
+    lookup(selected).opacity=+e.target.value/100;$("#alpha").textContent=e.target.value+"%";dirty=true;queuePreview();
+  };
+  for(const [id,key] of [["snapGrid","grid"],["fade","fade"]])
+    $("#"+id).onchange=e=>{layout()[key]=e.target.checked;dirty=true;render()};
+  function list(items){
+    saved=items||{};
+    const select=$("#layoutList"),value=select.value;
+    select.replaceChildren(new Option("Выбрать оформление…",""),...Object.keys(saved).map(n=>new Option(n,n)));
+    select.value=Object.hasOwn(saved,value)?value:"";
+    $("#layoutDelete").disabled=!select.value;
+  }
+  $("#layoutList").onchange=e=>{
+    const name=e.target.value;
+    $("#layoutDelete").disabled=!name;
+    $("#layoutName").value=name;
+    if(name){draft=structuredClone(saved[name]);dirty=true;render()}
+  };
+  $("#layoutStore").onclick=()=>{
+    const name=$("#layoutName").value.trim();
+    if(!name)return toast("Введите название оформления",true);
+    if(Object.keys(saved).some(k=>k.toLowerCase()===name.toLowerCase())&&!confirm("Заменить оформление «"+name+"»?"))return;
+    post({type:"layoutStore",name,design:draft,remove:false});
+  };
+  $("#layoutDelete").onclick=()=>{
+    const name=$("#layoutList").value;
+    if(name&&confirm("Удалить оформление «"+name+"»?"))post({type:"layoutStore",name,remove:true});
+  };
   $("#widgetScale").oninput = e => {
     const w=lookup(selected); w.scale=+e.target.value;
     position(w,$("#handles .chosen")); dirty=true; queuePreview();
   };
   $("#widgetColor").oninput = e => {lookup(selected).color=e.target.value; dirty=true; queuePreview();};
-  $("#mediaBg").onchange = e => { if(e.target.value){layout().background=e.target.value;dirty=true;render();} };
+  $("#mediaBg").onchange = e => { if(e.target.value){layout().background=e.target.value;layout().atmosphere=false;dirty=true;render();} };
   $("#mediaLink").onclick = () => changeTab("library");
   $("#weatherCity").oninput = e => {draft.city=e.target.value.trim();dirty=true;queuePreview();};
   $("#resetLayout").onclick = () => { draft.home=defaults(); dirty=true;render(); };
   $("#applyLayout").onclick = () => {
-    if (!draft.city && lookup("weather")) return toast("Укажите город для погоды",true);
+    if (!draft.city && (lookup("weather")||layout().atmosphere)) return toast("Укажите город для погоды",true);
     if (!draft.city) draft.city = "Бишкек";
     post({type:"layoutApply",design:draft});
   };
   window.chrome?.webview?.addEventListener("message",({data:m})=>{
+    if ($("#lcd.on") && tab==="library" && S.lcd?.design?.enabled) {
+      if(m.type==="tick")post({type:"currentFrame"});
+      if(m.type==="currentFrame"){
+        const box=$("#lcdNowImg");
+        if(!box.querySelector("i"))box.replaceChildren(document.createElement("i"));
+        box.firstChild.style.backgroundImage="url(data:image/jpeg;base64,"+m.image+")";
+        if(S.lcd.design.home.atmosphere && m.weather){
+          const [value,label]=m.weather.split("|");
+          $("#weatherHint").textContent=value==="—"?S.lcd.design.city+" · "+label:label+" · "+value+" · Включено";
+        }
+      }
+    }
     if (m.type==="layoutPreview" && editing()) $("#designImage").src="data:image/jpeg;base64,"+m.image;
+    if(m.type==="layoutList")list(m.layouts);
     if (m.type==="layoutSaved") dirty=false;
     if (m.type==="init") {
+      list(m.lcd.layouts);
       const current=m.lcd.design;
       if (!dirty) draft=structuredClone(current||initial());
+      weatherPanel();
       $("#lcdStatus").textContent=current?.enabled ? "Конструктор" : "Медиатека · Виджеты выключены";
       render();
     }

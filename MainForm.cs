@@ -90,6 +90,9 @@ sealed partial class MainForm : Form
         tray.ContextMenuStrip.Opening += (_, _) => BuildTrayMenu();
         tray.DoubleClick += (_, _) => ShowFromTray();
 
+        // Start WebView2 initialization while hardware discovery runs. Navigation
+        // resumes on the UI thread after the form has finished construction.
+        if (!startHidden) LoadWeb();
         LoadHardware();
         BuildTrayMenu();
         tray.Visible = true;
@@ -104,15 +107,31 @@ sealed partial class MainForm : Form
             catch (Exception e) { notice ??= e.Message; }
         };
         if (admin)
-            try { Autostart.Set(autostart); } // refresh every start: keeps the task pointing at this exe
-            catch (Exception e) { notice ??= e.Message; }
+        {
+            var enabled = autostart;
+            startupRefresh = Task.Run(() => Autostart.Set(enabled));
+            Shown += async (_, _) =>
+            {
+                try { await startupRefresh; }
+                catch (Exception e) { if (!IsDisposed) { notice ??= e.Message; Toast(e.Message, true); } }
+            };
+        }
         try { programs.Load(); }
         catch (Exception e) { notice ??= "Профили программ. " + e.Message; }
         timer.Tick += (_, _) => Tick();
         timer.Start();
         SystemEvents.SessionSwitch += OnSession;
         SystemEvents.PowerModeChanged += OnPower;
-        if (!startHidden) LoadWeb();
+    }
+
+    readonly Task startupRefresh = Task.CompletedTask;
+
+    void SetAutostart(bool enabled)
+    {
+        // An immediate settings change must take precedence over startup refresh.
+        if (!startupRefresh.IsCompleted)
+            try { startupRefresh.GetAwaiter().GetResult(); } catch { /* reported by Shown */ }
+        Autostart.Set(enabled);
     }
 
     protected override void OnShown(EventArgs e)
@@ -138,6 +157,7 @@ sealed partial class MainForm : Form
     void UnloadWeb()
     {
         if (web is null || Visible) return;
+        cleaning?.Cancel(); cleaning=null; candidates=[];
         ReleaseDiskIndex();
         Controls.Remove(web);
         web.Dispose(); // closes the browser processes; the next "Открыть" starts them again
@@ -279,6 +299,12 @@ sealed partial class MainForm : Form
         autostart = saved.Autostart;
         night = saved.Night ?? new();
         tempRgb = saved.TempColor ?? new();
+        layouts.Clear();
+        foreach (var (name, entry) in saved.Layouts ?? [])
+        {
+            try { entry.Home.Validate(lcdItems); layouts[name] = entry; }
+            catch { notice = "Один из макетов недоступен."; }
+        }
         design = saved.Design;
         if (design != null)
         {
@@ -336,7 +362,7 @@ sealed partial class MainForm : Form
         Darkness();
         SyncDesign();
         if (!rgbDark) RestoreRgbLook();
-        if (admin) Autostart.Set(autostart);
+        if (admin) SetAutostart(autostart);
         Save(); SendInit(); BuildTrayMenu(); Tick();
         Toast("Настройки восстановлены из " + Path.GetFileName(dlg.FileName));
     }
@@ -436,6 +462,12 @@ sealed partial class MainForm : Form
             if (autoError != e.Message) Toast("Расписание / цвет от температуры: " + e.Message, error: true);
             autoError = e.Message;
         }
+        SendReadings();
+    }
+
+    void SendReadings()
+    {
+        if (web?.CoreWebView2 == null) return;
         Send(new
         {
             type = "tick",
@@ -479,7 +511,7 @@ sealed partial class MainForm : Form
             height = lcd?.Size?.H ?? 0,
             error = lcd?.Error,
             current = lcd?.Current,
-            design,
+            design, layouts,
             rotation = lcd?.Rotation ?? 0,
             items = lcdItems.Select(i => new { id = i.Id, name = i.Name, bounce = i.Bounce, speed = i.Speed, thumb = $"https://lcd.local/{i.Id}.png" }),
         },
@@ -558,14 +590,62 @@ sealed partial class MainForm : Form
             var m = JsonDocument.Parse(json).RootElement;
             switch (m.GetProperty("type").GetString())
             {
+                case "systemInfo": case "health": case "startups":
+                    _=ReadTools(m.GetProperty("type").GetString()!);
+                    break;
+                case "startupToggle":
+                    try { StartupItems.Toggle(m.GetProperty("entry").Deserialize<StartupItems.Entry>(Json)!); }
+                    finally { _=ReadTools("startups"); }
+                    break;
+                case "cleanup":
+                    _=AnalyzeCleanup(m.GetProperty("days").GetInt32(), m.GetProperty("oldCacheOnly").GetBoolean());
+                    break;
+                case "cleanStop":
+                    cleaning?.Cancel();
+                    break;
+                case "cleanPage":
+                    var category=m.GetProperty("category").GetString();
+                    int offset=Math.Max(0,m.GetProperty("offset").GetInt32());
+                    Send(new {type="cleanPage",category,offset,rows=candidates.Where(c=>c.Category==category).Skip(offset).Take(50)});
+                    break;
+                case "cleanRemove":
+                    var categories=m.GetProperty("categories").Deserialize<string[]>(Json)!;
+                    BeginInvoke(()=>_=CleanSelected(categories));
+                    break;
+                case "copySearch":
+                    _ = SearchCopies(m.GetProperty("minimum").GetInt64());
+                    break;
+                case "copyPage":
+                    if (copySearch == null && diskIndex != null) Send(new {type="copies", result=diskIndex.Copies(m.GetProperty("page").GetInt32())});
+                    break;
                 case "diskVolumes":
                     SendVolumes();
                     break;
+                case "diskPick":
+                    BeginInvoke(() => { try { PickDiskFolder(); } catch (Exception e) { Toast(e.Message, true); } });
+                    break;
+                case "diskClear":
+                    ReleaseDiskIndex();
+                    break;
                 case "diskScan":
                     var drive = m.GetProperty("drive").GetString();
-                    BeginInvoke(() => { try { ChooseDisk(drive); } catch (Exception e) { Toast(e.Message, true); } });
+                    if (drive != null && (diskRoots.Contains(drive) || drive == pickedFolder))
+                        _ = ScanDisk(drive);
+                    else Send(new { type = "diskEnd", message = "Выберите диск или папку заново." });
+                    break;
+                case "diskEdit":
+                    var edit = m.Clone();
+                    BeginInvoke(() => _ = EditDiskItem(edit));
+                    break;
+                case "diskCopy":
+                    if (diskIndex != null)
+                    {
+                        Clipboard.SetText(diskIndex.FullPath(m.GetProperty("id").GetInt32()));
+                        Toast("Путь скопирован");
+                    }
                     break;
                 case "diskStop":
+                    copySearch?.Cancel();
                     diskScan?.Cancel();
                     break;
                 case "diskQuery":
@@ -621,7 +701,7 @@ sealed partial class MainForm : Form
                     break;
                 case "ready":
                     SendInit();
-                    Tick();
+                    SendReadings();
                     if (notice is not null) Toast(notice, error: true);
                     notice = null;
                     break;
@@ -722,6 +802,13 @@ sealed partial class MainForm : Form
                     Tick();
                     break;
 
+                case "layoutStore":
+                    StoreLayout(m);
+                    break;
+                case "currentFrame":
+                    if (design?.Enabled == true && lcd?.DesignFrame is { } frame)
+                        Send(new { type = "currentFrame", image = Convert.ToBase64String(frame), weather = lcd.Data.Weather });
+                    break;
                 case "layoutPreview":
                     PreviewLayout(m);
                     break;
@@ -761,6 +848,7 @@ sealed partial class MainForm : Form
 
                 case "lcdDelete":
                     var del = LcdFind(m);
+                    if (layouts.Values.Any(x => x.Home.Background == del.Id)) throw new InvalidOperationException("Фон используется в сохранённом оформлении.");
                     if (design?.Home.Background == del.Id)
                     {
                         if (design.Enabled) throw new InvalidOperationException("Сначала смените фон в конструкторе.");
@@ -793,7 +881,7 @@ sealed partial class MainForm : Form
 
                 case "autostart":
                     var on = m.GetProperty("on").GetBoolean();
-                    Autostart.Set(on);
+                    SetAutostart(on);
                     autostart = on;
                     Save(); SendInit();
                     Toast(on ? "Запуск вместе с Windows включён" : "Автозапуск выключен");
@@ -845,7 +933,7 @@ sealed partial class MainForm : Form
         var (rules, pre) = nightActive ? (dayRules, dayPreset) : (CurrentRules(), preset);
         var screen = lcdDark ? lcdBeforeDark : lcd?.Current;
         File.WriteAllText(ConfigPath, JsonSerializer.Serialize(new Config(timer.Interval, rules, pre, rgb, [.. profiles], rgbPrev,
-            [.. lcdItems], screen, lcd?.Rotation ?? 0, autostart, night, tempRgb, darkLock, design), Json));
+            [.. lcdItems], screen, lcd?.Rotation ?? 0, autostart, night, tempRgb, darkLock, design, layouts), Json));
     }
 
     /// <summary>Same name = overwrite, so a profile can be updated after tweaking curves. Applies it right away.</summary>
@@ -1042,6 +1130,7 @@ sealed partial class MainForm : Form
 
     protected override void OnFormClosed(FormClosedEventArgs e)
     {
+        cleaning?.Cancel();
         ReleaseDiskIndex();
         SystemEvents.SessionSwitch -= OnSession; // static events: would keep calling a closed form
         StopDesign();
