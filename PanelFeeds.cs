@@ -91,8 +91,9 @@ static class PanelFeeds
                 failures = 0;
                 due = DateTimeOffset.MinValue;
                 ShowCached("Нет сети");
-                // Subscribe before checking connectivity. A concurrent reconnect stays queued.
-                await changed.WaitAsync(token);
+                // Windows can report the same offline state more than once.
+                // Keep the cached frame until an event actually restores internet access.
+                do { await changed.WaitAsync(token); } while (!online());
                 continue;
             }
             var remaining = due - DateTimeOffset.UtcNow;
