@@ -104,10 +104,10 @@ sealed class ThermalrightLcd : IDisposable
         for (int off = 0; off < data.Length; off += 16384)
         {
             var len = Math.Min(16384, data.Length - off);
-            if (!WinUsb_WritePipe(usb, EpOut, data.AsSpan(off, len).ToArray(), (uint)len, out var n, IntPtr.Zero) || n < len)
+            if (!WinUsb_WritePipe(usb, EpOut, in data[off], (uint)len, out var n, IntPtr.Zero) || n < len)
                 throw new IOException($"экран не принял кадр ({Marshal.GetLastWin32Error()})");
         }
-        if (data.Length % 512 == 0) WinUsb_WritePipe(usb, EpOut, [], 0, out _, IntPtr.Zero); // zero-length packet ends the transfer
+        if (data.Length > 0 && data.Length % 512 == 0) WinUsb_WritePipe(usb, EpOut, in data[0], 0, out _, IntPtr.Zero); // zero-length packet ends the transfer
     }
 
     public void Dispose() { WinUsb_Free(usb); file.Dispose(); }
@@ -117,22 +117,38 @@ sealed class ThermalrightLcd : IDisposable
     [DllImport("winusb.dll", SetLastError = true)] static extern bool WinUsb_Initialize(SafeFileHandle device, out IntPtr handle);
     [DllImport("winusb.dll", SetLastError = true)] static extern bool WinUsb_Free(IntPtr handle);
     [DllImport("winusb.dll", SetLastError = true)] static extern bool WinUsb_SetPipePolicy(IntPtr h, byte pipe, uint policy, uint len, ref uint value);
-    [DllImport("winusb.dll", SetLastError = true)] static extern bool WinUsb_WritePipe(IntPtr h, byte pipe, byte[] buf, uint len, out uint sent, IntPtr overlapped);
+    // Synchronous call: pin the first byte of the chunk instead of allocating a copy.
+    [DllImport("winusb.dll", SetLastError = true)] static extern bool WinUsb_WritePipe(IntPtr h, byte pipe, in byte buf, uint len, out uint sent, IntPtr overlapped);
     [DllImport("winusb.dll", SetLastError = true)] static extern bool WinUsb_ReadPipe(IntPtr h, byte pipe, byte[] buf, uint len, out uint read, IntPtr overlapped);
 }
 
 /// <summary>
-/// Background thread that keeps the screen fed: plays lcd\&lt;id&gt;.zt in a loop, resends at least every 150 ms
+/// Background thread that keeps the screen fed: plays lcd\&lt;id&gt;.zt in a loop, resends even static images
 /// (the panel drops to its logo without frames), reconnects when the cable/device comes back.
 /// </summary>
 sealed class LcdPlayer : IDisposable
 {
+    const int KeepAliveMs = 700; // panel returns to its logo after about 2–3 seconds
     public static readonly string Dir = Path.Combine(AppContext.BaseDirectory, "lcd");
     readonly object gate = new();
     readonly Thread thread;
     string? media;
     LcdLayout? layout;
-    public volatile PanelData Data = new();
+    volatile PanelData data = new();
+    public PanelData Data
+    {
+        get => data;
+        set
+        {
+            lock (gate)
+            {
+                if (data == value) return;
+                bool wake = layout != null && (!SameContent(data, value) || data.Sky != value.Sky);
+                data = value;
+                if (wake) Monitor.PulseAll(gate);
+            }
+        }
+    }
     int version;
     bool stop;
 
@@ -154,7 +170,7 @@ sealed class LcdPlayer : IDisposable
     /// <param name="speed">2 = twice as fast: frame delays are divided by it</param>
     public void Play(string? id, bool bounce = false, double speed = 1, LcdLayout? design = null)
     {
-        lock (gate) { media = id; layout = design; this.bounce = bounce; this.speed = Math.Clamp(speed, 0.25, 4); version++; Error = null; Monitor.PulseAll(gate); }
+        lock (gate) { media = id; layout = design; WeatherColor = 0; this.bounce = bounce; this.speed = Math.Clamp(speed, 0.25, 4); version++; Error = null; Monitor.PulseAll(gate); }
     }
 
     /// <summary>1 2 3 4 → 1 2 3 4 3 2 (ends are not doubled, so the turn is smooth).</summary>
@@ -229,15 +245,18 @@ sealed class LcdPlayer : IDisposable
                 lastDesignFrame = null;
                 if (id is null) { Wait(1000, v); continue; } // nothing chosen: the panel shows its own logo
 
-                (byte[] Jpeg, int DelayMs)[] frames;
+                (byte[] Packet, int DelayMs)[] frames;
                 try
                 {
-                    frames = Zt.Read(Path.Combine(Dir, id + ".zt"));
                     var deg = Rotation;
-                    if (deg != 0) frames = [.. frames.Select(f => (Rotate(f.Jpeg, deg, lcd.Width, lcd.Height), f.DelayMs))];
+                    // Prepare once. Repeats and reverse playback reuse the same USB packets.
+                    frames = Zt.Read(Path.Combine(Dir, id + ".zt"), jpeg =>
+                        lcd.Frame(deg == 0 ? jpeg : Rotate(jpeg, deg, lcd.Width, lcd.Height)));
                     bool pp; double sp; lock (gate) (pp, sp) = (bounce, speed);
                     if (pp) frames = PingPong(frames);
-                    if (sp != 1) frames = [.. frames.Select(f => (f.Jpeg, Math.Max(10, (int)(f.DelayMs / sp))))];
+                    if (sp != 1)
+                        for (int i = 0; i < frames.Length; i++)
+                            frames[i].DelayMs = Math.Max(10, (int)(frames[i].DelayMs / sp));
                 }
                 catch (Exception e)
                 {
@@ -247,10 +266,10 @@ sealed class LcdPlayer : IDisposable
                 }
                 for (int i = 0; ; i = (i + 1) % frames.Length)
                 {
-                    var frame = lcd.Frame(frames[i].Jpeg);
+                    var frame = frames[i].Packet;
                     long until = Environment.TickCount64 + frames[i].DelayMs;
                     do lcd.Write(frame);
-                    while (Wait((int)Math.Min(150, until - Environment.TickCount64), v) && Environment.TickCount64 < until);
+                    while (Wait((int)Math.Min(KeepAliveMs, until - Environment.TickCount64), v) && Environment.TickCount64 < until);
                     lock (gate) if (stop || v != version) break;
                 }
             }
@@ -264,41 +283,65 @@ sealed class LcdPlayer : IDisposable
         lcd?.Dispose();
     }
 
-    volatile byte[]? lastDesignFrame;
-    public byte[]? DesignFrame => lastDesignFrame;
+    public sealed record PreviewFrame(byte[] Jpeg, bool UpsideDown);
+    volatile PreviewFrame? lastDesignFrame;
+    public volatile bool MatchWeather;
+    public volatile int WeatherColor;
+    // A timeline event can change timestamps without moving the progress bar a single pixel.
+    static bool SameContent(PanelData? a, PanelData b) => a != null &&
+        a.Track == b.Track && a.Artist == b.Artist && a.Art == b.Art && a.Weather == b.Weather;
+    public PreviewFrame? DesignFrame => lastDesignFrame;
     void ShowDesign(ThermalrightLcd panel, LcdLayout scene, int v)
     {
         using var renderer = new PanelRenderer(scene, live: true);
-        renderer.TransitionFrom(lastDesignFrame);
+        if (lastDesignFrame is { } prior) renderer.TransitionFrom(prior.Jpeg, prior.UpsideDown);
         var frames = scene.BuiltIn ? null : Zt.Read(Path.Combine(Dir, scene.Background + ".zt"));
         int deg = Rotation, index = 0;
+        bool nativeSize = panel.Width == 320 && panel.Height == 240;
+        bool upsideDown = nativeSize && deg == 180;
         long next = 0;
         byte[]? packet = null;
         PanelData? previous = null;
-        int minute = -1, progress = -1;
+        int minute = -1, progress = -1, weatherIndex = -1;
         var clock = scene.Has("clock");
+        int delay;
         do
         {
             long ms = Environment.TickCount64;
             var data = Data;
             var now = DateTime.Now;
             int bar = (int)(PanelRenderer.Fraction(data) * 217);
-            bool animate = scene.BuiltIn || frames?.Length > 1;
-            if (packet == null || renderer.Fading || previous != data || clock && minute != now.Minute || bar != progress || animate && ms >= next)
+            int weather = scene.BuiltIn && scene.Atmosphere ? PanelRenderer.WeatherIndex(data.Sky, now) : -1;
+            bool motion = PanelRenderer.AnimatedWeather(weather);
+            bool animate = motion || scene.BuiltIn && !scene.Atmosphere || frames?.Length > 1;
+            if (packet == null || renderer.Fading || !SameContent(previous, data) || clock && minute != now.Minute || bar != progress || animate && ms >= next
+                || weather != weatherIndex || weather >= 0 && renderer.MatchLighting != MatchWeather)
             {
-                var jpeg = lastDesignFrame = renderer.Draw(data, now, frames?[index].Jpeg);
-                if (deg != 0 || panel.Width != 320 || panel.Height != 240) jpeg = Rotate(jpeg, deg, panel.Width, panel.Height);
+                if (weather != weatherIndex) next = ms;
+                weatherIndex = weather;
+                renderer.MatchLighting = MatchWeather;
+                var jpeg = renderer.Draw(data, now, frames?[index].Jpeg, upsideDown);
+                lastDesignFrame = new(jpeg, upsideDown);
+                if (!nativeSize || deg is 90 or 270) jpeg = Rotate(jpeg, deg, panel.Width, panel.Height);
                 packet = panel.Frame(jpeg);
                 if (ms >= next)
                 {
-                    next = ms + (frames == null ? 500 : frames[index].DelayMs);
+                    next = ms + (motion ? 80 : frames == null ? 500 : frames[index].DelayMs);
                     if (frames != null) index = (index + 1) % frames.Length;
                 }
                 previous = data; minute = now.Minute; progress = bar;
             }
-            lock (gate) if (stop || v != version) return;
+            lock (gate)
+            {
+                if (stop || v != version) return;
+                WeatherColor = renderer.MatchLighting && MatchWeather ? renderer.Accent : 0;
+            }
             panel.Write(packet);
-        } while (Wait(frames?.Length > 1 ? (int)Math.Clamp(next - Environment.TickCount64, 16, 150) : 150, v));
+            delay = animate ? (int)Math.Clamp(next - Environment.TickCount64, 16, KeepAliveMs) : KeepAliveMs;
+            if (renderer.Fading) delay = Math.Min(delay, 150);
+            else if (data.PlayingSince != 0 && data.Duration > 0)
+                delay = Math.Min(delay, (int)Math.Clamp(data.Duration / 217, 150, KeepAliveMs));
+        } while (Wait(delay, v));
     }
 
     public void Dispose()
@@ -311,19 +354,31 @@ sealed class LcdPlayer : IDisposable
 /// <summary>TRCC ".zt" animation: 0xDC, int32 n, n x int32 end time (ms), then n x (int32 length + JPEG).</summary>
 static class Zt
 {
-    public static (byte[] Jpeg, int DelayMs)[] Read(string path)
+    public static (byte[] Jpeg, int DelayMs)[] Read(string path, Func<byte[],byte[]>? prepare = null)
     {
-        var b = File.ReadAllBytes(path);
-        if (b.Length < 5 || b[0] != 0xDC) throw new FormatException("не .zt файл");
-        int n = BitConverter.ToInt32(b, 1), pos = 5 + n * 4, prev = 0;
-        if (n <= 0 || n > 100_000 || pos > b.Length) throw new FormatException("битый .zt файл");
+        using var stream = File.OpenRead(path);
+        using var reader = new BinaryReader(stream);
+        long remaining = stream.Length;
+        if (remaining < 5 || reader.ReadByte() != 0xDC) throw new FormatException("не .zt файл");
+        int n = reader.ReadInt32(), prev = 0;
+        if (n <= 0 || n > 100_000 || 5 + n * 4 > remaining) throw new FormatException("битый .zt файл");
+        remaining -= 5 + n * 4;
         var frames = new (byte[], int)[n];
         for (int i = 0; i < n; i++)
         {
-            int end = BitConverter.ToInt32(b, 5 + i * 4), len = BitConverter.ToInt32(b, pos);
-            if (len <= 0 || pos + 4 + len > b.Length) throw new FormatException("битый .zt файл");
-            frames[i] = (b[(pos + 4)..(pos + 4 + len)], Math.Clamp(end - prev, 10, 10_000));
-            prev = end; pos += 4 + len;
+            int end = reader.ReadInt32();
+            frames[i].Item2 = Math.Clamp(end - prev, 10, 10_000);
+            prev = end;
+        }
+        for (int i = 0; i < n; i++)
+        {
+            if (remaining < 4) throw new FormatException("битый .zt файл");
+            int len = reader.ReadInt32();
+            if (len <= 0 || len > remaining - 4) throw new FormatException("битый .zt файл");
+            remaining -= 4L + len;
+            var jpeg = new byte[len];
+            stream.ReadExactly(jpeg);
+            frames[i].Item1 = prepare == null ? jpeg : prepare(jpeg);
         }
         return frames;
     }

@@ -26,6 +26,9 @@ sealed partial class PanelRenderer : IDisposable
 {
     readonly LcdLayout layout;
     readonly Bitmap canvas = new(320, 240);
+    readonly MemoryStream output = new(24576);
+    byte[]? coverSource;
+    Bitmap? cover;
     readonly Bitmap? still;
     readonly StringFormat format = new(StringFormat.GenericTypographic)
     {
@@ -51,7 +54,7 @@ sealed partial class PanelRenderer : IDisposable
     {
         animateWidgets = live && layout.Fade;
         this.layout = layout;
-        if (layout.BuiltIn) still = Scene(layout.Background);
+        if (layout.BuiltIn && !layout.Atmosphere) still = Scene(layout.Background);
         else if (thumbnail != null)
         {
             using var image = new Bitmap(thumbnail);
@@ -66,16 +69,16 @@ sealed partial class PanelRenderer : IDisposable
         return Math.Clamp((data.Position + elapsed) / (double)data.Duration, 0, 1);
     }
 
-    public byte[] Draw(PanelData data, DateTime now, byte[]? frame = null)
+    public byte[] Draw(PanelData data, DateTime now, byte[]? frame = null, bool upsideDown = false)
     {
         using (var g = Graphics.FromImage(canvas))
         {
             g.SmoothingMode = SmoothingMode.AntiAlias;
             g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.AntiAliasGridFit;
-            if (still != null)
+            if (layout.Atmosphere && layout.BuiltIn) DrawSky(g, data.Sky, now);
+            else if (still != null)
             {
-                if (layout.Atmosphere && layout.BuiltIn) DrawSky(g, still, data.Sky, now);
-                else g.DrawImageUnscaled(still, 0, 0);
+                g.DrawImageUnscaled(still, 0, 0);
                 if (layout.BuiltIn && !layout.Atmosphere)
                 {
                     double t = Environment.TickCount64 / 1100d;
@@ -95,7 +98,9 @@ sealed partial class PanelRenderer : IDisposable
             else g.Clear(Color.MidnightBlue);
             DrawWidgets(g, data, now);
         }
-        using var output = new MemoryStream();
+        // Encode once. The preview can undo a half-turn with CSS.
+        if (upsideDown) canvas.RotateFlip(RotateFlipType.Rotate180FlipNone);
+        output.SetLength(0);
         canvas.Save(output, ImageFormat.Jpeg);
         return output.ToArray();
     }
@@ -130,9 +135,15 @@ sealed partial class PanelRenderer : IDisposable
             case "music" when !string.IsNullOrWhiteSpace(d.Track):
                 if (d.Art is { Length: > 0 })
                 {
-                    using var stream = new MemoryStream(d.Art);
-                    using var cover = Image.FromStream(stream);
-                    g.DrawImage(cover, 8, 8, 44, 44);
+                    if (!ReferenceEquals(coverSource, d.Art))
+                    {
+                        using var stream = new MemoryStream(d.Art);
+                        using var decoded = Image.FromStream(stream);
+                        cover?.Dispose();
+                        cover = new Bitmap(decoded);
+                        coverSource = d.Art;
+                    }
+                    g.DrawImage(cover!, 8, 8, 44, 44);
                 }
                 else Text("♫", 24, 17, 11, 34);
                 Text(d.Track, 14, 61, 6, 221);
@@ -147,6 +158,8 @@ sealed partial class PanelRenderer : IDisposable
     public void Dispose()
     {
         foreach (var font in fonts.Values) font.Dispose();
-        previousFrame?.Dispose(); layer?.Dispose(); format.Dispose(); canvas.Dispose(); still?.Dispose();
+        output.Dispose();
+        cover?.Dispose();
+        stormBase?.Dispose(); weatherFrame?.Dispose(); previousFrame?.Dispose(); layer?.Dispose(); format.Dispose(); canvas.Dispose(); still?.Dispose();
     }
 }

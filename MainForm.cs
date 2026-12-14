@@ -32,6 +32,17 @@ sealed partial class MainForm : Form
         public string Mode = "bios"; // "bios" | "curve"
         public string Sensor = ""; // always the CPU package temperature (set at start); saved rules' sensor is ignored
         public string Curve = "40:30 60:45 75:70 85:100";
+        string? parsedText;
+        float[][]? points;
+        public float[][] Points()
+        {
+            if (points == null || parsedText != Curve)
+            {
+                points = global::Curve.Parse(Curve);
+                parsedText = Curve;
+            }
+            return points;
+        }
         public string? Error;
     }
 
@@ -65,8 +76,17 @@ sealed partial class MainForm : Form
     bool darkLock = true, locked, asleep; // lights off while the PC is locked or sleeping
     bool rgbDark, lcdDark;                 // what is switched off right now (by night or lock)
     string? lcdBeforeDark;                 // screen item to bring back when it lights up again
-    readonly Dictionary<string, Smoother> smooth = [];
+    readonly Smoother cpuAverage = new(10_000);
+    ISensor? cpuSensor;
     TempRgb tempRgb = new();
+    bool weatherRgb;
+    int appliedAccent;
+    bool WeatherScene => design is { Enabled: true, Home: { BuiltIn: true, Atmosphere: true } };
+    void SetWeatherRgb(bool enabled)
+    {
+        weatherRgb = enabled;
+        if (lcd != null) lcd.MatchWeather = enabled;
+    }
     (byte, byte, byte)? liveColor; // last temperature color written to the board
     byte[]? rgbBoot;               // board lighting at app start, for when no look was ever applied here
     string? autoError;             // last night/temperature-color error, shown once
@@ -98,7 +118,7 @@ sealed partial class MainForm : Form
         tray.Visible = true;
         try { rgbBoot = MysticLight.Read(); } catch { /* no lighting controller: temperature color just won't work */ }
         Directory.CreateDirectory(LcdPlayer.Dir);
-        lcd = new LcdPlayer { Rotation = lcdRotation };
+        lcd = new LcdPlayer { Rotation = lcdRotation, MatchWeather = weatherRgb };
         LcdShow(lcdStart);
         lcd.Changed += () => { if (IsHandleCreated) BeginInvoke(() => { SyncDesign(); SendInit(); }); };
         Shown += (_, _) =>
@@ -158,6 +178,9 @@ sealed partial class MainForm : Form
     {
         if (web is null || Visible) return;
         cleaning?.Cancel(); cleaning=null; candidates=[];
+        lcdUpload.Clear();
+        catalog = [];
+        requestedIcons.Clear();
         ReleaseDiskIndex();
         Controls.Remove(web);
         web.Dispose(); // closes the browser processes; the next "Открыть" starts them again
@@ -174,7 +197,31 @@ sealed partial class MainForm : Form
         foreach (var (id, name) in Presets.Where(p => p.Id != "bios").Select(p => (p.Id, p.Name)).Concat(profiles.Select(p => (p.Id, p.Name))))
             items.Add(new ToolStripMenuItem(name, null, (_, _) => TrayPreset(id)) { Checked = preset == id });
         items.Add(new ToolStripSeparator());
+        items.Add("Перезапустить Pulse", null, (_, _) => RestartPulse());
         items.Add("Выход (кулеры вернутся BIOS)", null, (_, _) => { exiting = true; Close(); });
+    }
+
+    public void RestartPulse()
+    {
+        if (exiting) return;
+        try
+        {
+            Save();
+            var start = new System.Diagnostics.ProcessStartInfo(Application.ExecutablePath)
+            {
+                WorkingDirectory = AppContext.BaseDirectory,
+                ArgumentList = { "--after-exit", Environment.ProcessId.ToString() }
+            };
+            if (!Visible) start.ArgumentList.Add("--tray");
+            using var child = System.Diagnostics.Process.Start(start) ?? throw new InvalidOperationException("Не удалось запустить Pulse");
+        }
+        catch (Exception error)
+        {
+            tray.ShowBalloonTip(4000, "Не удалось перезапустить Pulse", error.Message, ToolTipIcon.Error);
+            return;
+        }
+        exiting = true;
+        Close();
     }
 
     void TrayPreset(string id)
@@ -268,14 +315,14 @@ sealed partial class MainForm : Form
         temps.AddRange(sensors.Where(s => s.SensorType == SensorType.Temperature
                                           && !s.Name.Contains("Distance to TjMax") && !s.Name.Contains("Core #")
                                           && !(s.Value <= -20)));
-        var cpu = temps.FirstOrDefault(s => s.Name == "CPU Package") ?? temps.FirstOrDefault();
+        cpuSensor = temps.FirstOrDefault(s => s.Name == "CPU Package") ?? temps.FirstOrDefault();
 
         foreach (var c in sensors.Where(s => s.SensorType == SensorType.Control && s.Control is not null))
             fans.Add(new Fan
             {
                 Control = c,
                 Rpm = c.Hardware.Sensors.FirstOrDefault(s => s.SensorType == SensorType.Fan && s.Index == c.Index),
-                Sensor = cpu?.Identifier.ToString() ?? "",
+                Sensor = cpuSensor?.Identifier.ToString() ?? "",
             });
         LoadConfig();
     }
@@ -299,6 +346,7 @@ sealed partial class MainForm : Form
         autostart = saved.Autostart;
         night = saved.Night ?? new();
         tempRgb = saved.TempColor ?? new();
+        SetWeatherRgb(saved.WeatherRgb);
         layouts.Clear();
         foreach (var (name, entry) in saved.Layouts ?? [])
         {
@@ -421,13 +469,9 @@ sealed partial class MainForm : Form
         try
         {
             foreach (var h in AllHardware()) h.Update();
-            var now = Environment.TickCount64;
-            var avg = temps.Where(s => s.Value is float v && !float.IsNaN(v)).ToDictionary(s => s.Identifier.ToString(), s =>
-            {
-                var id = s.Identifier.ToString();
-                if (!smooth.TryGetValue(id, out var sm)) smooth[id] = sm = new Smoother(10_000);
-                return sm.Add(now, s.Value!.Value);
-            });
+            // All fan rules use the same CPU sensor. Keep one rolling average for it.
+            float t = CpuTemp() ?? float.NaN;
+            float avg = float.IsFinite(t) ? cpuAverage.Add(Environment.TickCount64, t) : float.NaN;
             foreach (var f in fans)
             {
                 if (fatal is not null || checking) break; // stopped: only report, never drive the fans again; or the fan check has them
@@ -435,10 +479,9 @@ sealed partial class MainForm : Form
                 {
                     try
                     {
-                        var curve = Curve.Parse(f.Curve);
-                        float? t = temps.FirstOrDefault(s => s.Identifier.ToString() == f.Sensor)?.Value;
+                        var curve = f.Points();
                         // the curve follows the 10 s average; the 90 °C safety looks at the live reading
-                        var pct = t is not float tv || float.IsNaN(tv) || tv >= PanicTemp ? 100 : Curve.Interp(curve, avg.GetValueOrDefault(f.Sensor, tv));
+                        var pct = !float.IsFinite(t) || t >= PanicTemp ? 100 : Curve.Interp(curve, avg);
                         f.Control.Control.SetSoftware(IsPump(f.Control) ? Math.Max(pct, PumpMin) : pct);
                         f.Error = null;
                         continue;
@@ -456,10 +499,10 @@ sealed partial class MainForm : Form
             fatal = "Ошибка, кулеры возвращены BIOS, управление остановлено: " + e.Message;
         }
         // Separate from the fan safety above: a lighting error must not stop fan control.
-        try { NightCheck(); TempColorTick(); autoError = null; }
+        try { NightCheck(); LightingTick(); autoError = null; }
         catch (Exception e)
         {
-            if (autoError != e.Message) Toast("Расписание / цвет от температуры: " + e.Message, error: true);
+            if (autoError != e.Message) Toast("Расписание / подсветка: " + e.Message, error: true);
             autoError = e.Message;
         }
         SendReadings();
@@ -471,6 +514,7 @@ sealed partial class MainForm : Form
         Send(new
         {
             type = "tick",
+            weatherIndex = WeatherScene ? PanelRenderer.WeatherIndex(lcd?.Data.Sky, DateTime.Now) : -1,
             fatal,
             temps = temps.Select(s => new { id = s.Identifier.ToString(), value = s.Value }),
             fans = fans.Select(f => new
@@ -478,7 +522,7 @@ sealed partial class MainForm : Form
                 id = f.Control.Identifier.ToString(),
                 rpm = f.Rpm?.Value,
                 duty = f.Control.Value,
-                temp = temps.FirstOrDefault(s => s.Identifier.ToString() == f.Sensor)?.Value,
+                temp = CpuTemp(),
                 error = f.Error,
             }),
         });
@@ -493,6 +537,9 @@ sealed partial class MainForm : Form
         nightActive,
         darkLock,
         tempRgb,
+        weatherRgb,
+        weatherSheet = new { x = PanelRenderer.WeatherX, y = PanelRenderer.WeatherY },
+        weatherIndex = WeatherScene ? PanelRenderer.WeatherIndex(lcd?.Data.Sky, DateTime.Now) : -1,
         fanCheck,
         canSaveCheck = checkMin.Count > 0,
         checking,
@@ -543,12 +590,14 @@ sealed partial class MainForm : Form
     async Task DiscoverPrograms()
     {
         if (discovering) return;
+        var target = web;
         discovering = true;
         try
         {
-            catalog = await Task.Run(ProgramCatalog.Discover);
-            if (!IsDisposed)
+            var found = await Task.Run(ProgramCatalog.Discover);
+            if (!IsDisposed && target != null && target == web)
             {
+                catalog = found;
                 Send(new { type = "programCatalog", catalog });
                 await SendIcons(catalog.Select(x => x.Path));
             }
@@ -587,7 +636,8 @@ sealed partial class MainForm : Form
     {
         try
         {
-            var m = JsonDocument.Parse(json).RootElement;
+            using var message = JsonDocument.Parse(json);
+            var m = message.RootElement;
             switch (m.GetProperty("type").GetString())
             {
                 case "systemInfo": case "health": case "startups":
@@ -649,7 +699,7 @@ sealed partial class MainForm : Form
                     diskScan?.Cancel();
                     break;
                 case "diskQuery":
-                    _ = QueryDisk(m);
+                    _ = QueryDisk(m.Clone());
                     break;
                 case "diskShow":
                     RevealDiskItem(m.GetProperty("id").GetInt32());
@@ -711,22 +761,31 @@ sealed partial class MainForm : Form
                     var color = ColorTranslator.FromHtml(m.GetProperty("color").GetString()!);
                     var state = new RgbState(fx.Code, m.GetProperty("speed").GetInt32(), m.GetProperty("brightness").GetInt32(),
                                              $"#{color.R:X2}{color.G:X2}{color.B:X2}", m.GetProperty("rainbow").GetBoolean());
+                    if (appliedAccent != 0 && !rgbDark) RestoreBaseLighting();
                     MysticLight.Apply(fx, state.Speed, state.Brightness, (color.R, color.G, color.B), state.Rainbow);
                     (rgbPrev, rgb) = (rgb, state);
-                    var wasTemp = tempRgb.Enabled;
+                    var wasAutomatic = tempRgb.Enabled || weatherRgb;
+                    SetWeatherRgb(false);
                     tempRgb = tempRgb with { Enabled = false }; // a chosen effect wins over the temperature color
                     Save();
-                    if (wasTemp) SendInit();
+                    if (wasAutomatic) SendInit();
                     Toast($"Подсветка: {fx.Name}");
+                    break;
+
+                case "weatherRgb":
+                    bool match = m.GetProperty("enabled").GetBoolean();
+                    if (match && !WeatherScene) throw new InvalidOperationException("Сначала примените фон по погоде.");
+                    SetWeatherRgb(match);
+                    Save(); SendInit();
+                    LightingTick();
                     break;
 
                 case "tempRgb":
                     int lo = m.GetProperty("min").GetInt32(), hi = m.GetProperty("max").GetInt32();
                     if (lo < 0 || hi > 110 || hi - lo < 5) throw new FormatException("температуры: от 0 до 110 °C, разница не меньше 5");
                     tempRgb = new TempRgb(m.GetProperty("enabled").GetBoolean(), lo, hi);
-                    liveColor = null;
-                    if (tempRgb.Enabled) TempColorTick();
-                    else if (!rgbDark) RestoreRgbLook();
+                    SetWeatherRgb(false);
+                    if (!rgbDark) RestoreRgbLook();
                     Save(); SendInit();
                     Toast(tempRgb.Enabled ? $"Цвет от температуры: синий {lo} °C → красный {hi} °C" : "Цвет от температуры выключен");
                     break;
@@ -750,7 +809,9 @@ sealed partial class MainForm : Form
                     break;
 
                 case "rgbUndo":
+                    if (appliedAccent != 0 && !rgbDark) RestoreBaseLighting();
                     MysticLight.Undo();
+                    SetWeatherRgb(false);
                     tempRgb = tempRgb with { Enabled = false };
                     (rgb, rgbPrev) = (rgbPrev, rgb); // pressing it again goes forward again
                     Save();
@@ -807,7 +868,7 @@ sealed partial class MainForm : Form
                     break;
                 case "currentFrame":
                     if (design?.Enabled == true && lcd?.DesignFrame is { } frame)
-                        Send(new { type = "currentFrame", image = Convert.ToBase64String(frame), weather = lcd.Data.Weather });
+                        Send(new { type = "currentFrame", image = Convert.ToBase64String(frame.Jpeg), frame.UpsideDown, weather = lcd.Data.Weather });
                     break;
                 case "layoutPreview":
                     PreviewLayout(m);
@@ -933,7 +994,7 @@ sealed partial class MainForm : Form
         var (rules, pre) = nightActive ? (dayRules, dayPreset) : (CurrentRules(), preset);
         var screen = lcdDark ? lcdBeforeDark : lcd?.Current;
         File.WriteAllText(ConfigPath, JsonSerializer.Serialize(new Config(timer.Interval, rules, pre, rgb, [.. profiles], rgbPrev,
-            [.. lcdItems], screen, lcd?.Rotation ?? 0, autostart, night, tempRgb, darkLock, design, layouts), Json));
+            [.. lcdItems], screen, lcd?.Rotation ?? 0, autostart, night, tempRgb, darkLock, design, layouts, weatherRgb), Json));
     }
 
     /// <summary>Same name = overwrite, so a profile can be updated after tweaking curves. Applies it right away.</summary>
@@ -951,7 +1012,7 @@ sealed partial class MainForm : Form
         Toast((existing is null ? "Сохранён профиль: " : "Обновлён профиль: ") + name);
     }
 
-    float? CpuTemp() => (temps.FirstOrDefault(s => s.Name == "CPU Package") ?? temps.FirstOrDefault())?.Value;
+    float? CpuTemp() => cpuSensor?.Value;
 
     static (byte, byte, byte) Hex(string c) { var x = ColorTranslator.FromHtml(c); return (x.R, x.G, x.B); }
 
@@ -1019,13 +1080,38 @@ sealed partial class MainForm : Form
         catch (Exception e) { Toast("Подсветка при блокировке: " + e.Message, error: true); }
     }
 
-    /// <summary>Back to the user's own lighting (or the temperature color, which the next tick paints).</summary>
+    void LightingTick()
+    {
+        if (rgbDark) return;
+        if (weatherRgb && WeatherScene && widgetFeed != null && lcd is { Error: null } player)
+        {
+            int accent = player.WeatherColor;
+            if (accent == 0 || accent == appliedAccent) return;
+            var color = Color.FromArgb(accent);
+            MysticLight.ApplyLive(MysticLight.Fx(1), 1, rgb?.Brightness ?? 10, (color.R, color.G, color.B), false);
+            appliedAccent = accent;
+            return;
+        }
+        if (appliedAccent != 0) RestoreRgbLook();
+        else TempColorTick();
+    }
+
     void RestoreRgbLook()
     {
         liveColor = null;
-        if (tempRgb.Enabled && !rgbDark) { TempColorTick(); return; }
+        if (tempRgb.Enabled && !rgbDark)
+        {
+            TempColorTick();
+            if (liveColor != null) { appliedAccent = 0; return; }
+        }
+        RestoreBaseLighting();
+    }
+
+    void RestoreBaseLighting()
+    {
         if (rgb is { } s) MysticLight.ApplyLive(MysticLight.Fx(s.Effect), s.Speed, s.Brightness, Hex(s.Color), s.Rainbow);
         else if (rgbBoot is not null) MysticLight.WriteLive(rgbBoot);
+        appliedAccent = 0;
     }
 
     void TempColorTick()
@@ -1136,6 +1222,8 @@ sealed partial class MainForm : Form
         StopDesign();
         SystemEvents.PowerModeChanged -= OnPower;
         timer.Stop();
+        if (appliedAccent != 0 && !rgbDark)
+            try { RestoreBaseLighting(); } catch { /* controller disconnected */ }
         RestoreBios();
         lcd?.Dispose(); // the screen goes back to its own logo
         pc.Close();

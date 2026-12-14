@@ -15,31 +15,51 @@
   const layout = () => draft.home;
   const lookup = kind => layout().widgets.find(w => w.kind === kind);
   const editing = () => $("#lcd.on") && tab === "designer";
-  const variants = {morning:"Утро",day:"День",heat:"Жара",evening:"Вечер",cloud:"Пасмурно",rain:"Дождь",snow:"Снег",night:"Ночь"};
+  const conditions=["Ясно","Пасмурно","Дождь","Гроза","Снег","Туман"];
+  const times=["Утро","День","Вечер","Ночь"];
+  function weatherTile(tile,index){
+    if(!S.weatherSheet || tile.dataset.index===String(index))return;
+    const {x,y}=S.weatherSheet, col=index%4,row=Math.floor(index/4);
+    const w=x[col+1]-x[col]-6,h=y[row+1]-y[row]-6;
+    tile.style.backgroundSize=(100*x[4]/w)+"% "+(100*y[6]/h)+"%";
+    tile.style.backgroundPosition=(100*(x[col]+3)/(x[4]-w))+"% "+(100*(y[row]+3)/(y[6]-h))+"%";
+    tile.dataset.index=index;
+    tile.title=conditions[row]+" · "+times[col];
+  }
   const builtIn = bg => ["0","1","2"].includes(bg);
   function weatherPanel(){
     const library=tab==="library", current=library?S.lcd?.design:draft;
-    const home=current?.home, bg=builtIn(home?.background)?home.background:"1";
+    const home=current?.home;
     const on=!!(home?.atmosphere && builtIn(home.background) && (!library||current.enabled));
     const toggle=$("#atmosphere");
     toggle.classList.toggle("on",on);
     toggle.setAttribute("aria-checked",String(on));
+    const active=S.lcd?.design;
+    const applied=!!(active?.enabled && active.home.atmosphere && builtIn(active.home.background));
+    $("#weatherLighting").hidden=!on || typeof S.weatherRgb!=="boolean";
+    const rgb=$("#weatherRgb");
+    rgb.disabled=!applied;
+    rgb.classList.toggle("on",applied && S.weatherRgb);
+    rgb.setAttribute("aria-checked",String(applied && S.weatherRgb));
+    $("#weatherRgbHint").textContent=!applied ? "Сначала примените фон на экране" :
+      S.weatherRgb ? "При смене фона на обычный вернётся прежняя подсветка" :
+      "Цвет подсветки ПК будет меняться вместе с погодой и временем суток";
     const city=current?.city||"Бишкек";
     $("#weatherHint").textContent=library ?
       (on ? city+" · Включено · Погода и время суток меняют пейзаж" : "Включить пейзаж в конструкторе · "+city) :
       (dirty ? "Для сохранения нажмите «Применить на экране»" : city+" · "+(on?"Погода и время суток":"Без погодных эффектов"));
     const strip=$("#weatherStrip");
-    if(strip.dataset.bg!==bg){
-      strip.dataset.bg=bg;
-      $("#weatherThumb").src="weather/"+bg+"-morning.jpg";
-      strip.replaceChildren();
-      for(const [key,label] of Object.entries(variants)){
-        const figure=document.createElement("figure"), img=new Image();
-        img.alt="";img.loading="lazy";img.src="weather/"+bg+"-"+key+".jpg";
-        figure.append(img,label);strip.append(figure);
+    weatherTile($("#weatherThumb"), S.weatherIndex>=0 ? S.weatherIndex : 0);
+    if(!strip.childElementCount && S.weatherSheet){
+      for(let i=0;i<24;i++){
+        const figure=document.createElement("figure"), tile=document.createElement("span");
+        weatherTile(tile,i);
+        figure.append(tile,tile.title);
+        strip.append(figure);
       }
     }
   }
+  $("#weatherRgb").onclick=()=>post({type:"weatherRgb",enabled:!S.weatherRgb});
   $("#weatherExamples").onclick=e=>{
     const strip=$("#weatherStrip");
     strip.hidden=!strip.hidden;
@@ -145,6 +165,7 @@
     handles();
     select(lookup(selected) ? selected : layout().widgets[0]?.kind);
     $("#scenes").replaceChildren();
+    $("#scenes").hidden=!!(layout().atmosphere && builtIn(layout().background));
     for (const [i,name] of ["Сумерки","Северное сияние","Закат"].entries()) {
       const b = document.createElement("button");
       b.title = name;
@@ -225,12 +246,30 @@
     if (!draft.city) draft.city = "Бишкек";
     post({type:"layoutApply",design:draft});
   };
+  // Reuse LCD frames while its preview is visible. Request the next only after the previous reply.
+  let motionTimer;
+  const moving=()=>!document.hidden && $("#lcd.on") && S.lcd?.design?.enabled &&
+    S.lcd.design.home.atmosphere && S.weatherIndex>=8 && S.weatherIndex<20 && (tab==="library" || !dirty);
   window.chrome?.webview?.addEventListener("message",({data:m})=>{
+    if(m.type==="tick"){
+      S.weatherIndex=m.weatherIndex;
+      if(m.weatherIndex>=0)weatherTile($("#weatherThumb"),m.weatherIndex);
+    }
+    if(m.type==="currentFrame" || m.type==="init" || m.type==="tick"){
+      clearTimeout(motionTimer);
+      if(moving())motionTimer=setTimeout(()=>{if(moving())post({type:"currentFrame"})},85);
+    }
+    if(editing() && (m.type==="layoutPreview" || m.type==="currentFrame" && moving())){
+      const image=$("#designImage");
+      image.style.rotate=m.upsideDown?"180deg":"";
+      image.src="data:image/jpeg;base64,"+m.image;
+    }
     if ($("#lcd.on") && tab==="library" && S.lcd?.design?.enabled) {
-      if(m.type==="tick")post({type:"currentFrame"});
+      if(m.type==="tick" && !moving())post({type:"currentFrame"});
       if(m.type==="currentFrame"){
         const box=$("#lcdNowImg");
         if(!box.querySelector("i"))box.replaceChildren(document.createElement("i"));
+        box.firstChild.style.rotate=m.upsideDown?"180deg":"";
         box.firstChild.style.backgroundImage="url(data:image/jpeg;base64,"+m.image+")";
         if(S.lcd.design.home.atmosphere && m.weather){
           const [value,label]=m.weather.split("|");
@@ -238,7 +277,6 @@
         }
       }
     }
-    if (m.type==="layoutPreview" && editing()) $("#designImage").src="data:image/jpeg;base64,"+m.image;
     if(m.type==="layoutList")list(m.layouts);
     if (m.type==="layoutSaved") dirty=false;
     if (m.type==="init") {
@@ -249,6 +287,6 @@
       $("#lcdStatus").textContent=current?.enabled ? "Конструктор" : "Медиатека · Виджеты выключены";
       render();
     }
-    if (m.type==="tick" && editing() && S.lcd?.design?.enabled && !dirty) preview();
+    if (m.type==="tick" && editing() && S.lcd?.design?.enabled && !dirty && !moving()) preview();
   });
 })();

@@ -18,7 +18,7 @@
   for(const type of ["systemInfo","startups"]) $('nav [data-page="'+type+'"]').addEventListener("click",()=>read(type));
   document.querySelectorAll("[data-reload]").forEach(b=>b.onclick=()=>read(b.dataset.reload));
   $("#driveHealth").ontoggle=e=>{if(e.target.open)read("health")};
-  const moduleFields={slot:"Слот",capacity:"Объём",type:"Тип",speed:"Скорость",manufacturer:"Производитель",model:"Модель",voltage:"Напряжение"};
+  const moduleFields={slot:"Слот",capacity:"Объём",type:"Тип",speed:"Скорость",manufacturer:"Производитель",model:"Модель",voltage:"По SMBIOS",vdd:"VDD",vddq:"VDDQ"};
   function memoryTable(modules){
     const table=node("table","","ramTable");
     const labels=table.createTHead().insertRow();
@@ -58,7 +58,7 @@
     }
     if(!data.length)host.textContent="Нет доступных данных";
     for(const card of data){
-      const block=node("div","","card"+(card.modules?" wide ramCard":card.title.includes("PCI")?" wide":""));
+      const block=node("div","","card"+(card.modules?" wide ramCard":""));
       block.append(node("h3",card.title));
       const values=card.modules?node("div","","ramSummary"):block;
       if(card.modules)block.append(values);
@@ -68,6 +68,7 @@
         values.append(line);
       }
       if(card.modules?.length)block.append(memoryTable(card.modules));
+      if(card.modules)block.append(node("p","VDD — питание памяти, VDDQ — питание линий данных. Частоты, тайминги и показания датчиков доступны через HWiNFO с включённой общей памятью. Прочерк означает, что данных нет.","sensorNote"));
       host.append(block);
     }
   }

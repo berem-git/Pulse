@@ -36,13 +36,15 @@ aside { overflow-y:auto; scrollbar-width:thin; scrollbar-color:#474354 transpare
 #weatherPanel:has(.switch.on) {border-color:#b781ff55;background:linear-gradient(110deg,#a64dff16,#2fd4ff09)}
 #weatherPanel .studioLine>div {flex:1}
 #weatherPanel b {font-size:15px}
-#weatherHint {display:block;margin-top:3px;font-size:13px;color:var(--muted)}
+#weatherHint,#weatherRgbHint {display:block;margin-top:3px;font-size:13px;color:var(--muted)}
+#weatherLighting {margin-top:12px;padding:12px 0 0 82px;border-top:1px solid var(--line)}
 #weatherThumb {width:70px;height:49px;object-fit:cover;border-radius:9px}
 #weatherExamples {color:#c9a2ff;font-size:13px;padding:8px}
-#weatherStrip {display:grid;grid-template-columns:repeat(8,1fr);gap:10px;margin-top:14px}
+#weatherStrip {display:grid;grid-template-columns:repeat(4,1fr);gap:14px;margin-top:14px}
 #weatherStrip figure {color:#bdb9d1;text-align:center;font-size:12px}
-#weatherStrip img {display:block;border-radius:8px;width:100%;margin-bottom:4px}
-@media(max-width:1100px){#weatherStrip {grid-template-columns:repeat(4,1fr)}}
+#weatherThumb,#weatherStrip span {background-image:url(weather/landscapes.png);background-repeat:no-repeat}
+#weatherStrip span {display:block;aspect-ratio:4/3;border-radius:8px;width:100%;margin-bottom:4px}
+
 #cleanOptions label {display:flex;align-items:center;gap:10px;color:var(--muted)}
 #cleanOptions select {width:auto;color:var(--text)}
 #weatherSettings {display:flex;align-items:center;gap:16px;color:var(--muted);font-size:13px}
@@ -76,7 +78,9 @@ aside { overflow-y:auto; scrollbar-width:thin; scrollbar-color:#474354 transpare
 #systemData {grid-template-columns:repeat(auto-fit,minmax(min(100%,410px),1fr));font-variant-numeric:tabular-nums}
 #systemData .card {min-width:0}
 #systemData .card:not(.wide):last-of-type {grid-column:1/-1}
-#systemData .ramSummary {display:grid;grid-template-columns:repeat(auto-fit,minmax(116px,1fr));gap:12px;padding:4px 0 16px}
+#systemData .ramSummary {display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:16px;padding:4px 0 16px}
+#systemData .sensorNote {margin:12px 0 0;font-size:12px;color:var(--muted);line-height:1.5}
+@container (max-width:800px) {#systemData .ramSummary {grid-template-columns:repeat(2,minmax(0,1fr))}}
 #systemData .ramSummary .studioLine {display:grid;gap:3px;border:0;padding:0}
 #systemData .ramSummary b {font-size:16px;max-width:100%;text-align:left}
 .ramTable {width:100%;border-collapse:collapse;text-align:left;font-size:13px}
@@ -86,7 +90,7 @@ aside { overflow-y:auto; scrollbar-width:thin; scrollbar-color:#474354 transpare
 .ramTable td:first-child {color:#d3b3fc;font-weight:600}
 .ramTable td:last-child,.ramTable th:last-child {text-align:right;padding-right:0}
 .ramCard {container-type:inline-size}
-@container (max-width:720px) {
+@container (max-width:870px) {
   .ramTable thead {display:none}
   .ramTable,.ramTable tbody {display:block}
   .ramTable tbody {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(250px,100%),1fr));gap:18px}

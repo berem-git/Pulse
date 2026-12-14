@@ -7,12 +7,13 @@ sealed partial class PanelRenderer
 {
     readonly bool animateWidgets;
     Bitmap? layer, previousFrame;
-    public void TransitionFrom(byte[]? jpeg)
+    public void TransitionFrom(byte[]? jpeg, bool upsideDown = false)
     {
         if (!animateWidgets || jpeg == null) return;
         using var buffer = new MemoryStream(jpeg);
         using var frame = Image.FromStream(buffer);
         previousFrame = new Bitmap(frame);
+        if (upsideDown) previousFrame.RotateFlip(RotateFlipType.Rotate180FlipNone);
     }
     PanelData? music;
     long lastFrame;
@@ -60,55 +61,140 @@ sealed partial class PanelRenderer
         }
     }
 
-    static void DrawSky(Graphics g, Bitmap source, Sky? sky, DateTime now)
+    // The approved sheet has uneven column widths. Skip the thin separators on all sides.
+    public static readonly int[] WeatherX = [0, 284, 591, 873, 1182];
+    public static readonly int[] WeatherY = [0, 221, 443, 665, 887, 1109, 1330];
+    static readonly Lazy<Bitmap> weatherSheet = new(() =>
+        new Bitmap(Path.Combine(AppContext.BaseDirectory, "wwwroot", "weather", "landscapes.png")));
+    Bitmap? weatherFrame, stormBase;
+    int weatherIndex = -1;
+    public static int WeatherIndex(Sky? sky, DateTime now)
     {
         int hour = sky == null ? now.Hour : now.ToUniversalTime().AddSeconds(sky.Offset).Hour;
-        bool night = hour < 6 || hour >= 21;
-        bool wet = sky?.Condition is "Дождь" or "Гроза";
-        bool snow = sky?.Condition == "Снег";
-        bool cloud = sky?.Condition is "Облачно" or "Туман" || wet || snow;
-        var tint = hour switch
+        int column = hour switch { >= 6 and < 10 => 0, >= 10 and < 18 => 1, >= 18 and < 21 => 2, _ => 3 };
+        int row = sky?.Condition switch
         {
-            >= 6 and < 10 => Color.FromArgb(255, 164, 119),
-            >= 10 and < 18 => Color.FromArgb(63, 176, 245),
-            >= 18 and < 21 => Color.FromArgb(255, 97, 100),
-            _ => Color.FromArgb(34, 36, 115)
+            "Облачно" => 1, "Дождь" => 2, "Гроза" => 3, "Снег" => 4, "Туман" => 5, _ => 0
         };
-        if (sky?.Temperature >= 30 && !wet) tint = Color.FromArgb(255, 137, 36);
-        var bounds = new Rectangle(0, 0, 320, 240);
-        g.DrawImageUnscaled(source, 0, 0);
-        using var light = new LinearGradientBrush(bounds, Color.FromArgb(night ? 100 : 125, tint), Color.FromArgb(12, tint), 90f);
-        g.FillRectangle(light, bounds);
-        if (sky?.Temperature >= 30 && !wet && !night)
-        {
-            using var glow = new GraphicsPath();
-            glow.AddEllipse(10, 18, 300, 180);
-            using var halo = new PathGradientBrush(glow) { CenterColor = Color.FromArgb(160, 255, 224, 91), SurroundColors = [Color.Transparent] };
-            g.FillPath(halo, glow);
-        }
-        if (cloud)
-        {
-            using var haze = new LinearGradientBrush(bounds, Color.FromArgb(wet ? 175 : 110, 44, 58, 83), Color.Transparent, 90f);
-            g.FillRectangle(haze, bounds);
-            using var mist = new SolidBrush(Color.FromArgb(13, 214, 228, 241));
-            for (int i = 0; i < 34; i++)
-                g.FillEllipse(mist, i * 83 % 400 - 90, 30 + i * 29 % 65, 90 + i % 4 * 19, 10 + i % 6 * 3);
-        }
-        if (snow || wet)
-        {
-            using var rain = new Pen(Color.FromArgb(105, 194, 226, 255), .8f);
-            using var flake = new SolidBrush(Color.FromArgb(184, 235, 245, 255));
-            int tick = (int)(Environment.TickCount64 / 500 % 240);
-            for (int i = 0; i < 90; i++)
+        return row * 4 + column;
+    }
+
+    public bool MatchLighting { get; set; }
+    public int Accent { get; private set; }
+
+
+    // Sample only the landscape. Emphasize colourful areas and skip the dark foreground.
+    int LandscapeAccent()
+    {
+        double r = 0, g = 0, b = 0;
+        for (int y = 8; y < 176; y += 12)
+            for (int x = 8; x < 320; x += 16)
             {
-                int y = (i * 47 + tick * (snow ? 1 : 11)) % 240, x = (i * 107 + i * i + (snow ? 0 : 320 - y / 3)) % 320;
-                if (snow) g.FillEllipse(flake, x, y, 1 + i % 2, 1 + i % 2);
-                else g.DrawLine(rain, x, y, x - 2, y + 7);
+                var c = canvas.GetPixel(x, y);
+                int chroma = Math.Max(c.R, Math.Max(c.G, c.B)) - Math.Min(c.R, Math.Min(c.G, c.B));
+                r += c.R * chroma;
+                g += c.G * chroma;
+                b += c.B * chroma;
             }
+        double peak = Math.Max(r, Math.Max(g, b));
+        double floor = Math.Min(r, Math.Min(g, b)) * .8;
+        if (peak == 0) return 0xffffff;
+        int Channel(double value) => (int)Math.Round(255 * (value - floor) / (peak - floor));
+        return Channel(r) << 16 | Channel(g) << 8 | Channel(b);
+    }
+
+    public static bool AnimatedWeather(int index) => index is >= 8 and < 20;
+
+    static void LoadTile(Bitmap target, int index)
+    {
+        int x = index % 4, y = index / 4;
+        var sheet = weatherSheet.Value;
+        using var frame = Graphics.FromImage(target);
+        frame.InterpolationMode = InterpolationMode.HighQualityBicubic;
+        lock (sheet)
+            frame.DrawImage(sheet, new Rectangle(0, 0, 320, 240), WeatherX[x]+3, WeatherY[y]+3,
+                WeatherX[x+1]-WeatherX[x]-6, WeatherY[y+1]-WeatherY[y]-6, GraphicsUnit.Pixel);
+    }
+
+    void DrawSky(Graphics g, Sky? sky, DateTime now)
+    {
+        int index = WeatherIndex(sky, now);
+        if (index != weatherIndex)
+        {
+            weatherFrame ??= new Bitmap(320, 240, PixelFormat.Format24bppRgb);
+            LoadTile(weatherFrame, index);
+            if (index / 4 == 3)
+            {
+                stormBase ??= new Bitmap(320, 240, PixelFormat.Format24bppRgb);
+                LoadTile(stormBase, index - 4);
+                using var dark = Graphics.FromImage(stormBase);
+                using var shade = new SolidBrush(Color.FromArgb(92, 13, 20, 49));
+                dark.FillRectangle(shade, 0, 0, 320, 240);
+            }
+            weatherIndex = index;
+            Accent = 0;
         }
-        else if (night && !cloud)
-            for (int i = 0; i < 32; i++) g.FillEllipse(Brushes.White, i * 107 % 317, i * 37 % 85, 1, 1);
-        using var shade = new LinearGradientBrush(new Rectangle(0, 0, 320, 85), Color.FromArgb(100, 4, 8, 26), Color.Transparent, 90f);
-        g.FillRectangle(shade, 0, 0, 320, 85);
+        g.Clear(Color.Black);
+        g.DrawImageUnscaled(weatherFrame!, 0, 0);
+        if (MatchLighting && Accent == 0)
+        {
+            g.Flush();
+            Accent = LandscapeAccent();
+        }
+        if (!AnimatedWeather(index)) return;
+        // Keep all motion below the widgets and outside the RGB sample.
+        double t = now.TimeOfDay.TotalSeconds;
+        if (index / 4 == 3) Lightning(g, t);
+        if (index / 4 == 4) Snow(g, t);
+        else Rain(g, t);
+    }
+
+    void Lightning(Graphics g, double t)
+    {
+        // Reveal the original bolt and its reflection together, then let the light fade.
+        double cycle = t % 29;
+        double age = cycle switch { >= 22 => cycle - 22, >= 13 => cycle - 13, >= 6 => cycle - 6, _ => cycle };
+        if (age >= 1.2) { g.DrawImageUnscaled(stormBase!, 0, 0); return; }
+        double glow = age < .12 ? age / .12 : Math.Exp(-4 * (age - .12));
+        using var fade = new ImageAttributes();
+        fade.SetColorMatrix(new ColorMatrix { Matrix33 = (float)(1 - glow) });
+        g.DrawImage(stormBase!, new Rectangle(0, 0, 320, 240), 0, 0, 320, 240, GraphicsUnit.Pixel, fade);
+    }
+
+    static void Rain(Graphics g, double t)
+    {
+        using var far = new Pen(Color.FromArgb(82, 188, 222, 255), .85f);
+        using var near = new Pen(Color.FromArgb(154, 215, 238, 255), 1.1f);
+        for (int i = 0; i < 86; i++)
+        {
+            bool close = i % 3 == 0;
+            double travel = t * (close ? 192 : 114);
+            float y = (float)((i * 71 + travel) % 258) - 16;
+            float x = (float)((i * 137 + i*i*3 - travel * .32) % 344 + 344) % 344 - 10;
+            float length = close ? 14 : 8;
+            g.DrawLine(close ? near : far, x, y, x - length * .32f, y + length);
+        }
+        for (int i = 0; i < 12; i++)
+        {
+            double phase = t * 1.3 + i * .37;
+            float r = (float)(phase % 1) * 6;
+            float x = 92 + (i * 97 + (int)phase * 71) % 136;
+            float y = 154 + i * 31 % 74;
+            far.Color = Color.FromArgb((int)(148 - r * 24), 204, 233, 255);
+            g.DrawEllipse(far, x - r, y - r / 4, 2*r, r / 2);
+        }
+    }
+
+    static void Snow(Graphics g, double t)
+    {
+        using var far = new SolidBrush(Color.FromArgb(144, 219, 238, 255));
+        using var near = new SolidBrush(Color.FromArgb(226, 255, 255, 255));
+        for (int i = 0; i < 80; i++)
+        {
+            float size = 1.2f + (i % 4) * .72f;
+            float y = (float)((i * 109 + t * (9 + size * 8)) % 248) - 4;
+            float x = (float)((i * 73 + t * size * 2 + 7 * Math.Sin(t * .9 + i)) % 336) - 8;
+            g.FillEllipse(size > 2.5 ? near : far, x, y, size, size);
+        }
     }
 }

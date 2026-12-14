@@ -8,6 +8,11 @@ static class Program
     static int Main(string[] args)
     {
         if (args is ["--selftest"]) return SelfTest();
+        if (args is ["--check-system"])
+        {
+            Console.WriteLine(System.Text.Json.JsonSerializer.Serialize(PcInfo.SystemCards(), System.Text.Json.JsonSerializerOptions.Web));
+            return 0;
+        }
         if (args is ["--check-tools"])
         {
             var cards = PcInfo.SystemCards();
@@ -28,12 +33,27 @@ static class Program
             catch (System.ComponentModel.Win32Exception e) when (e.NativeErrorCode == 1223) { return 1; }
         }
         if (args is ["--lcdprobe", var zt]) return LcdProbe(zt);
+        if (args is ["--after-exit", var parent, ..] && int.TryParse(parent, out int pid))
+        {
+            try
+            {
+                using var previous = Process.GetProcessById(pid);
+                if (!previous.WaitForExit(30000)) return 1;
+            }
+            catch (ArgumentException) { /* already closed */ }
+        }
 
         // Two copies would fight over the same fans.
         using var single = new Mutex(true, "Pulse.SingleInstance", out var first);
         var tray = args.Contains("--tray"); // started by Windows at logon: stay in the tray
         if (!first)
         {
+            if (args.Contains("--restart"))
+            {
+                if (!EventWaitHandle.TryOpenExisting(RestartEvent, out var signal)) return 2;
+                using (signal) signal.Set();
+                return 0;
+            }
             if (tray) return 1;
             // Opened again by hand: bring up the running copy's window instead.
             try { AllowSetForegroundWindow(-1); EventWaitHandle.OpenExisting(ShowEvent).Set(); }
@@ -42,14 +62,19 @@ static class Program
         }
 
         using var show = new EventWaitHandle(false, EventResetMode.AutoReset, ShowEvent);
+        using var restart = new EventWaitHandle(false, EventResetMode.AutoReset, RestartEvent);
         ApplicationConfiguration.Initialize();
         var form = new MainForm(startHidden: tray);
+        ThreadPool.RegisterWaitForSingleObject(restart, (_, _) => {
+            if (form.IsHandleCreated) form.BeginInvoke(form.RestartPulse);
+        }, null, -1, false);
         ThreadPool.RegisterWaitForSingleObject(show, (_, _) => { if (form.IsHandleCreated) form.BeginInvoke(form.ShowFromTray); }, null, -1, false);
         Application.Run(form);
         return 0;
     }
 
     const string ShowEvent = "Pulse.Show";
+    const string RestartEvent = "Pulse.Restart";
 
     // The new copy got focus from the user's click; this lets the running copy take it, or its window opens behind others.
     [System.Runtime.InteropServices.DllImport("user32.dll")] static extern bool AllowSetForegroundWindow(int processId);
@@ -118,7 +143,11 @@ static class Program
         // .zt: what we write must read back the same (TRCC stores end times, we store delays)
         var tmp = Path.GetTempFileName();
         Zt.Write(tmp, [([0xFF, 0xD8, 1], 40), ([0xFF, 0xD8, 2, 3], 1000)]);
-        var zt = Zt.Read(tmp); File.Delete(tmp);
+        var zt = Zt.Read(tmp);
+        var prepared = Zt.Read(tmp, bytes => [42, .. bytes]);
+        File.Delete(tmp);
+        Check(prepared.Length == zt.Length && prepared.Select((f, i) => f.DelayMs == zt[i].DelayMs &&
+            f.Jpeg[0] == 42 && f.Jpeg.AsSpan(1).SequenceEqual(zt[i].Jpeg)).All(ok => ok), "подготовка кадров без изменения таймингов");
         Check(zt.Length == 2 && zt[0].DelayMs == 40 && zt[1].DelayMs == 1000 && zt[1].Jpeg.SequenceEqual(new byte[] { 0xFF, 0xD8, 2, 3 }), ".zt туда-обратно");
         Check(Throws(() => { File.WriteAllBytes(tmp, [0xDC, 5, 0, 0, 0]); try { Zt.Read(tmp); } finally { File.Delete(tmp); } }), ".zt битый");
         using (var bmp = new Bitmap(320, 240))
@@ -156,8 +185,63 @@ static class Program
         {
             var now = DateTime.Now;
             var background = empty.Draw(new(), now);
+            empty.MatchLighting = true;
+            empty.Draw(new(Sky: new Sky("Ясно", 15, 0)), now);
+            Check(empty.Accent == 0, "медиа не меняют подсветку");
             Check(!music.Draw(new(Track: "Трек", PlayingSince: 1), now).SequenceEqual(background), "музыка при воспроизведении");
             Check(music.Draw(new(), now).SequenceEqual(background), "скрытие музыки после остановки");
+        }
+        foreach (var bg in new[] { "0", "1", "2" })
+        {
+            using var landscape = new PanelRenderer(new LcdLayout(bg, [], Atmosphere: true));
+            var clear = new PanelData(Sky: new Sky("Ясно", -7, 6 * 3600));
+            var noon = new DateTime(2026, 12, 14, 6, 12, 0, DateTimeKind.Utc);
+            double Brightness(DateTime date)
+            {
+                using var stream = new MemoryStream(landscape.Draw(clear, date));
+                using var frame = new Bitmap(stream);
+                double total = 0;
+                for (int y = 4; y < frame.Height; y += 8)
+                    for (int x = 4; x < frame.Width; x += 8)
+                        total += frame.GetPixel(x, y).GetBrightness();
+                return total;
+            }
+            Check(Brightness(noon) > 1.5 * Brightness(noon.AddHours(12)), "ясный день ярче ночи " + bg);
+            Check(landscape.Accent == 0, "подбор цвета выключен");
+            landscape.MatchLighting = true;
+            landscape.Draw(clear, noon);
+            int day = landscape.Accent;
+            landscape.Draw(clear, noon.AddHours(12));
+            Check(day != 0 && landscape.Accent != 0 && day != landscape.Accent, "дневная и ночная подсветка " + bg);
+            landscape.Draw(new(Sky: new Sky("Дождь", 10, 21600)), noon);
+            Check(landscape.Accent != day, "дождь меняет подсветку " + bg);
+            using var plain = new PanelRenderer(new LcdLayout(bg, [])) { MatchLighting = true };
+            plain.Draw(clear, noon);
+            Check(plain.Accent == 0, "обычный фон не меняет подсветку " + bg);
+        }
+        using (var weather = new PanelRenderer(new LcdLayout("1", [], Atmosphere: true)) { MatchLighting = true })
+        {
+            var frames = new HashSet<string>();
+            string[] conditions = ["Ясно", "Облачно", "Дождь", "Гроза", "Снег", "Туман"];
+            int[] times = [6, 10, 18, 21];
+            for (int row = 0; row < conditions.Length; row++)
+                for (int col = 0; col < times.Length; col++)
+                {
+                    var sky = new Sky(conditions[row], 5, 21600);
+                    var now = new DateTime(2026, 12, 14, times[col]-6, 0, 0, DateTimeKind.Utc);
+                    Check(PanelRenderer.WeatherIndex(sky, now) == row*4 + col, "фон по местному времени");
+                    var jpeg = weather.Draw(new(Sky: sky), now);
+                    Check(weather.Accent != 0 && frames.Add(Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(jpeg))), "уникальный фон и RGB");
+                    int accent = weather.Accent;
+                    var rotated = weather.Draw(new(Sky: sky), now, upsideDown: true);
+                    using var upright = new Bitmap(new MemoryStream(jpeg));
+                    using var flipped = new Bitmap(new MemoryStream(rotated));
+                    Check(Math.Abs(upright.GetPixel(60, 45).GetBrightness() -
+                        flipped.GetPixel(259, 194).GetBrightness()) < .08, "поворот экрана на 180°");
+                    var later = weather.Draw(new(Sky: sky), now.AddMilliseconds(240));
+                    Check(!jpeg.SequenceEqual(later) == (row is 2 or 3 or 4), $"анимация только при осадках {row} {col}: {jpeg.Length} / {later.Length}");
+                    Check(weather.Accent == accent, "постоянная подсветка во время осадков");
+                }
         }
         string scenes = Path.Combine(AppContext.BaseDirectory, "wwwroot", "scenes");
         var index = DiskIndex.Scan(scenes, default, _ => { });
@@ -299,7 +383,7 @@ static class Curve
 record Config(int IntervalMs, FanRule[] Fans, string? Preset = null, RgbState? Rgb = null, FanProfile[]? Profiles = null, RgbState? RgbPrev = null,
                      LcdItem[]? LcdItems = null, string? LcdMedia = null, int LcdRotation = 0, bool Autostart = true,
                      NightMode? Night = null, TempRgb? TempColor = null, bool DarkWhenLocked = true,
-                     LcdDesign? Design = null, Dictionary<string, LcdDesign>? Layouts = null);
+                     LcdDesign? Design = null, Dictionary<string, LcdDesign>? Layouts = null, bool WeatherRgb = false);
 
 /// <summary>From..To (may cross midnight): fans on Preset, lighting off, AIO screen on its logo. Day state comes back after.</summary>
 record NightMode(bool Enabled = false, string From = "23:00", string To = "08:00", string Preset = "silent", bool RgbOff = true, bool LcdOff = true);

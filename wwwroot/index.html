@@ -458,10 +458,14 @@
     <header class="page"><div><h1>Экран водянки</h1><p id="lcdStatus">Thermalright · Медиатека</p></div><div class="pill" id="lcdPill">…</div></header>
     <div class="card" id="weatherPanel">
       <div class="studioLine">
-        <img id="weatherThumb" alt="" src="weather/1-morning.jpg">
+        <span id="weatherThumb" aria-hidden="true"></span>
         <div><b id="weatherTitle">Фон по погоде</b><small id="weatherHint"></small></div>
         <button id="weatherExamples" aria-expanded="false" aria-controls="weatherStrip">Примеры</button>
         <button id="atmosphere" class="switch" role="switch" aria-checked="false" aria-labelledby="weatherTitle" aria-describedby="weatherHint"></button>
+      </div>
+      <div id="weatherLighting" class="studioLine" hidden>
+        <div><b id="weatherRgbTitle">Подсветка в цвет пейзажа</b><small id="weatherRgbHint"></small></div>
+        <button id="weatherRgb" class="switch" role="switch" aria-checked="false" aria-labelledby="weatherRgbTitle" aria-describedby="weatherRgbHint"></button>
       </div>
       <div id="weatherStrip" hidden></div>
     </div>
@@ -727,6 +731,7 @@ function syncRgb(redrawSwatches = true) {
   document.documentElement.style.setProperty("--glow", ui.rainbow ? "#a64dff" : fx.code === 0 ? "#222" : ui.color);
   renderEffects();
   if (redrawSwatches) renderSwatches();
+  refreshPreview();
 }
 
 $("#rainbow").onclick = () => { ui.rainbow = !ui.rainbow; syncRgb(); };
@@ -773,31 +778,39 @@ function led(code, i, t, base, rainbow) {
 }
 function draw(ms) {
   const w = canvas.clientWidth, h = canvas.clientHeight, dpr = devicePixelRatio;
-  if (!w) return;
-  if (canvas.width !== w * dpr) { canvas.width = w * dpr; canvas.height = h * dpr; }
+  if (!w || document.hidden) return;
+  if (canvas.width !== Math.round(w*dpr) || canvas.height !== Math.round(h*dpr)) {
+    canvas.width = Math.round(w*dpr); canvas.height = Math.round(h*dpr);
+  }
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0); ctx.clearRect(0, 0, w, h);
   const t = ms / 1000 * [.55, 1, 1.8][ui.speed], fx = fxOf(ui.effect), base = hex2rgb(ui.color), br = ui.brightness / 10;
   const pad = 70, gap = (w - pad * 2) / (N - 1), y = h / 2 + 12;
   ctx.globalCompositeOperation = "lighter";
+  const colors = [];
   for (let i = 0; i < N; i++) {
     const [r, g, b] = (fx ? led(fx.code, i, t, base, ui.rainbow) : [0, 0, 0]).map(c => Math.round(c * br));
+    colors.push([r,g,b]);
     const x = pad + i * gap, glow = ctx.createRadialGradient(x, y, 0, x, y, 34);
     glow.addColorStop(0, `rgba(${r},${g},${b},.55)`); glow.addColorStop(1, "rgba(0,0,0,0)");
     ctx.fillStyle = glow; ctx.fillRect(x - 34, y - 34, 68, 68);
   }
   ctx.globalCompositeOperation = "source-over";
   for (let i = 0; i < N; i++) {
-    const [r, g, b] = (fx ? led(fx.code, i, t, base, ui.rainbow) : [0, 0, 0]).map(c => Math.round(c * br));
+    const [r, g, b] = colors[i];
     ctx.fillStyle = `rgb(${Math.max(r, 28)},${Math.max(g, 30)},${Math.max(b, 42)})`;
     ctx.beginPath(); ctx.roundRect(pad + i * gap - 4, y - 7, 8, 14, 3); ctx.fill();
   }
-  previewFrame = requestAnimationFrame(draw);
+  if (br && fx && fx.code !== 0 && (fx.code !== 1 || ui.rainbow))
+    previewTimer = setTimeout(refreshPreview, 25);
 }
-let previewFrame = requestAnimationFrame(draw);
-new ResizeObserver(() => {
+let previewFrame, previewTimer;
+function refreshPreview() {
+  clearTimeout(previewTimer);
   cancelAnimationFrame(previewFrame);
-  if (canvas.clientWidth) previewFrame=requestAnimationFrame(draw);
-}).observe(canvas);
+  if (!document.hidden && canvas.clientWidth) previewFrame=requestAnimationFrame(draw);
+}
+new ResizeObserver(refreshPreview).observe(canvas);
+document.addEventListener("visibilitychange",refreshPreview);
 
 /* ---------- fans page ---------- */
 const ICONS = {
@@ -992,8 +1005,12 @@ function fanCard(f) {
 /* ---------- temperature color ---------- */
 function renderTempRgb() {
   const t = S.tempRgb ?? { enabled: false, min: 40, max: 85 };
-  $("#trOn").classList.toggle("on", t.enabled);
-  $(".temprgb").classList.toggle("off", !t.enabled);
+  const paused = S.weatherRgb && S.lcd?.design?.enabled && S.lcd.design.home.atmosphere && S.lcd.design.home.builtIn;
+  $("#trOn").closest(".row").querySelector("label").textContent = paused
+    ? "Сейчас цвет задаёт фон по погоде. Включение заменит его цветом от температуры."
+    : "Подсветка меняет цвет вместе с температурой процессора";
+  $("#trOn").classList.toggle("on", t.enabled && !paused);
+  $(".temprgb").classList.toggle("off", !t.enabled || paused);
   if (document.activeElement !== $("#trMin")) $("#trMin").value = t.min;
   if (document.activeElement !== $("#trMax")) $("#trMax").value = t.max;
   paintTempMarker();
@@ -1006,7 +1023,7 @@ function paintTempMarker() {
   $("#trNowVal").textContent = Math.round(cpu) + " °C";
 }
 const sendTempRgb = on => post({ type: "tempRgb", enabled: on, min: +$("#trMin").value, max: +$("#trMax").value });
-$("#trOn").onclick = () => sendTempRgb(!S.tempRgb?.enabled);
+$("#trOn").onclick = () => sendTempRgb(!$("#trOn").classList.contains("on"));
 $("#trMin").onchange = $("#trMax").onchange = () => sendTempRgb(!!S.tempRgb?.enabled);
 
 /* ---------- night mode ---------- */

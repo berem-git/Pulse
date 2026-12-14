@@ -6,7 +6,7 @@ using Microsoft.Win32.SafeHandles;
 static class PcInfo
 {
     const string Storage = @"root\Microsoft\Windows\Storage";
-    public record Module(string Slot, string Type, string Manufacturer, string Model, string Capacity, string Speed, string Voltage);
+    public record Module(string Slot, string Type, string Manufacturer, string Model, string Capacity, string Speed, string Voltage, string Vdd, string Vddq);
     public record Card(string Title, Dictionary<string, string> Fields, List<Module>? Modules = null);
     static List<T> Read<T>(string table, Func<ManagementBaseObject, T> map, string scope = @"root\cimv2")
     {
@@ -50,12 +50,13 @@ static class PcInfo
         return "—";
     }
 
-    static Card Memory()
+    static Card Memory(HardwareSnapshot snapshot)
     {
         var modules = Optional("Win32_PhysicalMemory", r =>
         {
             var slot = Field(r, "DeviceLocator");
             int dimm = slot.IndexOf("DIMM", StringComparison.OrdinalIgnoreCase);
+            if (dimm >= 0) slot = slot[dimm..];
             var type = Field(r, "SMBIOSMemoryType") switch
             {
                 "24" => "DDR3",
@@ -68,8 +69,9 @@ static class PcInfo
             var rate = Convert.ToInt32(r["ConfiguredClockSpeed"]);
             var mv = Convert.ToInt32(r["ConfiguredVoltage"]);
             long bytes = Convert.ToInt64(r["Capacity"]);
-            return (Bytes: bytes, Info: new Module(dimm < 0 ? slot : slot[dimm..], type, Field(r, "Manufacturer"), Field(r, "PartNumber"),
-                Size(bytes), rate > 0 ? $"{rate} MT/s" : "—", mv > 0 ? $"{mv / 1000d:0.###} В" : "—"));
+            return (Bytes: bytes, Info: new Module(slot, type, Field(r, "Manufacturer"), Field(r, "PartNumber"),
+                Size(bytes), rate > 0 ? $"{rate} MT/s" : "—", mv > 0 ? $"{mv / 1000d:0.###} В" : "—",
+                snapshot.Dimm(slot, "VDD"), snapshot.Dimm(slot, "VDDQ")));
         });
         int slots = Optional("Win32_PhysicalMemoryArray WHERE Use=3", r => Convert.ToInt32(r["MemoryDevices"])).Sum();
         var summary = new Dictionary<string, string>();
@@ -86,12 +88,14 @@ static class PcInfo
             summary["Доступно"] = $"{os.Free / 1048576:N1} ГБ";
         }
         if (summary.Count == 0) summary["Состояние"] = "Нет данных";
+        snapshot.Memory(summary);
         return new("Оперативная память", summary, modules.Select(m => m.Info).OrderBy(m => m.Slot).ToList());
     }
 
     public static List<Card> SystemCards()
     {
         var cards = new List<Card>();
+        var snapshot = HardwareSnapshot.Read();
         var processors = Optional("Win32_Processor", r =>
         {
             var fields = new Dictionary<string, string>
@@ -114,6 +118,7 @@ static class PcInfo
             }
             catch (Exception e) when (e is System.ComponentModel.Win32Exception or InvalidDataException) { }
         }
+        if (processors.Count == 1) snapshot.Cpu(processors[0].Fields, processors[0].Fields.ContainsKey("Типы ядер"));
         cards.AddRange(processors);
         cards.AddRange(Optional("Win32_VideoController", r =>
         {
@@ -122,6 +127,7 @@ static class PcInfo
             if (r["CurrentHorizontalResolution"] is uint width && r["CurrentVerticalResolution"] is uint height)
                 fields["Разрешение"] = $"{width} × {height}";
             if (r["CurrentRefreshRate"] is uint hz && hz > 1) fields["Частота обновления"] = $"{hz} Гц";
+            snapshot.Gpu(fields, name);
             fields["Драйвер"] = Field(r, "DriverVersion");
             fields["Дата драйвера"] = Date(r["DriverDate"]);
             return new Card("Видеокарта", fields);
@@ -152,22 +158,7 @@ static class PcInfo
                 ["Время работы"] = $"{uptime.Days} дн. {uptime.Hours} ч {uptime.Minutes} мин"
             });
         }));
-        cards.Add(Memory());
-        var devices = Optional(@"Win32_PnPEntity WHERE DeviceID LIKE 'PCI%'", r => (Name: Field(r, "Name"), Class: Field(r, "PNPClass")));
-        string Category(string cls) => cls.ToUpperInvariant() switch
-        {
-            "NET" => "Сетевой адаптер",
-            "DISPLAY" => "Видеокарта",
-            "USB" => "Контроллер USB",
-            "SCSIADAPTER" => "Контроллер накопителей",
-            "HDC" => "Контроллер дисков",
-            "MEDIA" => "Звуковое устройство",
-            "BLUETOOTH" => "Адаптер Bluetooth",
-            _ => cls
-        };
-        var pci = devices.Where(x => x.Class != "System").GroupBy(x => x.Name).OrderBy(g => Category(g.First().Class)).ThenBy(g => g.Key)
-            .ToDictionary(g => g.Key, g => Category(g.First().Class) + (g.Count() > 1 ? $" × {g.Count()}" : ""));
-        if (pci.Count > 0) cards.Add(new("Устройства PCI / PCIe", pci));
+        cards.Add(Memory(snapshot));
         return cards;
     }
 

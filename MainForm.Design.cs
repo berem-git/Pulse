@@ -115,7 +115,7 @@ sealed partial class MainForm
         int version = ++previewVersion;
         if (!sample && lcd?.DesignFrame is { } frame)
         {
-            Send(new { type = "layoutPreview", image = Convert.ToBase64String(frame) });
+            Send(new { type = "layoutPreview", image = Convert.ToBase64String(frame.Jpeg), frame.UpsideDown });
             return;
         }
         var city = m.GetProperty("city").GetString();
