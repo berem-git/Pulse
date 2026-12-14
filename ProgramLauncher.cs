@@ -13,6 +13,18 @@ static class ProgramLauncher
     [DllImport("kernel32.dll", SetLastError = true)]
     static extern bool GetSystemCpuSetInformation([Out] byte[]? buffer, int length, out int size, nint process, uint flags);
 
+    // Efficiency classes on Ryzen do not designate Intel P/E cores.
+    public static bool HasHybridCores(Cpu[] cpus)
+    {
+        if (cpus.Select(c => c.Efficiency).Distinct().Count() < 2) return false;
+        try
+        {
+            return Microsoft.Win32.Registry.GetValue(
+                @"HKEY_LOCAL_MACHINE\HARDWARE\DESCRIPTION\System\CentralProcessor\0","VendorIdentifier",null) is "GenuineIntel";
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or System.Security.SecurityException) { return false; }
+    }
+
     public static Cpu[] Topology()
     {
         GetSystemCpuSetInformation(null, 0, out int size, 0, 0);
@@ -147,7 +159,12 @@ static class ProgramLauncher
     }
 
     // No triggers or saved credentials. The temporary task runs under the user's normal account.
-    public static void Schedule(Request request)
+    public static void Schedule(Request request) =>
+        ScheduleWorker("--user-launch " + Convert.ToBase64String(JsonSerializer.SerializeToUtf8Bytes(request)));
+
+    public static void ScheduleUninstall(string identity) => ScheduleWorker("--user-uninstall " + identity);
+
+    static void ScheduleWorker(string arguments)
     {
         dynamic scheduler = Activator.CreateInstance(Type.GetTypeFromProgID("Schedule.Service", true)!)!;
         scheduler.Connect();
@@ -160,7 +177,7 @@ static class ProgramLauncher
         dynamic action = definition.Actions.Create(0);
         action.Path = Application.ExecutablePath;
         action.WorkingDirectory = AppContext.BaseDirectory;
-        action.Arguments = "--user-launch " + Convert.ToBase64String(JsonSerializer.SerializeToUtf8Bytes(request));
+        action.Arguments = arguments;
         string name = "Pulse-Launch-" + Guid.NewGuid().ToString("N");
         using var identity = WindowsIdentity.GetCurrent();
         definition.Principal.RunLevel = 0;

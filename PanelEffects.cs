@@ -103,7 +103,12 @@ sealed partial class PanelRenderer
         return Channel(r) << 16 | Channel(g) << 8 | Channel(b);
     }
 
-    public static bool AnimatedWeather(int index) => index is >= 8 and < 20;
+    public static int WeatherDelay(int index) => index switch
+    {
+        >= 8 and < 20 => 80,
+        >= 0 and < 24 => 200,
+        _ => 0
+    };
 
     static void LoadTile(Bitmap target, int index)
     {
@@ -122,11 +127,24 @@ sealed partial class PanelRenderer
         if (index != weatherIndex)
         {
             weatherFrame ??= new Bitmap(320, 240, PixelFormat.Format24bppRgb);
-            LoadTile(weatherFrame, index);
+            // Rain and snow in the original tiles are baked in. Use clean skies instead.
+            int col = index % 4;
+            LoadTile(weatherFrame, (index / 4) switch
+            {
+                2 => 4 + col,
+                4 => 20 + col,
+                _ => index
+            });
+            if (index / 4 == 4)
+            {
+                using var snow = Graphics.FromImage(weatherFrame);
+                using var banks = new Bitmap(Path.Combine(AppContext.BaseDirectory, "wwwroot", "weather", "banks.png"));
+                snow.DrawImage(banks, new Rectangle(0, 144, 320, 96), 0, col * 96, 320, 96, GraphicsUnit.Pixel);
+            }
             if (index / 4 == 3)
             {
                 stormBase ??= new Bitmap(320, 240, PixelFormat.Format24bppRgb);
-                LoadTile(stormBase, index - 4);
+                LoadTile(stormBase, index - 8);
                 using var dark = Graphics.FromImage(stormBase);
                 using var shade = new SolidBrush(Color.FromArgb(92, 13, 20, 49));
                 dark.FillRectangle(shade, 0, 0, 320, 240);
@@ -141,12 +159,63 @@ sealed partial class PanelRenderer
             g.Flush();
             Accent = LandscapeAccent();
         }
-        if (!AnimatedWeather(index)) return;
         // Keep all motion below the widgets and outside the RGB sample.
         double t = now.TimeOfDay.TotalSeconds;
-        if (index / 4 == 3) Lightning(g, t);
-        if (index / 4 == 4) Snow(g, t);
-        else Rain(g, t);
+        switch (index / 4)
+        {
+            case 0: Reflection(g, t, index == 3); break;
+            case 1: Drift(g, t, false); break;
+            case 2: Rain(g, t); break;
+            case 3: Lightning(g, t); Rain(g, t); break;
+            case 4: Snow(g, t); break;
+            case 5: Drift(g, t, true); break;
+        }
+    }
+
+    static void Reflection(Graphics g, double t, bool night)
+    {
+        using var light = new SolidBrush(Color.White);
+        for (int i = 0; i < 54; i++)
+        {
+            double phase = t * (1.5 + i % 5 * .26) + i * 4.3;
+            float shimmer = (float)Math.Pow(.5 + .5 * Math.Sin(phase), 3);
+            if (shimmer < .05f) continue;
+            float y = 152 + i * 37 % 83;
+            float x = 177 + (i * 53 % 83 - 41) * (y - 90) / 150 + 5 * (float)Math.Cos(phase);
+            light.Color = Color.FromArgb((int)(185 * shimmer), 255, 248, 211);
+            g.FillRectangle(light, x, y, 3 + 13 * shimmer, 1.2f);
+            if (night && i < 32)
+                g.FillEllipse(light, i * 107 % 317, i * 37 % 83, 1.7f, 1.7f);
+        }
+    }
+
+    Bitmap? mist;
+    static Bitmap MistSprite()
+    {
+        var sprite = new Bitmap(180, 40, PixelFormat.Format32bppPArgb);
+        using var g = Graphics.FromImage(sprite);
+        using var shape = new GraphicsPath();
+        shape.AddEllipse(0, 0, 180, 40);
+        using var glow = new PathGradientBrush(shape)
+        {
+            CenterColor = Color.FromArgb(83, 227, 236, 255),
+            SurroundColors = [Color.FromArgb(0, 227, 236, 255)]
+        };
+        g.FillPath(glow, shape);
+        return sprite;
+    }
+
+    void Drift(Graphics g, double t, bool fog)
+    {
+        mist ??= MistSprite();
+        for (int i = 0; i < 11; i++)
+        {
+            float x = (float)((i * 139 + t * (5 + i % 4 * 2)) % 520) - 190;
+            float y = (fog ? 103 + i * 13 % 50 : i * 37 % 80 - 17) + 4 * (float)Math.Sin(t * .5 + i);
+            if (fog && i % 2 == 0) x = 140 - x;
+            g.DrawImage(mist, x, y, 180, fog ? 18 + i % 3 * 5 : 42 + i % 3 * 8);
+        }
+        Reflection(g, t, false);
     }
 
     void Lightning(Graphics g, double t)
@@ -165,7 +234,7 @@ sealed partial class PanelRenderer
     {
         using var far = new Pen(Color.FromArgb(82, 188, 222, 255), .85f);
         using var near = new Pen(Color.FromArgb(154, 215, 238, 255), 1.1f);
-        for (int i = 0; i < 86; i++)
+        for (int i = 0; i < 128; i++)
         {
             bool close = i % 3 == 0;
             double travel = t * (close ? 192 : 114);
@@ -189,11 +258,11 @@ sealed partial class PanelRenderer
     {
         using var far = new SolidBrush(Color.FromArgb(144, 219, 238, 255));
         using var near = new SolidBrush(Color.FromArgb(226, 255, 255, 255));
-        for (int i = 0; i < 80; i++)
+        for (int i = 0; i < 144; i++)
         {
             float size = 1.2f + (i % 4) * .72f;
-            float y = (float)((i * 109 + t * (9 + size * 8)) % 248) - 4;
-            float x = (float)((i * 73 + t * size * 2 + 7 * Math.Sin(t * .9 + i)) % 336) - 8;
+            float y = (float)((i * 109 + i*i*7 + t * (9 + size * 8)) % 248) - 4;
+            float x = (float)((i * 73 + i*i*11 + t * size * 2 + 7 * Math.Sin(t * .9 + i)) % 336) - 8;
             g.FillEllipse(size > 2.5 ? near : far, x, y, size, size);
         }
     }

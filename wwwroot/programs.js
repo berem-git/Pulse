@@ -30,13 +30,13 @@
     post({ type: "saveProgram", priority: priority.value, threads: [...selected] });
   }
 
-  function drawCores() {
+  function drawCores(hasHybridCores) {
     presets.replaceChildren();
     map.replaceChildren();
     if (!cpus.length) return;
     const cores = Map.groupBy(cpus, c => c.core);
     const classes = new Set(cpus.map(c => c.efficiency));
-    const hybrid = classes.size > 1;
+    const hybrid = hasHybridCores && classes.size > 1;
     const fastest = Math.max(...classes);
     const p = [], e = [], noHt = [];
     const performanceRow = document.createElement("div"), efficiencyRow = document.createElement("div");
@@ -44,7 +44,7 @@
     if (hybrid) map.append(efficiencyRow);
     let pIndex = 0, eIndex = 0;
     for (const [core, threads] of cores) {
-      const efficient = threads[0].efficiency !== fastest;
+      const efficient = hybrid && threads[0].efficiency !== fastest;
       if (!efficient) noHt.push(threads[0].id);
       const box = document.createElement("div");
       box.className = "cpuCore" + (efficient ? " efficient" : "");
@@ -73,9 +73,9 @@
       button.onclick = () => { selected = new Set(threads); save(); };
       presets.append(button);
     }
-    preset("Все потоки", ids());
+    preset(hybrid ? "Все потоки" : "Все ядра и потоки", ids());
     if (hybrid) preset("Только P", p);
-    if (p.length > noHt.length) preset(hybrid ? "Только P без HT" : "Без SMT / HT", noHt);
+    if (p.length > noHt.length) preset(hybrid ? "Только P без HT" : "По одному потоку на ядро", noHt);
     if (hybrid) preset("Только E", e);
   }
 
@@ -213,7 +213,7 @@
     $("#exePath").title = $("#exePath").textContent = path || "Исполняемый файл Windows (.exe)";
     priority.value = profile?.priority || "default";
     selected = new Set(profile?.threads ?? ids());
-    drawCores();
+    drawCores(message.hybrid === true);
     refresh();
   }
 

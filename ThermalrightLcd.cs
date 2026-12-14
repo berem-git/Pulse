@@ -230,7 +230,7 @@ sealed class LcdPlayer : IDisposable
                 lcd ??= ThermalrightLcd.Open();
                 if (lcd is null) { Set(null, null); Wait(3000, v); continue; }
                 // shortcut: RGB565 panels (PM 32/50) are not handled, only JPEG ones like the user's PM 5; add a JPEG->RGB565 step if one shows up.
-                if (!lcd.Jpeg) { Set((lcd.Width, lcd.Height), $"модель экрана {lcd.Pm} не поддерживается"); Wait(10_000, v); continue; }
+                if (!lcd.Jpeg) { Set(null, $"модель экрана {lcd.Pm} не поддерживается"); Wait(10_000, v); continue; }
                 Set((lcd.Width, lcd.Height), Error);
                 if (scene != null)
                 {
@@ -312,8 +312,8 @@ sealed class LcdPlayer : IDisposable
             var now = DateTime.Now;
             int bar = (int)(PanelRenderer.Fraction(data) * 217);
             int weather = scene.BuiltIn && scene.Atmosphere ? PanelRenderer.WeatherIndex(data.Sky, now) : -1;
-            bool motion = PanelRenderer.AnimatedWeather(weather);
-            bool animate = motion || scene.BuiltIn && !scene.Atmosphere || frames?.Length > 1;
+            int weatherDelay = PanelRenderer.WeatherDelay(weather);
+            bool animate = weatherDelay > 0 || scene.BuiltIn && !scene.Atmosphere || frames?.Length > 1;
             if (packet == null || renderer.Fading || !SameContent(previous, data) || clock && minute != now.Minute || bar != progress || animate && ms >= next
                 || weather != weatherIndex || weather >= 0 && renderer.MatchLighting != MatchWeather)
             {
@@ -326,7 +326,7 @@ sealed class LcdPlayer : IDisposable
                 packet = panel.Frame(jpeg);
                 if (ms >= next)
                 {
-                    next = ms + (motion ? 80 : frames == null ? 500 : frames[index].DelayMs);
+                    next = ms + (weatherDelay > 0 ? weatherDelay : frames == null ? 500 : frames[index].DelayMs);
                     if (frames != null) index = (index + 1) % frames.Length;
                 }
                 previous = data; minute = now.Minute; progress = bar;

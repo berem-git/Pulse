@@ -2,6 +2,73 @@
   const node=(tag,text,cls)=>{
     const n=document.createElement(tag);n.textContent=text||"";if(cls)n.className=cls;return n;
   };
+  const removal=$("#appRemoval"),rows=$("#appRows"),filter=$("#appFilter");
+  let catalog, activeApp, leftovers=[], watchTimer, watching=false, deadline=0;
+  function watchRemoval(){
+    clearTimeout(watchTimer);
+    if(!watching || document.hidden || !removal.open || !$("#cleanup.on"))return;
+    if(Date.now()>deadline){
+      $("#appNotice").textContent="Если мастер завершил работу, нажмите «Проверить остатки».";
+      return;
+    }
+    watchTimer=setTimeout(()=>{
+      if(!removal.inert && removal.open && !document.hidden && $("#cleanup.on"))post({type:"appProbe"});
+      watchRemoval();
+    },2000);
+  }
+  document.addEventListener("visibilitychange",watchRemoval);
+  document.querySelectorAll("nav button").forEach(b=>b.addEventListener("click",watchRemoval));
+  function requestApps(type,index){
+    removal.inert=true;
+    $("#appNotice").textContent="Проверка…";
+    post({type,index});
+  }
+  function showApps(){
+    rows.replaceChildren();
+    const query=filter.value.trim().toLowerCase();
+    (activeApp?leftovers:catalog||[]).forEach((a,index)=>{
+      if(!activeApp && ![a.name,a.vendor].some(s=>s.toLowerCase().includes(query)))return;
+      const row=node("div","","toolRow"), text=node("div");
+      text.append(node("b",activeApp?a.path:a.name),node("small",activeApp?
+        (a.registryEntry?"Ключ реестра · копия .reg перед удалением":"Папка со всем содержимым"):
+        [a.vendor,a.version,a.user?"Мой профиль":"Все пользователи"].filter(Boolean).join(" · ")));
+      row.append(text);
+      if(activeApp){
+        const button=node("button",a.registryEntry?"Удалить ключ…":"В корзину…","ghost danger");
+        button.onclick=()=>requestApps("appRemoveItem",index);
+        row.append(button);
+      }else{
+        const windows=node("button","В Windows ↗","openWindows");
+        windows.onclick=()=>requestApps("appWindows",index);
+        if(a.direct){
+          const direct=node("button","Удалить…","ghost");
+          direct.onclick=()=>requestApps("appUninstall",index);
+          row.append(direct);
+        }else text.append(node("small","Доступно удаление через Windows"));
+        row.append(windows);
+      }
+      rows.append(row);
+    });
+    if(!activeApp && catalog && !rows.childElementCount)rows.textContent="Программ не найдено";
+  }
+  removal.ontoggle=()=>{if(removal.open && !catalog)requestApps("appResume");watchRemoval()};
+  filter.oninput=showApps;
+  $("#appRefresh").onclick=()=>requestApps("appList");
+  $("#appInspect").onclick=()=>requestApps("appInspect");
+  window.chrome?.webview?.addEventListener("message",({data:m})=>{
+    if(m.type!=="appRemoval")return;
+    removal.inert=false;
+    catalog=m.apps;activeApp=m.active;leftovers=m.items;
+    if(m.watching&&!watching)deadline=Date.now()+15*60*1000;
+    watching=!!m.watching;
+    watchRemoval();
+    filter.hidden=!!activeApp;
+    $("#appTarget").textContent=activeApp||"";
+    $("#appInspect").hidden=!activeApp;
+    $("#appRefresh").textContent=activeApp?"К списку":"Обновить";
+    $("#appNotice").textContent=m.status;
+    showApps();
+  });
   const outputs={systemInfo:$("#systemData"),health:$("#healthData"),startups:$("#startData"),cleanup:$("#cleanData")};
   const size=b=>b<1024?b+" Б":b<1048576?Math.ceil(b/1024)+" КБ":(b/1048576).toLocaleString("ru-RU",{maximumFractionDigits:1})+" МБ";
   let startups=[], analyzing=false, categories=[];

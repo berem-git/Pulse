@@ -51,7 +51,9 @@
   .brand img { width: 42px; height: 42px; filter: drop-shadow(0 6px 18px rgba(166, 77, 255, .35)); }
   .brand b { display: block; font: 700 17px/1.1 "Segoe UI Variable Display", "Segoe UI", sans-serif; letter-spacing: .3px; }
   .brand small { color: var(--muted); font-size: 12px; }
-  nav { display: flex; flex-direction: column; gap: 8px; }
+  nav, .navGroup { display:flex; flex-direction:column; gap:4px }
+  .navGroup:not(:has(button:not([hidden]))) { display:none }
+  .navGroup:has(button:not([hidden])) ~ .navGroup { border-top:1px solid var(--line); padding-top:6px; margin-top:2px }
   nav button {
     position: relative; display: flex; align-items: center; gap: 14px; width: 100%;
     padding: 12px 16px 12px 20px; border-radius: 12px; color: var(--muted); font-weight: 600;
@@ -197,10 +199,8 @@
   .inp:focus { border-color: #a64dff; }
   .num-in { width: 70px; text-align: center; }
   select.inp { min-width: 220px; cursor: pointer; }
-  .n-time { display: flex; align-items: center; gap: 10px; color: var(--muted); }
-  .night-card, .lock-card { padding: 14px 22px; max-width: 720px; }
-  .lock-card { margin-top: 18px; }
-
+  .lock-card { padding:18px 22px; margin-top:16px }
+  .lock-card button { flex:none }
   /* temperature color */
   .temprgb { padding: 20px 22px; }
   .tr-bar {
@@ -360,25 +360,31 @@
 <aside>
   <div class="brand"><img src="icon.png" alt=""><div><b>Pulse</b><small id="board">MSI</small></div></div>
   <nav>
-    <button data-page="rgb" class="on">
+    <div class="navGroup">
+      <button data-page="rgb" hidden>
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M9 18h6M10 22h4M12 2a7 7 0 0 0-4 12.7c.6.5 1 1.3 1 2.1V17h6v-.2c0-.8.4-1.6 1-2.1A7 7 0 0 0 12 2z"/></svg>
       Подсветка</button>
-    <button data-page="fans">
+      <button data-page="lcd" hidden>
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="13" rx="2"/><path d="M8 21h8M12 17v4M10 8.5v5l4-2.5z"/></svg>
+      Экран AIO</button>
+      <button data-page="fans" hidden>
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="2"/><path d="M12 10c0-4 1-7 4-7s3 4-2 7M14 12c4 0 7 1 7 4s-4 3-7-2M12 14c0 4-1 7-4 7s-3-4 2-7M10 12c-4 0-7-1-7-4s4-3 7 2"/></svg>
       Кулеры</button>
-    <button data-page="lcd">
-      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="13" rx="2"/><path d="M8 21h8M12 17v4M10 8.5v5l4-2.5z"/></svg>
-      Экран</button>
-    <button data-page="night">
-      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"/></svg>
-      Ночь</button>
-    <button data-page="programs">
+    </div>
+    <div class="navGroup">
+      <button data-page="programs">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><rect x="2" y="4" width="20" height="16" rx="3"/><path d="M2 8h20M10 11v6l5-3z"/></svg>
       Программы</button>
-    <button data-page="disks"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><rect x="2" y="12" width="20" height="8" rx="2"/><path d="M2 14 5 5h14l3 9M6 16h2m2 0h1"/></svg>Диски</button>
-    <button data-page="systemInfo"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><rect x="2" y="4" width="20" height="14" rx="2"/><path d="M12 18v3m-5 0h10"/></svg>Система</button>
-    <button data-page="startups"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M12 2v10M6 5a9 9 0 1 0 12 0"/></svg>Автозагрузка</button>
-    <button data-page="cleanup"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"><path d="m3 15 10-11a2 2 0 0 1 3 0l5 5-11 12H8zM9 9l7 7m-6 5h12"/></svg>Очистка</button>
+      <button data-page="startups"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M12 2v10M6 5a9 9 0 1 0 12 0"/></svg>Автозагрузка</button>
+    </div>
+    <div class="navGroup">
+      <button data-page="disks"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><rect x="2" y="12" width="20" height="8" rx="2"/><path d="M2 14 5 5h14l3 9M6 16h2m2 0h1"/></svg>Диски</button>
+      <button data-page="cleanup"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"><path d="m3 15 10-11a2 2 0 0 1 3 0l5 5-11 12H8zM9 9l7 7m-6 5h12"/></svg>Очистка</button>
+    </div>
+    <div class="navGroup">
+      <button data-page="systemInfo"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><rect x="2" y="4" width="20" height="14" rx="2"/><path d="M12 18v3m-5 0h10"/></svg>Система</button>
+      <button data-page="tweaks"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M3 6h4m5 0h9M3 12h10m5 0h3M3 18h3m5 0h10"/><circle cx="9.5" cy="6" r="2.5"/><circle cx="15.5" cy="12" r="2.5"/><circle cx="8.5" cy="18" r="2.5"/></svg>Твики</button>
+    </div>
   </nav>
   <div class="gauge">
     <svg viewBox="0 0 120 120">
@@ -389,13 +395,13 @@
     <div class="val"><b id="cpuTemp">—</b><small>CPU °C</small></div>
     <div class="pill" id="adminPill">…</div>
     <label class="autorun" title="Стартует свёрнутой в трей при входе в Windows"><span>Запуск с Windows</span><button class="switch" id="autorun"></button></label>
-    <div class="backup" title="Профили, кривые, подсветка, расписания и картинки экрана — в один файл"><span>Копия настроек</span>
+    <div class="backup" title="Профили, кривые, подсветка и картинки экрана — в один файл"><span>Копия настроек</span>
       <span><button id="bkSave">Сохранить</button> · <button id="bkLoad">Восстановить</button></span></div>
   </div>
 </aside>
 
 <main>
-  <section id="rgb" class="on">
+  <section id="rgb">
     <header class="page"><div><h1>Подсветка</h1><p>Mystic Light на плате. Настройка записывается в саму плату и держится без программы.</p></div></header>
     <div class="card preview">
       <canvas id="leds"></canvas>
@@ -416,7 +422,10 @@
         <button class="ghost" id="undo">Вернуть предыдущее</button>
       </div>
     </div>
-    <h2>Цвет от температуры</h2>
+    <div class="card lock-card">
+      <div class="row"><label for="darkLock">Гасить подсветку и экран водянки при блокировке ПК (Win+L) и переходе в сон</label><button class="switch" role="switch" id="darkLock"></button></div>
+    </div>
+    <h2 id="tempTitle">Цвет от температуры</h2>
     <div class="card temprgb">
       <div class="row" style="border:0;margin:0;padding:0"><label>Подсветка меняет цвет вместе с температурой процессора</label><button class="switch" id="trOn"></button></div>
       <div class="tr-bar"><i id="trNow"><b id="trNowVal"></b></i></div>
@@ -439,23 +448,8 @@
     <p class="hint" style="margin-top:14px">Тяни точки мышкой · двойной клик по графику — новая точка · двойной клик по точке — удалить. При 90 °C и выше все кулеры на 100 %.</p>
   </section>
 
-  <section id="night">
-    <header class="page"><div><h1>Ночной режим</h1><p>По расписанию: тихие кулеры, подсветка и экран водянки гаснут. Утром всё возвращается как было.</p></div><div class="pill" id="nightPill">…</div></header>
-    <div class="card night-card">
-      <div class="row"><label>Включить ночной режим</label><button class="switch" id="nOn"></button></div>
-      <div class="row"><label>Время</label><div class="n-time">с <input class="inp" type="time" id="nFrom"> до <input class="inp" type="time" id="nTo"></div></div>
-      <div class="row"><label>Кулеры ночью</label><select class="inp" id="nPreset"></select></div>
-      <div class="row"><label>Выключать подсветку</label><button class="switch" id="nRgb"></button></div>
-      <div class="row"><label>Экран водянки — логотип</label><button class="switch" id="nLcd"></button></div>
-    </div>
-    <p class="hint" style="margin-top:14px;text-align:left">Если ночью поменять настройки вручную, утром всё равно вернётся то, что было днём. При 90 °C кулеры уходят на 100 % и ночью.</p>
-    <div class="card lock-card">
-      <div class="row" style="border:0"><label>Гасить подсветку и экран водянки, когда ПК заблокирован (Win+L) или спит</label><button class="switch" id="darkLock"></button></div>
-    </div>
-  </section>
-
   <section id="lcd">
-    <header class="page"><div><h1>Экран водянки</h1><p id="lcdStatus">Thermalright · Медиатека</p></div><div class="pill" id="lcdPill">…</div></header>
+    <header class="page"><div><h1>Экран AIO</h1><p id="lcdStatus">Thermalright · Медиатека</p></div><div class="pill" id="lcdPill">…</div></header>
     <div class="card" id="weatherPanel">
       <div class="studioLine">
         <span id="weatherThumb" aria-hidden="true"></span>
@@ -547,7 +541,7 @@
   </section>
   <section id="systemInfo" class="utility">
     <header class="page"><div><h1>Система</h1><p id="systemTime">Выделите текст и нажмите Ctrl+C</p></div>
-      <div class="studioLine"><button class="ghost" id="copySystem" disabled>Скопировать всё</button><button class="ghost" data-reload="systemInfo">Обновить</button></div>
+      <div class="studioLine"><button class="ghost" id="systemTweaks">Твики Windows</button><button class="ghost" id="copySystem" disabled>Скопировать всё</button><button class="ghost" data-reload="systemInfo">Обновить</button></div>
     </header>
     <div class="infoCards" id="systemData"></div>
   </section>
@@ -557,8 +551,29 @@
     <div class="card entries" id="startData"></div>
     <p class="diskNote">Записи Run и ярлыки в папках автозагрузки. Изменения вступят в силу при следующем входе. Запуск Pulse настраивается в боковом меню.</p>
   </section>
+  <section id="tweaks" class="utility">
+    <header class="page"><div><h1>Твики</h1><p>Настройки Windows для вашего профиля. Pulse запоминает исходные значения.</p></div>
+      <button id="tweakReload" class="ghost">Обновить</button></header>
+    <div class="diskTools">
+      <input id="tweakFilter" type="search" class="inp" placeholder="Поиск по настройкам" aria-label="Поиск по настройкам">
+      <select id="tweakGroup" class="inp" aria-label="Раздел твиков"><option value="">Все разделы</option></select>
+      <div class="seg" id="tweakModes"><button class="on">Все</button><button>Изменено в Pulse</button><button>Средства Windows</button></div>
+    </div>
+    <p id="tweakStatus" role="status"></p>
+    <div id="tweakList"></div>
+    <div id="windowsPages" class="card entries" hidden>
+      <p class="diskNote">Открывает системные настройки. Изменения в этих окнах Pulse не сохраняет и не отменяет.</p>
+    </div>
+  </section>
   <section id="cleanup" class="utility">
     <header class="page"><div><h1>Очистка</h1><p>Временные файлы и кеш DirectX, Chrome и Edge.</p></div><button class="primary" id="cleanScan">Анализировать</button></header>
+    <details class="card extras" id="appRemoval">
+      <summary>Удаление программ <span>Программы и остатки</span></summary>
+      <div class="studioLine"><input type="search" class="inp" id="appFilter" placeholder="Название или издатель" aria-label="Поиск программы"><b id="appTarget"></b><button id="appRefresh" class="ghost">Обновить</button></div>
+      <small>«Удалить» запускает мастер программы. «В Windows» открывает список приложений. После удаления можно проверить AppData и реестр текущего пользователя.</small>
+      <div class="studioLine"><span role="status" id="appNotice"></span><button class="ghost" id="appInspect" hidden>Проверить остатки</button></div>
+      <div id="appRows"></div>
+    </details>
     <div class="diskTools" id="cleanOptions">
       <label>Временные файлы <select id="tempAge"><option value="1">Старше суток</option><option value="3">Старше 3 дней</option><option value="7" selected>Старше 7 дней</option><option value="30">Старше 30 дней</option></select></label>
       <label>Кеш <select id="cacheAge"><option value="all">За всё время</option><option value="old">Тот же срок</option></select></label>
@@ -736,7 +751,7 @@ function syncRgb(redrawSwatches = true) {
 
 $("#rainbow").onclick = () => { ui.rainbow = !ui.rainbow; syncRgb(); };
 $("#autorun").onclick = () => post({ type: "autostart", on: !S.autostart });
-$("#darkLock").onclick = () => post({ type: "darkLock", on: !S.darkLock });
+$("#darkLock").onclick = () => post({ type: "darkLock", on: S.darkLock === false });
 $("#bkSave").onclick = () => post({ type: "backup" });
 $("#bkLoad").onclick = () => confirm("Текущие настройки заменятся настройками из копии. Продолжить?") && post({ type: "restore" });
 $("#speed").oninput = e => { ui.speed = +e.target.value; syncRgb(false); }; // the board has 3 speeds: 0 / 50 / 100 %
@@ -1026,29 +1041,6 @@ const sendTempRgb = on => post({ type: "tempRgb", enabled: on, min: +$("#trMin")
 $("#trOn").onclick = () => sendTempRgb(!$("#trOn").classList.contains("on"));
 $("#trMin").onchange = $("#trMax").onchange = () => sendTempRgb(!!S.tempRgb?.enabled);
 
-/* ---------- night mode ---------- */
-function renderNight() {
-  const n = S.night ?? { enabled: false, from: "23:00", to: "08:00", preset: "silent", rgbOff: true, lcdOff: true };
-  $("#nOn").classList.toggle("on", n.enabled);
-  $("#nRgb").classList.toggle("on", n.rgbOff);
-  $("#nLcd").classList.toggle("on", n.lcdOff);
-  $("#nFrom").value = n.from; $("#nTo").value = n.to;
-  const sel = $("#nPreset"); sel.innerHTML = "";
-  for (const p of S.presets) { const o = el("option", null, esc(p.name)); o.value = p.id; sel.append(o); }
-  sel.value = n.preset;
-  document.querySelectorAll(".night-card .row:not(:first-child)").forEach(r => r.style.opacity = n.enabled ? "" : ".4");
-  $("#nightPill").className = "pill " + (S.nightActive ? "ok" : "");
-  $("#nightPill").textContent = !n.enabled ? "Выключен" : S.nightActive ? `Сейчас ночь · до ${n.to}` : `Ждёт ${n.from}`;
-}
-function sendNight(change) {
-  const n = { ...S.night, ...change };
-  post({ type: "night", enabled: n.enabled, from: $("#nFrom").value || n.from, to: $("#nTo").value || n.to, preset: $("#nPreset").value || n.preset, rgbOff: n.rgbOff, lcdOff: n.lcdOff });
-}
-$("#nOn").onclick = () => sendNight({ enabled: !S.night.enabled });
-$("#nRgb").onclick = () => sendNight({ rgbOff: !S.night.rgbOff });
-$("#nLcd").onclick = () => sendNight({ lcdOff: !S.night.lcdOff });
-$("#nFrom").onchange = $("#nTo").onchange = $("#nPreset").onchange = () => sendNight({});
-
 /* ---------- fan check ---------- */
 $("#fcStart").onclick = () => {
   if (confirm("Проверка займёт около минуты: все кулеры, кроме помпы, пройдут от 100 % до 0 % — будет шумно, потом станет тихо. Если процессор нагреется до 80 °C, проверка прервётся. Начать?"))
@@ -1224,7 +1216,7 @@ function cropPick(src, sw, sh, W, H) {
 // Photo / GIF / video -> JPEG frames at the screen size (the part picked in cropPick), sent to the app one by one.
 async function lcdAddFile(file) {
   const L = S.lcd;
-  if (!L?.connected) return toast("Экран водянки не найден", true);
+  if (!L?.connected) return toast("Экран AIO не найден", true);
   const W = L.width, H = L.height, cv = el("canvas"), ctx = cv.getContext("2d");
   cv.width = W; cv.height = H;
   let crop;
@@ -1285,16 +1277,33 @@ async function lcdAddFile(file) {
 $("#lcdFile").onchange = e => { const f = e.target.files[0]; e.target.value = ""; if (f) lcdAddFile(f); };
 
 /* ---------- messages from the app ---------- */
+function hardwareMenu(m) {
+  const rgb=m.rgbAvailable===true, lcd=!!m.lcd?.connected, fans=m.fans.length>0;
+  for(const [page,show] of Object.entries({rgb,lcd,fans}))
+    $('nav [data-page="'+page+'"]').hidden=!show;
+  if(!$("nav button.on:not([hidden])"))$("nav button:not([hidden])").click();
+  const lock=$(".lock-card"), host=rgb?$("#rgb"):$("#lcd");
+  if(lock.parentElement!==host)host.querySelector("header").after(lock);
+  lock.hidden=!rgb&&!lcd;
+  lock.querySelector("label").textContent="Гасить "+[rgb&&"подсветку",lcd&&"экран водянки"].filter(Boolean).join(" и ")+" при блокировке ПК (Win+L) и переходе в сон";
+  $("#tempTitle").hidden=!m.cpuAvailable;
+  $("#lcdColor").hidden=!rgb;
+  $(".temprgb").hidden=!m.cpuAvailable;
+  $(".gauge svg").toggleAttribute("hidden",!m.cpuAvailable);
+  $(".gauge .val").hidden=!m.cpuAvailable;
+}
 function onInit(m) {
   S = m;
+  hardwareMenu(m);
   $("#board").textContent = m.board;
   $("#adminPill").className = "pill " + (m.admin ? "ok" : "bad");
   $("#adminPill").textContent = m.admin ? "Права админа" : "Без прав админа";
   $("#autorun").classList.toggle("on", !!m.autostart);
+  $("#darkLock").setAttribute("aria-checked",String(m.darkLock !== false));
   $("#darkLock").classList.toggle("on", m.darkLock !== false);
   if (m.rgb) Object.assign(ui, { effect: m.rgb.effect, color: m.rgb.color.toLowerCase(), rainbow: m.rgb.rainbow, speed: m.rgb.speed, brightness: m.rgb.brightness });
   syncRgb(); renderPresets(); if (!dragging) renderFans(); if ($("#lcd.on")) renderLcd();
-  renderTempRgb(); renderNight(); renderFanCheck();
+  renderTempRgb(); renderFanCheck();
 }
 
 function cpuNow() {
@@ -1341,8 +1350,7 @@ if (!window.chrome?.webview) {
   const fx = [["Статичный",1,1,0,0],["Дыхание",2,1,0,1],["Мигание",3,1,1,1],["Метеор",7,1,1,1],["Цветное кольцо",15,0,1,1],["Радужная волна",26,0,1,1],["Визор",27,1,1,1],["Огонь",38,0,1,1],["Выключено",0,0,0,0]];
   const temps = [{ id: "/cpu/0", name: "CPU Package", hw: "Intel Core i7-13700KF" }, { id: "/lpc/0", name: "System", hw: "Nuvoton NCT6687D" }, { id: "/lpc/1", name: "VRM MOS", hw: "Nuvoton NCT6687D" }];
   const names = ["CPU Fan", "Pump Fan", "System Fan #1", "System Fan #2"], curves = ["20:20 51:39 70:49 91:100", "0:20 20:20 65:75 70:100", "30:29 49:52 70:90 85:100", "0:50"];
-  onInit({ admin: true, autostart: true, preset: "u1", nightActive: false,
-    night: { enabled: true, from: "23:00", to: "08:00", preset: "silent", rgbOff: true, lcdOff: true },
+  onInit({ rgbAvailable:true,cpuAvailable:true,admin: true, autostart: true, preset: "u1", darkLock: true,
     tempRgb: { enabled: true, min: 40, max: 85 },
     canSaveCheck: true,
     fanCheck: { at: "14:05", fans: [
@@ -1362,6 +1370,7 @@ if (!window.chrome?.webview) {
 <script src="studio.js"></script>
 <script src="disks.js"></script>
 <script src="tools.js"></script>
+<script src="tweaks.js"></script>
 <script>post({ type: "ready" });</script>
 </body>
 </html>

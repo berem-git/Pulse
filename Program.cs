@@ -23,6 +23,7 @@ static class Program
                 Console.WriteLine($"{group.Key}: {group.Count()} ({group.Sum(c=>c.Bytes)/1048576d:N1} MB)");
             return cards.Count > 0 && drives.Count > 0 ? 0 : 1;
         }
+        if (args is ["--user-uninstall", var appId]) return AppRemoval.RunWorker(appId);
         if (args is ["--user-launch", var userPayload]) return ProgramLauncher.RunWorker(userPayload);
         using var identity = WindowsIdentity.GetCurrent();
         if (!new WindowsPrincipal(identity).IsInRole(WindowsBuiltInRole.Administrator))
@@ -101,6 +102,16 @@ static class Program
         void Check(bool ok, string what) { if (!ok) throw new Exception("selftest: " + what); }
         static bool Throws(Action a) { try { a(); return false; } catch { return true; } }
 
+        Check(AppRemoval.Segment("Example App") && new[] { "Temp", "Microsoft", "Packages", "Pulse", "..", @"..\Other", "C:dir", "Apps.", "APP~1", "a/b" }
+            .All(s => !AppRemoval.Segment(s)), "ограничения путей очистки программ");
+        var uninstall = new AppRemoval.App("Example","Example Vendor","1",true,Microsoft.Win32.RegistryView.Registry64,
+            "Example",false,"","\"C:\\Program Files\\Example\\unins000.exe\" /remove");
+        Check(AppRemoval.Resolve(uninstall) is { File: @"C:\Program Files\Example\unins000.exe", Arguments: "/remove" },
+            "путь к мастеру с пробелами");
+        Check(AppRemoval.Resolve(uninstall with { Command=@"C:\My App\uninstall.exe" })?.Arguments=="","локальный мастер");
+        Check(new[] { "cmd.exe /c setup.exe", @"\\server\share\setup.exe", @"C:\Windows\System32\rundll32.exe x",
+            @"C:\bad\setup.exe.bat", @"C:\test\..\setup.exe", "uninstall.exe" }
+            .All(c=>!AppRemoval.SupportsDirect(uninstall with {Command=c})), "неподдерживаемые команды остаются в Windows");
         ProgramLauncher.Cpu[] cpus = [new(0, 0, 1), new(1, 0, 1), new(2, 2, 0)];
         Check(ProgramLauncher.Mask(cpus, [0, 1, 2]) == 0, "все потоки без ограничения");
         Check(ProgramLauncher.Mask(cpus, [0, 2]) == 5, "выбор отдельных потоков");
@@ -127,15 +138,19 @@ static class Program
         Check(p[0] == 0x52, "report id не трогаем");
         Check(p[1] == 1 && p[2] == 255 && p[3] == 16 && p[4] == 0 && p[5] == 0x29 && p[9] == 0x80, "статичный = то, что пишет MSI");
         Check(p[53] == 1 && p[54] == 255 && p[62] == 0, "JRAINBOW3");
-        Check(p[74] == 0 && p[78] == 0x28 && p[82] == 0x81, "статичный не трогает onboard");
+        Check(p.AsSpan(74, 8).SequenceEqual(p.AsSpan(31, 8)) && p[82] == 0x81, "статичный цвет и яркость синхронизированы");
+        var testStatic = (byte[])p.Clone();
+        testStatic[82] = 0x3F;
+        MysticLight.SetEffect(testStatic, Fx("Статичный"), 1, 4, (255, 0, 0), false);
+        Check(Convert.ToHexString(testStatic, 74, 9) == "01FF000011FF00008F", "статичный красный 40% на MEG Z790 ACE");
 
         MysticLight.SetEffect(p, Fx("Радужная волна"), 0, 5, (1, 2, 3), rainbow: false);
         Check(p[1] == 26 && p[5] == (5 << 2) && (p[9] & 0x80) == 0, "радужная волна: код, скорость, яркость, без своего цвета");
-        Check(p[74] == 26 && p[78] == (0x28 | 0x80) && p[82] == 0xB1, "синхронизация зон");
+        Check(p[74] == 26 && p[78] == (0x29 | 0x80) && p[82] == 0xB1, "синхронизация зон");
 
         MysticLight.SetEffect(p, Fx("Дыхание"), 2, 10, (0, 0, 255), rainbow: true);
         Check(p[1] == 2 && p[4] == 255 && p[5] == 0x2A && (p[9] & 0x80) != 0, "дыхание: радуги нет, свой цвет");
-        Check(p[74] == 2 && p[78] == 0x28 && p[82] == 0x81, "дыхание: onboard = эффект, синхронизация снята");
+        Check(p[74] == 2 && p[78] == 0x29 && p[82] == 0x81, "дыхание: onboard = эффект, синхронизация снята");
 
         MysticLight.SetEffect(p, Fx("Выключено"), 1, 10, (9, 9, 9), rainbow: false);
         Check(Enumerable.Range(0, 6).All(i => p[new[] { 1, 11, 21, 31, 42, 53 }[i]] == 0), "выключено");
@@ -165,10 +180,6 @@ static class Program
         Check(sm.Add(0, 40) == 40 && sm.Add(2000, 40) == 40 && sm.Add(4000, 40) == 40 && sm.Add(6000, 40) == 40 && sm.Add(8000, 80) == 48
               && sm.Add(30_000, 80) == 80, "сглаживание температуры");
         Check(Curve.Floor("40:25 60:35 75:60 85:100", 40) == "40:40 60:40 75:60 85:100", "кривая с минимумом");
-        TimeOnly T(string s) => TimeOnly.Parse(s);
-        Check(Auto.IsNight(T("23:30"), T("23:00"), T("08:00")) && Auto.IsNight(T("03:00"), T("23:00"), T("08:00"))
-              && !Auto.IsNight(T("08:00"), T("23:00"), T("08:00")) && !Auto.IsNight(T("12:00"), T("23:00"), T("08:00"))
-              && Auto.IsNight(T("14:00"), T("13:00"), T("15:00")) && !Auto.IsNight(T("16:00"), T("13:00"), T("15:00")), "ночь по расписанию");
         Check(Auto.TempColor(30, 40, 85) is (_, _, 255) and var cold && cold.R < 100 && Auto.TempColor(95, 40, 85) == (255, 0, 0), "цвет от температуры");
         Check(LcdPlayer.PingPong(new[] { 1, 2, 3, 4 }).SequenceEqual(new[] { 1, 2, 3, 4, 3, 2 }) && LcdPlayer.PingPong(new[] { 1, 2 }).Length == 2, "туда-обратно");
         Check(ThermalrightLcd.Resolution(5, 1) == (320, 240) && ThermalrightLcd.Resolution(99, 0) == (480, 480), "разрешение экрана");
@@ -239,7 +250,7 @@ static class Program
                     Check(Math.Abs(upright.GetPixel(60, 45).GetBrightness() -
                         flipped.GetPixel(259, 194).GetBrightness()) < .08, "поворот экрана на 180°");
                     var later = weather.Draw(new(Sky: sky), now.AddMilliseconds(240));
-                    Check(!jpeg.SequenceEqual(later) == (row is 2 or 3 or 4), $"анимация только при осадках {row} {col}: {jpeg.Length} / {later.Length}");
+                    Check(PanelRenderer.WeatherDelay(row*4 + col) > 0 && !jpeg.SequenceEqual(later), $"анимация пейзажа {row} {col}");
                     Check(weather.Accent == accent, "постоянная подсветка во время осадков");
                 }
         }
@@ -393,9 +404,6 @@ record TempRgb(bool Enabled = false, int Min = 40, int Max = 85);
 
 static class Auto
 {
-    public static bool IsNight(TimeOnly now, TimeOnly from, TimeOnly to) =>
-        from == to ? false : from < to ? now >= from && now < to : now >= from || now < to;
-
     /// <summary>Hue 220 (blue) → 0 (red), in 32 steps so the board isn't rewritten for every tenth of a degree.</summary>
     public static (byte R, byte G, byte B) TempColor(float t, int min, int max)
     {

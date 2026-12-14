@@ -113,8 +113,9 @@ static class PcInfo
         {
             try
             {
-                var classes = ProgramLauncher.Topology().DistinctBy(c => c.Core).GroupBy(c => c.Efficiency).OrderByDescending(g => g.Key).ToArray();
-                if (classes.Length == 2) processors[0].Fields["Типы ядер"] = $"{classes[0].Count()} P-ядер · {classes[1].Count()} E-ядер";
+                var topology = ProgramLauncher.Topology();
+                var classes = topology.DistinctBy(c => c.Core).GroupBy(c => c.Efficiency).OrderByDescending(g => g.Key).ToArray();
+                if (classes.Length == 2 && ProgramLauncher.HasHybridCores(topology)) processors[0].Fields["Типы ядер"] = $"{classes[0].Count()} P-ядер · {classes[1].Count()} E-ядер";
             }
             catch (Exception e) when (e is System.ComponentModel.Win32Exception or InvalidDataException) { }
         }

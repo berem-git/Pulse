@@ -42,8 +42,10 @@ aside { overflow-y:auto; scrollbar-width:thin; scrollbar-color:#474354 transpare
 #weatherExamples {color:#c9a2ff;font-size:13px;padding:8px}
 #weatherStrip {display:grid;grid-template-columns:repeat(4,1fr);gap:14px;margin-top:14px}
 #weatherStrip figure {color:#bdb9d1;text-align:center;font-size:12px}
-#weatherThumb,#weatherStrip span {background-image:url(weather/landscapes.png);background-repeat:no-repeat}
-#weatherStrip span {display:block;aspect-ratio:4/3;border-radius:8px;width:100%;margin-bottom:4px}
+#weatherThumb,#weatherStrip span,#weatherStrip i {background-image:url(weather/landscapes.png);background-repeat:no-repeat}
+#weatherStrip span {display:block;aspect-ratio:4/3;border-radius:8px;width:100%;margin-bottom:4px;position:relative;overflow:hidden}
+#weatherStrip canvas,#weatherStrip i {position:absolute;inset:0;width:100%;height:100%;pointer-events:none}
+#weatherStrip i {filter:brightness(.68) saturate(.92)}
 
 #cleanOptions label {display:flex;align-items:center;gap:10px;color:var(--muted)}
 #cleanOptions select {width:auto;color:var(--text)}
@@ -169,3 +171,33 @@ aside { overflow-y:auto; scrollbar-width:thin; scrollbar-color:#474354 transpare
 #diskRename input {width:100%}
 #diskRename .studioLine {justify-content:flex-end;margin-top:20px}
 @media(max-width:1120px){ main:has(#lcd.on),main:has(#disks.on){padding:20px 24px 36px}.stage,.inspector{padding:14px}.studioTabs{gap:14px}.studioTabs .primary{font-size:13px;padding:10px}.studioGrid{gap:10px} }
+
+#appRows{max-height:42vh;overflow:auto;padding-right:8px}
+#appRemoval .toolRow button{flex:0 0 auto;text-align:center}
+#appRemoval .toolRow div,#appNotice,#appTarget{user-select:text;overflow-wrap:anywhere}
+#appNotice{font-size:13px;color:var(--muted)}
+#appFilter{flex:1;min-width:160px}
+#appRemoval .danger{color:#ff879b}
+nav [hidden],.gauge [hidden],#rgb [hidden]{display:none!important}
+#tweaks .toolRow button{flex:none;text-align:center;padding:9px 15px;color:#d5b4ff;min-width:118px}
+#tweaks .toolRow small{line-height:1.5;max-width:74ch}
+#tweaks .toolRow span{font-size:13px;color:var(--muted);max-width:30%;text-align:right}
+#tweaks [data-state=set] span,#tweaks [data-state=undo] button{color:#69dabb}
+#tweaks h2{margin:24px 0 12px;font-size:16px;color:#d5b4ff}
+#tweakStatus{color:var(--muted);font-size:13px}
+#tweakFilter{flex:1;min-width:195px}
+#tweakModes{flex-wrap:wrap}
+#tweaks .toolRow .openSetting{min-width:0;font-size:13px;color:var(--muted);padding:8px 2px}
+#tweaks .openSetting:hover{color:var(--text)}
+#tweaks details{margin-top:6px;color:var(--muted);font-size:12px}
+#tweaks summary{cursor:pointer}
+#tweaks code{display:block;margin-top:5px;user-select:text;color:#c6b1e3}
+#tweaks .toolRow span{min-width:118px}
+@media(max-width:970px){#tweaks .toolRow{flex-wrap:wrap;gap:6px 18px}#tweaks .toolRow>div{flex-basis:100%}}
+#tweakGroup{width:245px;min-width:0;max-width:100%;text-overflow:ellipsis}
+@media(max-width:1290px){#tweakModes{flex-basis:100%}#tweakModes button{flex:auto}}
+#appRows{scrollbar-width:thin;scrollbar-color:#474354 transparent}
+#appRows .openWindows{font-size:13px;color:var(--muted);padding:10px 4px}
+#appRows .ghost{padding:9px 16px}
+#appRows .toolRow{flex-wrap:wrap}
+#appRows .toolRow>div{min-width:170px}

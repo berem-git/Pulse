@@ -98,11 +98,15 @@ static class MysticLight
             p[z + 8] = (byte)(rainbow ? p[z + 8] & ~CustomColor : p[z + 8] | CustomColor);
         }
 
-        // The onboard block mirrors the effect (OpenRGB SetMode for boards without onboard LEDs); effects past
-        // Lightning also sync all zones through it. Only for Static we keep 0: that is what MSI's own app wrote here
-        // and what was verified on this board.
+        // A disabled master can leave the ARGB fans dark even when the headers report Static.
+        // Mirror both colors and brightness, preserving the master's own zone flags.
+        if (fx.Code == 1)
+        {
+            p.AsSpan(Zones[0], 8).CopyTo(p.AsSpan(OnBoard, 8));
+            p[OnBoard + 8] |= CustomColor;
+        }
+        else p[OnBoard] = fx.Code;
         bool sync = fx.Code > Lightning;
-        p[OnBoard] = fx.Code == 1 ? (byte)0 : fx.Code;
         p[OnBoard + 4] = (byte)(sync ? p[OnBoard + 4] | SyncJrgb : p[OnBoard + 4] & ~SyncJrgb);
         p[OnBoard + 8] = (byte)((sync ? p[OnBoard + 8] | SyncPipes : p[OnBoard + 8] & ~SyncPipes) | SyncOnboard);
     }

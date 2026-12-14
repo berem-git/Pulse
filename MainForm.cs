@@ -69,12 +69,9 @@ sealed partial class MainForm : Form
     readonly bool startHidden;
     bool autostart = true; // on unless the user turned it off
 
-    NightMode night = new();
-    bool nightActive;
-    FanRule[] dayRules = [];
-    string? dayPreset; // what night mode replaced, put back in the morning
+    NightMode night = new(); // Preserve legacy schedule data for older versions only.
     bool darkLock = true, locked, asleep; // lights off while the PC is locked or sleeping
-    bool rgbDark, lcdDark;                 // what is switched off right now (by night or lock)
+    bool rgbDark, lcdDark;                 // what is switched off right now
     string? lcdBeforeDark;                 // screen item to bring back when it lights up again
     readonly Smoother cpuAverage = new(10_000);
     ISensor? cpuSensor;
@@ -89,7 +86,7 @@ sealed partial class MainForm : Form
     }
     (byte, byte, byte)? liveColor; // last temperature color written to the board
     byte[]? rgbBoot;               // board lighting at app start, for when no look was ever applied here
-    string? autoError;             // last night/temperature-color error, shown once
+    string? autoError;             // last temperature-color error, shown once
     bool checking;                 // fan check running: Tick leaves the fans alone
     object? fanCheck;              // last fan check results for the UI
     Dictionary<string, int?> checkMin = []; // fan id → lowest % it still turns at (null = empty header), from the last full check
@@ -123,7 +120,7 @@ sealed partial class MainForm : Form
         lcd.Changed += () => { if (IsHandleCreated) BeginInvoke(() => { SyncDesign(); SendInit(); }); };
         Shown += (_, _) =>
         {
-            try { NightCheck(); SyncDesign(); }
+            try { SyncDesign(); }
             catch (Exception e) { notice ??= e.Message; }
         };
         if (admin)
@@ -194,11 +191,14 @@ sealed partial class MainForm : Form
         items.Clear();
         items.Add("Открыть", null, (_, _) => ShowFromTray());
         items.Add(new ToolStripSeparator());
-        foreach (var (id, name) in Presets.Where(p => p.Id != "bios").Select(p => (p.Id, p.Name)).Concat(profiles.Select(p => (p.Id, p.Name))))
-            items.Add(new ToolStripMenuItem(name, null, (_, _) => TrayPreset(id)) { Checked = preset == id });
-        items.Add(new ToolStripSeparator());
+        if (fans.Count > 0)
+        {
+            foreach (var (id, name) in Presets.Where(p => p.Id != "bios").Select(p => (p.Id, p.Name)).Concat(profiles.Select(p => (p.Id, p.Name))))
+                items.Add(new ToolStripMenuItem(name, null, (_, _) => TrayPreset(id)) { Checked = preset == id });
+            items.Add(new ToolStripSeparator());
+        }
         items.Add("Перезапустить Pulse", null, (_, _) => RestartPulse());
-        items.Add("Выход (кулеры вернутся BIOS)", null, (_, _) => { exiting = true; Close(); });
+        items.Add(fans.Count > 0 ? "Выход (кулеры вернутся BIOS)" : "Выход", null, (_, _) => { exiting = true; Close(); });
     }
 
     public void RestartPulse()
@@ -327,7 +327,7 @@ sealed partial class MainForm : Form
         LoadConfig();
     }
 
-    /// <summary>config.json → fans, profiles, lighting, screen, schedules. At start and after restoring a backup.</summary>
+    /// <summary>config.json → fans, profiles, lighting, screen. At start and after restoring a backup.</summary>
     void LoadConfig()
     {
         Config? saved = null;
@@ -402,7 +402,6 @@ sealed partial class MainForm : Form
             e.ExtractToFile(Path.Combine(LcdPlayer.Dir, e.Name), overwrite: true);
         File.WriteAllText(ConfigPath, json);
 
-        nightActive = false; // restored settings start from day; the next tick goes back to night if it is night
         StopDesign();
         LoadConfig();
         lcd!.Rotation = lcdRotation;
@@ -499,7 +498,7 @@ sealed partial class MainForm : Form
             fatal = "Ошибка, кулеры возвращены BIOS, управление остановлено: " + e.Message;
         }
         // Separate from the fan safety above: a lighting error must not stop fan control.
-        try { NightCheck(); LightingTick(); autoError = null; }
+        try { LightingTick(); autoError = null; }
         catch (Exception e)
         {
             if (autoError != e.Message) Toast("Расписание / подсветка: " + e.Message, error: true);
@@ -533,8 +532,6 @@ sealed partial class MainForm : Form
         type = "init",
         admin,
         autostart,
-        night,
-        nightActive,
         darkLock,
         tempRgb,
         weatherRgb,
@@ -545,7 +542,9 @@ sealed partial class MainForm : Form
         checking,
         preset,
         rgb,
-        board = "MEG Z790 ACE",
+        board = pc.Hardware.FirstOrDefault(h => h.HardwareType == HardwareType.Motherboard)?.Name ?? "",
+        rgbAvailable = rgbBoot != null,
+        cpuAvailable = cpuSensor != null,
         effects = MysticLight.Effects.Select(e => new { name = e.Name, code = e.Code, hasColor = e.HasColor, hasRainbow = e.HasRainbow, hasSpeed = e.HasSpeed }),
         presets = Presets.Select(p => new { id = p.Id, name = p.Name, hint = p.Hint, user = false })
             .Concat(profiles.Select(p => new { id = p.Id, name = p.Name, hint = $"Свой · {p.Fans.Length} по кривой", user = true })),
@@ -608,7 +607,7 @@ sealed partial class MainForm : Form
 
     void SendPrograms() => Send(new
     {
-        type = "programInfo", cpus = programs.Cpus, paths = programs.Items.Select(p => p.Path),
+        type = "programInfo", hybrid = ProgramLauncher.HasHybridCores(programs.Cpus), cpus = programs.Cpus, paths = programs.Items.Select(p => p.Path),
         profile = programs.Selected, launching
     });
 
@@ -646,6 +645,20 @@ sealed partial class MainForm : Form
                 case "startupToggle":
                     try { StartupItems.Toggle(m.GetProperty("entry").Deserialize<StartupItems.Entry>(Json)!); }
                     finally { _=ReadTools("startups"); }
+                    break;
+                case "tweaks":
+                case "changeTweak":
+                    string? tweak = m.TryGetProperty("id",out var option) ? option.GetString() : null;
+                    var revert = m.TryGetProperty("undo",out var reverse) && reverse.GetBoolean();
+                    BeginInvoke(()=>ShowTweaks(tweak,revert));
+                    break;
+                case "windowsPage":
+                    OpenWindowsPage(m.GetProperty("id").GetString());
+                    break;
+                case "appWindows": case "appProbe": case "appResume": case "appList": case "appUninstall": case "appInspect": case "appRemoveItem":
+                    var operation = m.GetProperty("type").GetString()!;
+                    int itemIndex = m.TryGetProperty("index",out var idx) ? idx.GetInt32() : -1;
+                    BeginInvoke(()=>_=RemovalAction(operation,itemIndex));
                     break;
                 case "cleanup":
                     _=AnalyzeCleanup(m.GetProperty("days").GetInt32(), m.GetProperty("oldCacheOnly").GetBoolean());
@@ -788,20 +801,6 @@ sealed partial class MainForm : Form
                     if (!rgbDark) RestoreRgbLook();
                     Save(); SendInit();
                     Toast(tempRgb.Enabled ? $"Цвет от температуры: синий {lo} °C → красный {hi} °C" : "Цвет от температуры выключен");
-                    break;
-
-                case "night":
-                    string from = m.GetProperty("from").GetString() ?? "", to = m.GetProperty("to").GetString() ?? "";
-                    if (!TimeOnly.TryParseExact(from, "HH:mm", out _) || !TimeOnly.TryParseExact(to, "HH:mm", out _) || from == to)
-                        throw new FormatException("время: ЧЧ:ММ, начало и конец разные");
-                    var np = m.GetProperty("preset").GetString() ?? "";
-                    if (!Presets.Any(p => p.Id == np) && !profiles.Any(p => p.Id == np)) throw new FormatException("нет такого профиля");
-                    var wasNight = nightActive;
-                    if (wasNight) { night = night with { Enabled = false }; NightCheck(); } // leave night with the old settings first
-                    night = new NightMode(m.GetProperty("enabled").GetBoolean(), from, to, np, m.GetProperty("rgbOff").GetBoolean(), m.GetProperty("lcdOff").GetBoolean());
-                    NightCheck();
-                    Save(); SendInit();
-                    Toast(!night.Enabled ? "Ночной режим выключен" : nightActive ? "Ночной режим включён — уже ночь" : $"Ночной режим: {from}–{to}");
                     break;
 
                 case "fanCheck":
@@ -990,10 +989,8 @@ sealed partial class MainForm : Form
 
     void Save()
     {
-        // At night the config keeps the day state, so a restart in the morning doesn't wake up in night mode.
-        var (rules, pre) = nightActive ? (dayRules, dayPreset) : (CurrentRules(), preset);
         var screen = lcdDark ? lcdBeforeDark : lcd?.Current;
-        File.WriteAllText(ConfigPath, JsonSerializer.Serialize(new Config(timer.Interval, rules, pre, rgb, [.. profiles], rgbPrev,
+        File.WriteAllText(ConfigPath, JsonSerializer.Serialize(new Config(timer.Interval, CurrentRules(), preset, rgb, [.. profiles], rgbPrev,
             [.. lcdItems], screen, lcd?.Rotation ?? 0, autostart, night, tempRgb, darkLock, design, layouts, weatherRgb), Json));
     }
 
@@ -1016,34 +1013,10 @@ sealed partial class MainForm : Form
 
     static (byte, byte, byte) Hex(string c) { var x = ColorTranslator.FromHtml(c); return (x.R, x.G, x.B); }
 
-    /// <summary>Night on/off by the clock: swaps in the night preset, lighting off, screen logo; puts the day back after.</summary>
-    void NightCheck()
-    {
-        bool want = night.Enabled && Auto.IsNight(TimeOnly.FromDateTime(DateTime.Now), TimeOnly.Parse(night.From), TimeOnly.Parse(night.To));
-        if (want == nightActive) return;
-        if (want)
-        {
-            (dayRules, dayPreset) = (CurrentRules(), preset);
-            nightActive = true;
-            if (Presets.Any(p => p.Id == night.Preset) || profiles.Any(p => p.Id == night.Preset)) ApplyPreset(night.Preset);
-            Darkness();
-        }
-        else
-        {
-            nightActive = false;
-            ApplyRules(dayRules);
-            preset = dayPreset;
-            Darkness();
-            Save();
-        }
-        SendInit();
-    }
-
-    /// <summary>Lighting and screen off while night mode wants it or the PC is locked / asleep; back on when neither does.</summary>
     void Darkness()
     {
         bool off = darkLock && (locked || asleep);
-        bool lcdWant = off || nightActive && night.LcdOff, rgbWant = off || nightActive && night.RgbOff;
+        bool lcdWant = off, rgbWant = rgbBoot != null && off;
         if (lcdWant != lcdDark)
         {
             if (lcdWant) { lcdBeforeDark = lcd?.Current; lcd?.Play(null); }
@@ -1082,7 +1055,7 @@ sealed partial class MainForm : Form
 
     void LightingTick()
     {
-        if (rgbDark) return;
+        if (rgbBoot == null || rgbDark) return;
         if (weatherRgb && WeatherScene && widgetFeed != null && lcd is { Error: null } player)
         {
             int accent = player.WeatherColor;
@@ -1109,6 +1082,7 @@ sealed partial class MainForm : Form
 
     void RestoreBaseLighting()
     {
+        if (rgbBoot == null) return;
         if (rgb is { } s) MysticLight.ApplyLive(MysticLight.Fx(s.Effect), s.Speed, s.Brightness, Hex(s.Color), s.Rainbow);
         else if (rgbBoot is not null) MysticLight.WriteLive(rgbBoot);
         appliedAccent = 0;

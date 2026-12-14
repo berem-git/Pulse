@@ -160,6 +160,7 @@ sealed partial class PanelRenderer : IDisposable
         foreach (var font in fonts.Values) font.Dispose();
         output.Dispose();
         cover?.Dispose();
+        mist?.Dispose();
         stormBase?.Dispose(); weatherFrame?.Dispose(); previousFrame?.Dispose(); layer?.Dispose(); format.Dispose(); canvas.Dispose(); still?.Dispose();
     }
 }

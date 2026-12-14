@@ -17,12 +17,107 @@
   const editing = () => $("#lcd.on") && tab === "designer";
   const conditions=["Ясно","Пасмурно","Дождь","Гроза","Снег","Туман"];
   const times=["Утро","День","Вечер","Ночь"];
+  // A single clock for the visible tiles. Never request extra LCD frames for the gallery.
+  const visibleTiles=new Set();
+  let galleryTimer;
+  function paintWeather(canvas,t){
+    const ctx=canvas.getContext("2d"), index=+canvas.dataset.sky, row=Math.floor(index/4);
+    ctx.clearRect(0,0,320,240);
+    t+=index*1.73;
+    if(row===4){
+      if(!banks.src)banks.src="weather/banks.png";
+      if(banks.naturalWidth)ctx.drawImage(banks,0,(index%4)*96,320,96,0,144,320,96);
+    }
+    if(row===3){
+      const cycle=t%29, age=cycle-(cycle>=22?22:cycle>=13?13:cycle>=6?6:0);
+      const glow=age<.12?age/.12:age>1.2?0:Math.exp(-4*(age-.12));
+      canvas.previousElementSibling.style.opacity=1-glow;
+    }
+    if(row===2 || row===3){
+      for(let layer=0;layer<2;layer++){
+        const travel=t*(layer?192:114), len=layer?14:8;
+        ctx.strokeStyle=layer?"#d7eeff99":"#bcdeff55";
+        ctx.beginPath();
+        for(let i=0;i<128;i++){
+          if((i%3===0)!==!!layer)continue;
+          const x=((i*137+i*i*3-travel*.32)%344+344)%344-10,y=(i*71+travel)%258-16;
+          ctx.moveTo(x,y);ctx.lineTo(x-len*.32,y+len);
+        }
+        ctx.stroke();
+      }
+      ctx.strokeStyle="#cce9ff";
+      for(let i=0;i<12;i++){
+        const phase=t*1.3+i*.37,r=phase%1*6;
+        ctx.globalAlpha=.58-r*.09;ctx.beginPath();
+        ctx.ellipse(92+(i*97+Math.floor(phase)*71)%136,154+i*31%74,r,r/4,0,0,Math.PI*2);
+        ctx.stroke();
+      }
+    }else if(row===4){
+      ctx.fillStyle="#fff";
+      for(let i=0;i<144;i++){
+        const size=1.2+i%4*.72;
+        const x=(i*73+i*i*11+t*size*2+7*Math.sin(t*.9+i))%336-8,y=(i*109+i*i*7+t*(9+size*8))%248-4;
+        ctx.globalAlpha=size>2.5 ? .9 : .55;ctx.beginPath();ctx.arc(x,y,size/2,0,Math.PI*2);ctx.fill();
+      }
+    }else{
+      if(row===1 || row===5){
+        const fog=row===5;
+        for(let i=0;i<11;i++){
+          let x=(i*139+t*(5+i%4*2))%520-190;
+          if(fog && i%2===0)x=140-x;
+          const y=(fog?103+i*13%50:i*37%80-17)+4*Math.sin(t*.5+i);
+          ctx.drawImage(mist,x,y,180,fog?18+i%3*5:42+i%3*8);
+        }
+      }
+      ctx.fillStyle="#fff8d3";
+      for(let i=0;i<54;i++){
+        const phase=t*(1.5+i%5*.26)+i*4.3,y=152+i*37%83;
+        const k=(.5+.5*Math.sin(phase))**3;
+        if(k<.05)continue;
+        ctx.globalAlpha=.73*k;
+        ctx.fillRect(177+(i*53%83-41)*(y-90)/150+5*Math.cos(phase),y,3+13*k,1.3);
+        if(index===3 && i<32)ctx.fillRect(i*107%317,i*37%83,2,2);
+      }
+    }
+    ctx.globalAlpha=1;
+  }
+  const banks=new Image();
+  const mist=document.createElement("canvas");
+  mist.width=180;mist.height=40;
+  const haze=mist.getContext("2d");
+  haze.scale(90,20);
+  const gradient=haze.createRadialGradient(1,1,0,1,1,1);
+  gradient.addColorStop(0,"#e3ecff55");gradient.addColorStop(1,"#e3ecff00");
+  haze.fillStyle=gradient;haze.fillRect(0,0,2,2);
+  function animateGallery(){
+    clearTimeout(galleryTimer);
+    if(document.hidden || !visibleTiles.size || !$("#lcd.on"))return;
+    const now=performance.now();
+    let interval=160;
+    for(const tile of visibleTiles){
+      const fast=tile.dataset.sky>=8 && tile.dataset.sky<20;
+      if(fast)interval=80;
+      if(now-(tile.lastPaint??-Infinity)<(fast?75:155))continue;
+      paintWeather(tile,now/1000);
+      tile.lastPaint=now;
+    }
+    galleryTimer=setTimeout(animateGallery,interval);
+  }
+  const tileObserver=new IntersectionObserver(entries=>{
+    for(const {target,isIntersecting} of entries){
+      if(isIntersecting)visibleTiles.add(target);
+      else visibleTiles.delete(target);
+    }
+    animateGallery();
+  });
+  document.addEventListener("visibilitychange",animateGallery);
   function weatherTile(tile,index){
     if(!S.weatherSheet || tile.dataset.index===String(index))return;
     const {x,y}=S.weatherSheet, col=index%4,row=Math.floor(index/4);
-    const w=x[col+1]-x[col]-6,h=y[row+1]-y[row]-6;
+    const base=row===2?1:row===4?5:row;
+    const w=x[col+1]-x[col]-6,h=y[base+1]-y[base]-6;
     tile.style.backgroundSize=(100*x[4]/w)+"% "+(100*y[6]/h)+"%";
-    tile.style.backgroundPosition=(100*(x[col]+3)/(x[4]-w))+"% "+(100*(y[row]+3)/(y[6]-h))+"%";
+    tile.style.backgroundPosition=(100*(x[col]+3)/(x[4]-w))+"% "+(100*(y[base]+3)/(y[6]-h))+"%";
     tile.dataset.index=index;
     tile.title=conditions[row]+" · "+times[col];
   }
@@ -36,7 +131,7 @@
     toggle.setAttribute("aria-checked",String(on));
     const active=S.lcd?.design;
     const applied=!!(active?.enabled && active.home.atmosphere && builtIn(active.home.background));
-    $("#weatherLighting").hidden=!on || typeof S.weatherRgb!=="boolean";
+    $("#weatherLighting").hidden=!on || S.rgbAvailable===false || typeof S.weatherRgb!=="boolean";
     const rgb=$("#weatherRgb");
     rgb.disabled=!applied;
     rgb.classList.toggle("on",applied && S.weatherRgb);
@@ -54,6 +149,16 @@
       for(let i=0;i<24;i++){
         const figure=document.createElement("figure"), tile=document.createElement("span");
         weatherTile(tile,i);
+        if(i>=12 && i<16){
+          const base=document.createElement("i");
+          weatherTile(base,i-4);
+          base.removeAttribute("title");
+          tile.append(base);
+        }
+        const canvas=document.createElement("canvas");
+        canvas.width=320;canvas.height=240;canvas.dataset.sky=i;
+        tile.append(canvas);
+        tileObserver.observe(canvas);
         figure.append(tile,tile.title);
         strip.append(figure);
       }
@@ -248,8 +353,19 @@
   };
   // Reuse LCD frames while its preview is visible. Request the next only after the previous reply.
   let motionTimer;
-  const moving=()=>!document.hidden && $("#lcd.on") && S.lcd?.design?.enabled &&
-    S.lcd.design.home.atmosphere && S.weatherIndex>=8 && S.weatherIndex<20 && (tab==="library" || !dirty);
+  const previews=new Set();
+  const previewVisible=()=>!document.hidden && previews.has(tab==="library"?$("#lcdNowImg"):$("#designScreen"));
+  const moving=()=>previewVisible() && $("#lcd.on") && S.lcd?.design?.enabled &&
+    S.lcd.design.home.atmosphere && S.weatherIndex>=0 && S.weatherIndex<24 && (tab==="library" || !dirty);
+  const previewObserver=new IntersectionObserver(entries=>{
+    for(const {target,isIntersecting} of entries){
+      if(isIntersecting)previews.add(target);
+      else previews.delete(target);
+    }
+    if(moving())post({type:"currentFrame"});
+  });
+  previewObserver.observe($("#lcdNowImg"));
+  previewObserver.observe($("#designScreen"));
   window.chrome?.webview?.addEventListener("message",({data:m})=>{
     if(m.type==="tick"){
       S.weatherIndex=m.weatherIndex;
@@ -257,7 +373,7 @@
     }
     if(m.type==="currentFrame" || m.type==="init" || m.type==="tick"){
       clearTimeout(motionTimer);
-      if(moving())motionTimer=setTimeout(()=>{if(moving())post({type:"currentFrame"})},85);
+      if(moving())motionTimer=setTimeout(()=>{if(moving())post({type:"currentFrame"})},S.weatherIndex>=8 && S.weatherIndex<20?85:205);
     }
     if(editing() && (m.type==="layoutPreview" || m.type==="currentFrame" && moving())){
       const image=$("#designImage");
@@ -265,7 +381,7 @@
       image.src="data:image/jpeg;base64,"+m.image;
     }
     if ($("#lcd.on") && tab==="library" && S.lcd?.design?.enabled) {
-      if(m.type==="tick" && !moving())post({type:"currentFrame"});
+      if(m.type==="tick" && previewVisible() && !moving())post({type:"currentFrame"});
       if(m.type==="currentFrame"){
         const box=$("#lcdNowImg");
         if(!box.querySelector("i"))box.replaceChildren(document.createElement("i"));
@@ -287,6 +403,6 @@
       $("#lcdStatus").textContent=current?.enabled ? "Конструктор" : "Медиатека · Виджеты выключены";
       render();
     }
-    if (m.type==="tick" && editing() && S.lcd?.design?.enabled && !dirty && !moving()) preview();
+    if (m.type==="tick" && previewVisible() && editing() && S.lcd?.design?.enabled && !dirty && !moving()) preview();
   });
 })();
