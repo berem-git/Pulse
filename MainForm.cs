@@ -174,6 +174,34 @@ sealed partial class MainForm : Form
     void UnloadWeb()
     {
         if (web is null || Visible) return;
+        DropWeb();
+    }
+
+    int webRestarts;      // browser restarts in the current five minutes
+    long webRestartsFrom;
+
+    // The browser process can die on its own: RivaTuner's overlay hook (RTSSHooks64.dll) crashes it now and then a few
+    // seconds after start, and the window stays empty. Start the interface again; if it keeps dying, say so and stop.
+    async void RestartWeb(WebView2 failed, string reason)
+    {
+        if (failed != web || IsDisposed) return;
+        DropWeb();
+        long now = Environment.TickCount64;
+        if (now - webRestartsFrom > 300_000) (webRestartsFrom, webRestarts) = (now, 0);
+        if (++webRestarts > 3)
+        {
+            MessageBox.Show(this, "Не удалось запустить интерфейс (WebView2): " + reason, "Pulse");
+            return;
+        }
+        await Task.Delay(500); // the dead browser still holds the data folder for a moment
+        if (IsDisposed || web is not null || !Visible) return;
+        notice ??= "Интерфейс перезапущен после сбоя WebView2";
+        LoadWeb();
+    }
+
+    void DropWeb()
+    {
+        if (web is null) return;
         cleaning?.Cancel(); cleaning=null; candidates=[];
         lcdUpload.Clear();
         catalog = [];
@@ -296,11 +324,17 @@ sealed partial class MainForm : Form
             {
                 if (e.Source == "https://app.local/index.html") OnMessage(e.WebMessageAsJson);
             };
+            cw.ProcessFailed += (_, e) =>
+            {
+                // Only a dead browser needs a new WebView2; it restarts its GPU and utility processes itself.
+                if (e.ProcessFailedKind == CoreWebView2ProcessFailedKind.BrowserProcessExited && !IsDisposed)
+                    BeginInvoke(() => RestartWeb(web, "процесс браузера завершился"));
+            };
             cw.Navigate("https://app.local/index.html");
         }
         catch (Exception e)
         {
-            if (web == this.web) MessageBox.Show("Не удалось запустить интерфейс (WebView2): " + e.Message, "Pulse");
+            RestartWeb(web, e.Message);
         }
     }
 
@@ -463,6 +497,10 @@ sealed partial class MainForm : Form
     string PresetName(string? id) =>
         profiles.FirstOrDefault(p => p.Id == id)?.Name ?? Presets.FirstOrDefault(p => p.Id == id).Name ?? "свои настройки";
 
+    // On NCT668x every write holds the shared ISA bus lock for 100 ms (the library sleeps inside it); the average moves
+    // a little every tick, so three fans kept the lock a third of the time and HWiNFO complained. Under 2 % is inaudible.
+    internal static bool DutyChanged(float sent, float duty) => Math.Abs(sent - duty) >= 2 || duty >= 100 && sent < 100;
+
     void Tick()
     {
         try
@@ -481,7 +519,9 @@ sealed partial class MainForm : Form
                         var curve = f.Points();
                         // the curve follows the 10 s average; the 90 °C safety looks at the live reading
                         var pct = !float.IsFinite(t) || t >= PanicTemp ? 100 : Curve.Interp(curve, avg);
-                        f.Control.Control.SetSoftware(IsPump(f.Control) ? Math.Max(pct, PumpMin) : pct);
+                        var control = f.Control.Control;
+                        var duty = IsPump(f.Control) ? Math.Max(pct, PumpMin) : pct;
+                        if (control.ControlMode != ControlMode.Software || DutyChanged(control.SoftwareValue, duty)) control.SetSoftware(duty);
                         f.Error = null;
                         continue;
                     }
@@ -1061,7 +1101,9 @@ sealed partial class MainForm : Form
             int accent = player.WeatherColor;
             if (accent == 0 || accent == appliedAccent) return;
             var color = Color.FromArgb(accent);
-            MysticLight.ApplyLive(MysticLight.Fx(1), 1, rgb?.Brightness ?? 10, (color.R, color.G, color.B), false);
+            // LEDs are linear, the screen is not: sent as is, the picture's colour comes out pale on the fans.
+            static byte Led(byte v) => (byte)Math.Round(255 * Math.Pow(v / 255.0, 2.2));
+            MysticLight.ApplyLive(MysticLight.Fx(1), 1, rgb?.Brightness ?? 10, (Led(color.R), Led(color.G), Led(color.B)), false);
             appliedAccent = accent;
             return;
         }

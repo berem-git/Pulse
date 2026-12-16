@@ -21,43 +21,49 @@ sealed partial class MainForm
         finally {Send(new {type="tweaks",rows=tweaks.Rows(),status});}
     }
 
-    static void OpenWindowsPage(string? id)
+    // Where Windows itself shows the setting: a program with arguments, or a ms-settings: address.
+    internal static (string File,string Arguments) WindowsPage(string? id)
     {
-        if (id is "extensions" or "hidden" or "thispc" or "sync" or "animate"
-            or "separate" or "merge" or "icons" or "path" or "compact" or "checks" or "folders" or "preload")
-        {
-            Process.Start(new ProcessStartInfo(Path.Combine(Environment.SystemDirectory,
-                id=="animate"?"SystemPropertiesPerformance.exe":"control.exe"),id=="animate"?"":"folders")
-                {UseShellExecute=false})?.Dispose();
-            return;
-        }
-        var uri=id switch {
-            "adId" or "settings" or "launches"=>"ms-settings:privacy-general",
-            "diagnostics" or "personal"=>"ms-settings:privacy-feedback",
-            "start"=>"ms-settings:personalization-start",
-            "record"=>"ms-settings:gaming-gamedvr",
-            "game"=>"ms-settings:gaming-gamemode",
-            "transparent"=>"ms-settings:colors",
-            "taskview"=>"ms-settings:taskbar",
-            "tips" or "welcome" or "setup"=>"ms-settings:notifications",
-            "clipboardSync"=>"ms-settings:clipboard",
-            "lockAlerts"=>"ms-settings:notifications",
-            "restartApps"=>"ms-settings:signinoptions",
-            "autoplay"=>"ms-settings:autoplay",
-            "snipping"=>"ms-settings:easeofaccess-keyboard",
-            "endTask"=>"ms-settings:developers",
-            "security"=>"ms-settings:windowsdefender",
-            "updates"=>"ms-settings:windowsupdate",
-            "privacy"=>"ms-settings:privacy-feedback",
-            "delivery"=>"ms-settings:delivery-optimization",
-            "power"=>"ms-settings:powersleep",
-            "notification"=>"ms-settings:notifications",
-            "services"=>null,
+        static string Sys(string name)=>Path.Combine(Environment.SystemDirectory,name);
+        return id switch {
+            "animate"=>(Sys("SystemPropertiesPerformance.exe"),""),
+            "extensions" or "hidden" or "thispc" or "sync" or "separate" or "merge" or "icons" or "path" or "compact"
+                or "checks" or "folders" or "preload" or "navExpand" or "recentFiles" or "frequentFolders"=>(Sys("control.exe"),"folders"),
+            "ducking"=>(Sys("control.exe"),"mmsys.cpl,,3"),
+            "services"=>(Sys("mmc.exe"),"\""+Sys("services.msc")+"\""),
+            "edgeBoost" or "edgeBackground"=>("msedge.exe","edge://settings/system"),
+            "adId" or "settings" or "launches" or "languages"=>("ms-settings:privacy-general",""),
+            "diagnostics" or "personal" or "privacy" or "feedback" or "errorReports"=>("ms-settings:privacy-feedback",""),
+            "speech"=>("ms-settings:privacy-speech",""),
+            "start" or "recentDocs"=>("ms-settings:personalization-start",""),
+            "webSearch" or "searchArt"=>("ms-settings:search-permissions",""),
+            "record" or "capture"=>("ms-settings:gaming-gamedvr",""),
+            "game"=>("ms-settings:gaming-gamemode",""),
+            "gamepadBar"=>("ms-settings:gaming-gamebar",""),
+            "transparent"=>("ms-settings:colors",""),
+            "taskview" or "startLeft" or "noCombine" or "seconds"=>("ms-settings:taskbar",""),
+            "altTab" or "snapFlyout"=>("ms-settings:multitasking",""),
+            "tips" or "welcome" or "setup" or "lockAlerts" or "notification" or "silentApps"=>("ms-settings:notifications",""),
+            "lockTips"=>("ms-settings:lockscreen",""),
+            "clipboardSync"=>("ms-settings:clipboard",""),
+            "restartApps"=>("ms-settings:signinoptions",""),
+            "startupDelay"=>("ms-settings:startupapps",""),
+            "storageSense"=>("ms-settings:storagepolicies",""),
+            "autoplay"=>("ms-settings:autoplay",""),
+            "snipping"=>("ms-settings:easeofaccess-keyboard",""),
+            "endTask"=>("ms-settings:developers",""),
+            "security"=>("ms-settings:windowsdefender",""),
+            "updates"=>("ms-settings:windowsupdate",""),
+            "delivery"=>("ms-settings:delivery-optimization",""),
+            "power"=>("ms-settings:powersleep",""),
             _=>throw new ArgumentException("Неизвестный раздел")
         };
-        using var process=Process.Start(uri==null ?
-            new ProcessStartInfo(Path.Combine(Environment.SystemDirectory,"mmc.exe"))
-                {UseShellExecute=false,ArgumentList={Path.Combine(Environment.SystemDirectory,"services.msc")}} :
-            new ProcessStartInfo(uri){UseShellExecute=true});
+    }
+
+    static void OpenWindowsPage(string? id)
+    {
+        var (file,arguments)=WindowsPage(id);
+        // Addresses and msedge.exe (found through App Paths) need the shell; system programs start directly.
+        Process.Start(new ProcessStartInfo(file,arguments){UseShellExecute=!Path.IsPathRooted(file)})?.Dispose();
     }
 }

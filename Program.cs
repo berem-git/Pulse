@@ -146,14 +146,21 @@ static class Program
 
         MysticLight.SetEffect(p, Fx("Радужная волна"), 0, 5, (1, 2, 3), rainbow: false);
         Check(p[1] == 26 && p[5] == (5 << 2) && (p[9] & 0x80) == 0, "радужная волна: код, скорость, яркость, без своего цвета");
-        Check(p[74] == 26 && p[78] == (0x29 | 0x80) && p[82] == 0xB1, "синхронизация зон");
+        // JRAINBOW1-3 follow the onboard block on this board: it needs the whole look, not only the effect code.
+        Check(p[74] == 26 && p[78] == (5 << 2 | 0x80) && p[82] == 0x31, "радужная волна: мастер получает скорость, яркость и радугу");
 
         MysticLight.SetEffect(p, Fx("Дыхание"), 2, 10, (0, 0, 255), rainbow: true);
         Check(p[1] == 2 && p[4] == 255 && p[5] == 0x2A && (p[9] & 0x80) != 0, "дыхание: радуги нет, свой цвет");
-        Check(p[74] == 2 && p[78] == 0x29 && p[82] == 0x81, "дыхание: onboard = эффект, синхронизация снята");
+        Check(p.AsSpan(74, 8).SequenceEqual(p.AsSpan(31, 8)) && p[77] == 255 && p[82] == 0x81, "дыхание: мастер получает цвет и скорость, синхронизация снята");
 
         MysticLight.SetEffect(p, Fx("Выключено"), 1, 10, (9, 9, 9), rainbow: false);
         Check(Enumerable.Range(0, 6).All(i => p[new[] { 1, 11, 21, 31, 42, 53 }[i]] == 0), "выключено");
+
+        Check(!MainForm.DutyChanged(35f, 36.5f) && MainForm.DutyChanged(35f, 37f) && MainForm.DutyChanged(60f, 57.9f), "кулеры: мелкий сдвиг оборотов не пишется в чип");
+        Check(MainForm.DutyChanged(99f, 100f) && !MainForm.DutyChanged(100f, 100f), "кулеры: 100 % при перегреве пишется всегда");
+        var tweakIds = WindowsTweaks.Ids.ToArray();
+        Check(tweakIds.Distinct().Count() == tweakIds.Length, "твики: id не повторяются");
+        foreach (var id in tweakIds) Check(MainForm.WindowsPage(id).File.Length > 0, "твик открывается в Windows: " + id);
 
         // .zt: what we write must read back the same (TRCC stores end times, we store delays)
         var tmp = Path.GetTempFileName();

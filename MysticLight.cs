@@ -98,14 +98,11 @@ static class MysticLight
             p[z + 8] = (byte)(rainbow ? p[z + 8] & ~CustomColor : p[z + 8] | CustomColor);
         }
 
-        // A disabled master can leave the ARGB fans dark even when the headers report Static.
-        // Mirror both colors and brightness, preserving the master's own zone flags.
-        if (fx.Code == 1)
-        {
-            p.AsSpan(Zones[0], 8).CopyTo(p.AsSpan(OnBoard, 8));
-            p[OnBoard + 8] |= CustomColor;
-        }
-        else p[OnBoard] = fx.Code;
+        // The JRAINBOW headers follow the master (its flags 0x0E), so the ARGB fans show the master's look,
+        // not their own zone's. Mirror the whole look (effect, colors, speed, brightness, rainbow),
+        // preserving the master's own zone flags.
+        p.AsSpan(Zones[0], 8).CopyTo(p.AsSpan(OnBoard, 8));
+        p[OnBoard + 8] = (byte)(rainbow ? p[OnBoard + 8] & ~CustomColor : p[OnBoard + 8] | CustomColor);
         bool sync = fx.Code > Lightning;
         p[OnBoard + 4] = (byte)(sync ? p[OnBoard + 4] | SyncJrgb : p[OnBoard + 4] & ~SyncJrgb);
         p[OnBoard + 8] = (byte)((sync ? p[OnBoard + 8] | SyncPipes : p[OnBoard + 8] & ~SyncPipes) | SyncOnboard);

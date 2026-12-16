@@ -6,8 +6,9 @@ using Microsoft.Win32.SafeHandles;
 static class PcInfo
 {
     const string Storage = @"root\Microsoft\Windows\Storage";
-    public record Module(string Slot, string Type, string Manufacturer, string Model, string Capacity, string Speed, string Voltage, string Vdd, string Vddq);
-    public record Card(string Title, Dictionary<string, string> Fields, List<Module>? Modules = null);
+    public record Module(string Slot, string Type, string Manufacturer, string Model, string Capacity, string Speed, string Voltage,
+        string Vdd, string Vddq, string Vpp, string Temperature, string Power);
+    public record Card(string Title, Dictionary<string, string> Fields, List<Module>? Modules = null, List<string[]>? Timings = null);
     static List<T> Read<T>(string table, Func<ManagementBaseObject, T> map, string scope = @"root\cimv2")
     {
         using var query = new ManagementObjectSearcher(scope, "SELECT * FROM " + table);
@@ -71,7 +72,8 @@ static class PcInfo
             long bytes = Convert.ToInt64(r["Capacity"]);
             return (Bytes: bytes, Info: new Module(slot, type, Field(r, "Manufacturer"), Field(r, "PartNumber"),
                 Size(bytes), rate > 0 ? $"{rate} MT/s" : "—", mv > 0 ? $"{mv / 1000d:0.###} В" : "—",
-                snapshot.Dimm(slot, "VDD"), snapshot.Dimm(slot, "VDDQ")));
+                snapshot.DimmVoltage(slot, "VDD (SWA)"), snapshot.DimmVoltage(slot, "VDDQ (SWB)"), snapshot.DimmVoltage(slot, "VPP (SWC)"),
+                snapshot.DimmTemperature(slot), snapshot.DimmPower(slot)));
         });
         int slots = Optional("Win32_PhysicalMemoryArray WHERE Use=3", r => Convert.ToInt32(r["MemoryDevices"])).Sum();
         var summary = new Dictionary<string, string>();
@@ -88,8 +90,7 @@ static class PcInfo
             summary["Доступно"] = $"{os.Free / 1048576:N1} ГБ";
         }
         if (summary.Count == 0) summary["Состояние"] = "Нет данных";
-        snapshot.Memory(summary);
-        return new("Оперативная память", summary, modules.Select(m => m.Info).OrderBy(m => m.Slot).ToList());
+        return new("Оперативная память", summary, modules.Select(m => m.Info).OrderBy(m => m.Slot).ToList(), snapshot.MemoryTimings());
     }
 
     public static List<Card> SystemCards()

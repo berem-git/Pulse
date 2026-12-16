@@ -81,6 +81,8 @@ aside { overflow-y:auto; scrollbar-width:thin; scrollbar-color:#474354 transpare
 #systemData .card {min-width:0}
 #systemData .card:not(.wide):last-of-type {grid-column:1/-1}
 #systemData .ramSummary {display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:16px;padding:4px 0 16px}
+#systemData .ramSummary.timings {grid-template-columns:repeat(auto-fit,minmax(104px,1fr));border-top:1px solid var(--line);padding-top:14px}
+#systemData .ramCard h4 {margin:0 0 4px;font-size:12px;font-weight:500;color:var(--muted)}
 #systemData .sensorNote {margin:12px 0 0;font-size:12px;color:var(--muted);line-height:1.5}
 @container (max-width:800px) {#systemData .ramSummary {grid-template-columns:repeat(2,minmax(0,1fr))}}
 #systemData .ramSummary .studioLine {display:grid;gap:3px;border:0;padding:0}

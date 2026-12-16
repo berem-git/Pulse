@@ -86,20 +86,24 @@ sealed class HardwareSnapshot
         fields["Напряжение ядра"] = Voltage(Find("GPU Core Voltage", model));
     }
 
-    public string Dimm(string slot, string rail)
-    {
-        if (slot == "—") return "—";
-        return Voltage(Find(rail == "VDD" ? "VDD (SWA) Voltage" : "VDDQ (SWB) Voltage", slot + ")"));
-    }
+    // One DIMM reading by its HWiNFO label; the device name ends with the slot, e.g. "…Controller0-DIMMA2)".
+    double? Dimm(string slot, string label) => slot == "—" ? null : Find(label, slot + ")");
+    public string DimmVoltage(string slot, string rail) => Voltage(Dimm(slot, rail + " Voltage"));
+    public string DimmTemperature(string slot) => Dimm(slot, "SPD Hub Temperature") is > 0 and < 150 and var t ? $"{t:0.#} °C" : "—";
+    public string DimmPower(string slot) => Dimm(slot, "Total Power") is > 0 and < 100 and var w ? $"{w:0.##} Вт" : "—";
 
-    public void Memory(Dictionary<string,string> fields)
+    // Everything HWiNFO shares about the trained memory timings, in the order they are usually quoted.
+    public List<string[]> MemoryTimings()
     {
         double? Timing(string name) => Find(name, "Memory Timings");
-        fields["Частота памяти"] = Clock(Timing("Memory Clock"));
-        string[] names = ["Tcas", "Trcd", "Trp", "Tras"];
-        var timings = names.Select(Timing).ToArray();
-        fields["Тайминги CL–tRCD–tRP–tRAS"] = timings.All(t => t != null)
-            ? string.Join("–", timings.Select(t => t!.Value.ToString("0"))) : "—";
-        fields["Command Rate"] = Timing("Command Rate") is double rate ? $"{rate:0}T" : "—";
+        string Count(string name, string suffix = "") => Timing(name) is double value ? value.ToString("0") + suffix : "—";
+        var clock = Timing("Memory Clock");
+        return [
+            ["Частота", clock is > 0 and < 100000 ? $"{clock:0} МГц · {2 * clock:0} MT/s" : "—"],
+            ["Множитель", Timing("Memory Clock Ratio") is double ratio ? $"×{ratio:0.##}" : "—"],
+            ["Gear", Count("Gear Mode")],
+            ["CL", Count("Tcas")], ["tRCD", Count("Trcd")], ["tRP", Count("Trp")], ["tRAS", Count("Tras")],
+            ["tRC", Count("Trc")], ["tRFC", Count("Trfc")], ["Command Rate", Count("Command Rate", "T")]
+        ];
     }
 }

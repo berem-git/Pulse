@@ -85,7 +85,7 @@
   for(const type of ["systemInfo","startups"]) $('nav [data-page="'+type+'"]').addEventListener("click",()=>read(type));
   document.querySelectorAll("[data-reload]").forEach(b=>b.onclick=()=>read(b.dataset.reload));
   $("#driveHealth").ontoggle=e=>{if(e.target.open)read("health")};
-  const moduleFields={slot:"Слот",capacity:"Объём",type:"Тип",speed:"Скорость",manufacturer:"Производитель",model:"Модель",voltage:"По SMBIOS",vdd:"VDD",vddq:"VDDQ"};
+  const moduleFields={slot:"Слот",capacity:"Объём",type:"Тип",speed:"Скорость",manufacturer:"Производитель",model:"Модель",voltage:"По SMBIOS",vdd:"VDD",vddq:"VDDQ",vpp:"VPP",temperature:"Температура",power:"Мощность"};
   function memoryTable(modules){
     const table=node("table","","ramTable");
     const labels=table.createTHead().insertRow();
@@ -118,7 +118,7 @@
     if(host===outputs.systemInfo){
       $("#systemTime").textContent="Данные на "+new Date().toLocaleTimeString("ru-RU")+" · Выделите текст и нажмите Ctrl+C";
       systemReport=data.map(card=>[
-        card.title,...Object.entries(card.fields).map(([k,v])=>k+" — "+v),
+        card.title,...Object.entries(card.fields).concat(card.timings||[]).map(([k,v])=>k+" — "+v),
         ...(card.modules||[]).map(m=>Object.entries(moduleFields).map(([key,title])=>title+" — "+m[key]).join(" | "))
       ].join("\n")).join("\n\n");
       $("#copySystem").disabled=!systemReport;
@@ -134,8 +134,17 @@
         line.append(node("span",label),node("b",value));
         values.append(line);
       }
+      if(card.timings){
+        const timings=node("div","","ramSummary timings");
+        for(const [label,value] of card.timings){
+          const line=node("div","","studioLine");
+          line.append(node("span",label),node("b",value));
+          timings.append(line);
+        }
+        block.append(node("h4","Тайминги и частота"),timings);
+      }
       if(card.modules?.length)block.append(memoryTable(card.modules));
-      if(card.modules)block.append(node("p","VDD — питание памяти, VDDQ — питание линий данных. Частоты, тайминги и показания датчиков доступны через HWiNFO с включённой общей памятью. Прочерк означает, что данных нет.","sensorNote"));
+      if(card.modules)block.append(node("p","VDD — питание памяти, VDDQ — линий данных, VPP — управляющих цепей. Тайминги, температура, напряжения и мощность считываются из HWiNFO с включённой общей памятью в момент открытия раздела. Прочерк означает, что данных нет.","sensorNote"));
       host.append(block);
     }
   }
