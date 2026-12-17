@@ -158,6 +158,17 @@ static class Program
 
         Check(!MainForm.DutyChanged(35f, 36.5f) && MainForm.DutyChanged(35f, 37f) && MainForm.DutyChanged(60f, 57.9f), "кулеры: мелкий сдвиг оборотов не пишется в чип");
         Check(MainForm.DutyChanged(99f, 100f) && !MainForm.DutyChanged(100f, 100f), "кулеры: 100 % при перегреве пишется всегда");
+        long busySince = -1;
+        Check(MainForm.SkipBusy(true, 1000, ref busySince) && MainForm.SkipBusy(true, 10_999, ref busySince) && !MainForm.SkipBusy(true, 11_000, ref busySince),
+            "кулеры: занятый чип пропускаем не дольше 10 с");
+        Check(!MainForm.SkipBusy(false, 12_000, ref busySince) && MainForm.SkipBusy(true, 13_000, ref busySince), "кулеры: чип освободился — отсчёт заново");
+        // MainForm.BusyProbe reaches into the sensor library; a library update that renames these must not pass silently.
+        const System.Reflection.BindingFlags any = System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic;
+        var lhm = typeof(LibreHardwareMonitor.Hardware.Computer).Assembly;
+        var nct = lhm.GetType("LibreHardwareMonitor.Hardware.Motherboard.Lpc.Nct677X");
+        Check(lhm.GetType("LibreHardwareMonitor.Hardware.Motherboard.SuperIOHardware")?.GetField("_superIO", any) != null
+              && nct?.GetProperty("Chip", any) != null && nct.GetField("_port", any)?.FieldType == typeof(ushort)
+              && nct.GetField("_lpcPort", any)?.FieldType.GetMethod("ReadIoPort", any) != null, "кулеры: проверка занятости чипа видит поля библиотеки");
         var tweakIds = WindowsTweaks.Ids.ToArray();
         Check(tweakIds.Distinct().Count() == tweakIds.Length, "твики: id не повторяются");
         foreach (var id in tweakIds) Check(MainForm.WindowsPage(id).File.Length > 0, "твик открывается в Windows: " + id);

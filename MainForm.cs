@@ -1,4 +1,5 @@
 using System.IO.Compression;
+using System.Reflection;
 using System.Runtime.InteropServices;
 using Microsoft.Win32;
 using System.Security.Principal;
@@ -342,6 +343,7 @@ sealed partial class MainForm : Form
     {
         pc.Open();
         foreach (var h in AllHardware()) h.Update();
+        chipBusy = BusyProbe(AllHardware());
         var sensors = AllHardware().SelectMany(h => h.Sensors).ToList();
 
         // Per-core temps are noise for a fan curve; package / max / board sensors are what matter.
@@ -501,17 +503,74 @@ sealed partial class MainForm : Form
     // a little every tick, so three fans kept the lock a third of the time and HWiNFO complained. Under 2 % is inaudible.
     internal static bool DutyChanged(float sent, float duty) => Math.Abs(sent - duty) >= 2 || duty >= 100 && sent < 100;
 
+    // When the board's NCT668x is in use by someone outside the shared ISA bus lock (BIOS, a tool that ignores the lock: its
+    // page register is not 0xFF), the library waits up to 500 ms per byte with the lock held: 3 and 10.6 s in a row were
+    // measured, and HWiNFO blames Pulse for it. So look first and leave the chip alone for that tick.
+    // shortcut: reads LibreHardwareMonitorLib 0.9.6 private fields; without them it is null and nothing is skipped — recheck when the library is updated.
+    Func<bool>? chipBusy;
+    long busySince = -1;
+    const int BusySkipMs = 10_000; // busy for longer is not a passing access: go through the library as before rather than leave the fans alone
+
+    static Func<bool>? BusyProbe(IEnumerable<IHardware> hardware)
+    {
+        const BindingFlags Any = BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic;
+        foreach (var h in hardware)
+        {
+            var chip = h.GetType().GetField("_superIO", Any)?.GetValue(h);
+            if (chip?.GetType().GetProperty("Chip", Any)?.GetValue(chip)?.ToString()?.StartsWith("NCT668") != true) continue; // only these have the page register
+            var lpc = chip.GetType().GetField("_lpcPort", Any)?.GetValue(chip);
+            if (chip.GetType().GetField("_port", Any)?.GetValue(chip) is not ushort port
+                || lpc?.GetType().GetMethod("ReadIoPort", Any) is not { } read) continue;
+            return () => (byte)read.Invoke(lpc, [(ushort)(port + 4)])! != 0xFF;
+        }
+        return null;
+    }
+
+    internal static bool SkipBusy(bool busy, long now, ref long since)
+    {
+        if (!busy) { since = -1; return false; }
+        if (since < 0) since = now;
+        return now - since < BusySkipMs;
+    }
+
+    bool ChipBusy()
+    {
+        try { return SkipBusy(chipBusy?.Invoke() == true, Environment.TickCount64, ref busySince); }
+        catch { chipBusy = null; return false; } // a courtesy to other tools, never a reason to stop the fans
+    }
+
+    // Who keeps the chip busy is not known yet: name the call that stalls (a normal read is ~10 ms, a write ~110 ms).
+    // In the same moments the CPU's own read takes 0.5–1.6 s, about eight lines in ten minutes, hence the size limit.
+    static readonly string SlowLog = Path.Combine(AppContext.BaseDirectory, "hardware-slow.log");
+    static void Timed(string what, Action call)
+    {
+        long start = Environment.TickCount64;
+        call();
+        if (Environment.TickCount64 - start is >= 400 and var ms)
+            try
+            {
+                if (!File.Exists(SlowLog) || new FileInfo(SlowLog).Length < 256_000)
+                    File.AppendAllText(SlowLog, $"{DateTime.Now:yyyy-MM-dd HH:mm:ss} {what}: {ms} мс\n");
+            }
+            catch { /* a diagnostic only */ }
+    }
+
     void Tick()
     {
         try
         {
-            foreach (var h in AllHardware()) h.Update();
+            bool busy = ChipBusy();
+            foreach (var h in AllHardware())
+                if (!busy || h.HardwareType != HardwareType.SuperIO) Timed(h.Name + ": чтение", h.Update); // the CPU temperature does not come from that chip
             // All fan rules use the same CPU sensor. Keep one rolling average for it.
             float t = CpuTemp() ?? float.NaN;
             float avg = float.IsFinite(t) ? cpuAverage.Add(Environment.TickCount64, t) : float.NaN;
             foreach (var f in fans)
             {
                 if (fatal is not null || checking) break; // stopped: only report, never drive the fans again; or the fan check has them
+                // Asked again before every write: the stalls were measured inside a run of writes, after a clean read.
+                // Speeds then wait for the next tick; an overheating CPU does not wait.
+                if (t < PanicTemp && (busy || (busy = ChipBusy()))) break;
                 if (f.Mode == "curve")
                 {
                     try
@@ -521,13 +580,14 @@ sealed partial class MainForm : Form
                         var pct = !float.IsFinite(t) || t >= PanicTemp ? 100 : Curve.Interp(curve, avg);
                         var control = f.Control.Control;
                         var duty = IsPump(f.Control) ? Math.Max(pct, PumpMin) : pct;
-                        if (control.ControlMode != ControlMode.Software || DutyChanged(control.SoftwareValue, duty)) control.SetSoftware(duty);
+                        if (control.ControlMode != ControlMode.Software || DutyChanged(control.SoftwareValue, duty))
+                            Timed($"{f.Control.Name}: {duty:0} %", () => control.SetSoftware(duty));
                         f.Error = null;
                         continue;
                     }
                     catch (FormatException e) { f.Error = e.Message + " — пока управляет BIOS"; }
                 }
-                if (f.Control.Control.ControlMode == ControlMode.Software) f.Control.Control.SetDefault();
+                if (f.Control.Control.ControlMode == ControlMode.Software) Timed(f.Control.Name + ": BIOS", f.Control.Control.SetDefault);
             }
         }
         catch (Exception e)
