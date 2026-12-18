@@ -68,7 +68,6 @@
   nav { gap: 2px; }
   nav button { padding-block: 9px; }
   .gauge { padding-top: 6px; }
-  .gauge .val { top: 46px; }
   main:has(#programs.on) { padding-block: 20px; }
   #programs header { margin-bottom: 14px; }
 }

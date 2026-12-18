@@ -1,7 +1,7 @@
 #lcd [hidden], #disks [hidden] { display:none!important; }
 aside { overflow-y:auto; scrollbar-width:thin; scrollbar-color:#474354 transparent; }
-@media(max-height:830px){aside{padding:14px 16px}.brand{padding-bottom:8px}nav{gap:3px}nav button{padding-block:9px}.gauge{padding-top:6px}.gauge .val{top:45px}}
-@media(max-height:690px){nav button{padding-block:7px}.gauge svg{width:120px;height:120px}.gauge .val{top:35px}.gauge .val b{font-size:26px}.backup{margin-top:6px}}
+@media(max-height:830px){aside{padding:14px 16px}.brand{padding-bottom:8px}nav{gap:3px}nav button{padding-block:9px}.gauge{padding-top:6px}.rings.many{--ring:min(74px,calc(50% - 4px))}}
+@media(max-height:690px){nav button{padding-block:7px}.rings:not(.many){--ring:120px}.backup{margin-top:6px}}
 #designer small,.diskNote,.diskMeta,#diskCount { color:#a0a4bc;font-size:13px;display:block;margin-top:4px; }
 .studioTabs,.studioLine,.diskTools,.diskMeta,#diskPages { display:flex; align-items:center;gap:12px; justify-content:space-between; }
 .studioTabs { justify-content:start;gap:22px;border-bottom:1px solid var(--line);margin-bottom:18px;height:52px; }

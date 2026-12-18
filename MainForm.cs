@@ -47,7 +47,7 @@ sealed partial class MainForm : Form
         public string? Error;
     }
 
-    // GPU control stays in MSI Afterburner.
+    // GPU control stays in MSI Afterburner. ReadMonitor adds the GPU and the DIMMs later, for their temperatures only.
     readonly Computer pc = new() { IsMotherboardEnabled = true, IsCpuEnabled = true, IsGpuEnabled = false };
     WebView2? web; // only while the window is open: in the tray it is unloaded (~400 MB of browser processes)
     readonly System.Windows.Forms.Timer timer = new() { Interval = 2000 };
@@ -76,6 +76,8 @@ sealed partial class MainForm : Form
     string? lcdBeforeDark;                 // screen item to bring back when it lights up again
     readonly Smoother cpuAverage = new(10_000);
     ISensor? cpuSensor;
+    float? gpuTemp, vramTemp, ramTemp; // side-panel readouts, see ReadMonitor
+    int monitorBusy;
     TempRgb tempRgb = new();
     bool weatherRgb;
     int appliedAccent;
@@ -609,10 +611,14 @@ sealed partial class MainForm : Form
 
     void SendReadings()
     {
-        if (web?.CoreWebView2 == null) return;
+        if (web?.CoreWebView2 == null) return; // in the tray: no window, so nothing below runs, ReadMonitor included
+        ReadMonitor();
         Send(new
         {
             type = "tick",
+            gpu = gpuTemp,
+            vram = vramTemp,
+            ram = ramTemp,
             weatherIndex = WeatherScene ? PanelRenderer.WeatherIndex(lcd?.Data.Sky, DateTime.Now) : -1,
             fatal,
             temps = temps.Select(s => new { id = s.Identifier.ToString(), value = s.Value }),
@@ -624,6 +630,35 @@ sealed partial class MainForm : Form
                 temp = CpuTemp(),
                 error = f.Error,
             }),
+        });
+    }
+
+    // Side-panel temperatures of the GPU, its memory and the DIMMs. Called only from SendReadings, i.e. only while the
+    // window is open: in the tray nothing here runs, and before the first open the GPU and the SMBus are not even touched.
+    // On a pool thread, one read at a time: the card takes ~70 ms and the SMBus may be held by another tool (HWiNFO);
+    // neither may delay the fan loop. SendReadings shows the result on the next tick.
+    void ReadMonitor()
+    {
+        if (Interlocked.Exchange(ref monitorBusy, 1) != 0) return;
+        bool empty = gpuTemp is null && vramTemp is null && ramTemp is null;
+        Task.Run(() =>
+        {
+            try
+            {
+                pc.IsGpuEnabled = pc.IsMemoryEnabled = true; // adds the hardware on the first call, does nothing after
+                var list = pc.Hardware.Where(MonitorOnly).ToList();
+                foreach (var h in list) h.Update();
+                float? Hottest(Func<ISensor, bool> pick) => list.SelectMany(h => h.Sensors)
+                    .Where(s => s.SensorType == SensorType.Temperature && s.Value is > 0 and < 150 && pick(s)).Max(s => s.Value);
+                gpuTemp = Hottest(s => IsGpu(s.Hardware) && s.Name == "GPU Core");
+                vramTemp = Hottest(s => IsGpu(s.Hardware) && s.Name.Contains("Memory")); // NVIDIA "GPU Memory Junction", AMD "GPU Memory"
+                // Index 0 is the module's own SPD sensor; its other "temperatures" are the limits stored in the SPD.
+                ramTemp = Hottest(s => s.Hardware.HardwareType == HardwareType.Memory && s.Index == 0);
+                // Just opened: do not leave the rings empty until the next tick.
+                if (empty && (gpuTemp ?? vramTemp ?? ramTemp) is not null && IsHandleCreated) BeginInvoke(SendReadings);
+            }
+            catch { /* a readout only: must never reach the handler that stops fan control */ }
+            finally { monitorBusy = 0; }
         });
     }
 
@@ -863,6 +898,7 @@ sealed partial class MainForm : Form
                     _ = LaunchProgram();
                     break;
                 case "ready":
+                    gpuTemp = vramTemp = ramTemp = null; // what the window showed last time is stale by now
                     SendInit();
                     SendReadings();
                     if (notice is not null) Toast(notice, error: true);
@@ -1302,10 +1338,14 @@ sealed partial class MainForm : Form
             try { RestoreBaseLighting(); } catch { /* controller disconnected */ }
         RestoreBios();
         lcd?.Dispose(); // the screen goes back to its own logo
+        SpinWait.SpinUntil(() => monitorBusy == 0, 1000); // do not close the hardware under a read in flight
         pc.Close();
         tray.Visible = false;
         base.OnFormClosed(e);
     }
 
-    IEnumerable<IHardware> AllHardware() => pc.Hardware.SelectMany(h => h.SubHardware.Prepend(h));
+    static bool IsGpu(IHardware h) => h.HardwareType is HardwareType.GpuNvidia or HardwareType.GpuAmd or HardwareType.GpuIntel;
+    static bool MonitorOnly(IHardware h) => IsGpu(h) || h.HardwareType == HardwareType.Memory;
+    // Without what ReadMonitor adds: GPU fan controls must not become Pulse fans, and those reads stay out of the fan loop.
+    IEnumerable<IHardware> AllHardware() => pc.Hardware.Where(h => !MonitorOnly(h)).SelectMany(h => h.SubHardware.Prepend(h));
 }
