@@ -832,6 +832,7 @@ const ICONS = {
   user: '<path d="M6 3h12v18l-6-4-6 4z"/>',
   add: '<circle cx="12" cy="12" r="9"/><path d="M12 8v8M8 12h8"/>',
   del: '<path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13"/>',
+  save: '<path d="M5 3h11l3 3v15H5zM8 3v5h7V3M8 21v-7h8v7"/>',
   silent: '<path d="M11 20A7 7 0 0 1 9.8 6.1C15.5 5 17 4.5 19 2c1 2 2 4.2 1 8-1.5 5.7-5.2 10-9 10z"/><path d="M2 21c0-3 1.9-5.4 5-6"/>',
   balance: '<path d="M12 3v18M5 7h14M5 7l-3 7a4 4 0 0 0 6 0L5 7zM19 7l-3 7a4 4 0 0 0 6 0l-3-7z"/>',
   max: '<path d="M13 2L4 14h7l-1 8 9-12h-7l1-8z"/>',
@@ -855,6 +856,13 @@ function renderPresets() {
       b.append(del);
     }
     box.append(b);
+  }
+  // overwrite the active own profile with the current settings (the backend updates a profile saved under the same name)
+  const cur = S.presets.find(p => p.user && p.id === S.preset);
+  if (cur) {
+    const upd = el("div", "preset add", `${svgIcon("save")}<b>Сохранить в текущий</b><small>${esc(cur.name)}</small>`);
+    upd.onclick = () => post({ type: "saveProfile", name: cur.name });
+    box.append(upd);
   }
   // "save current settings as my profile" card: click -> name field -> save
   const add = el("div", "preset add", `${svgIcon("add")}<b>Сохранить текущие</b><small>как свой профиль</small>`);
