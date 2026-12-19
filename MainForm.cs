@@ -11,7 +11,6 @@ using Microsoft.Web.WebView2.WinForms;
 /// <summary>Window + tray. Hardware lives here; the look lives in wwwroot/index.html (WebView2).</summary>
 sealed partial class MainForm : Form
 {
-    const float PanicTemp = 90; // at or above this, every curve-controlled fan goes to 100 %
     const float PumpMin = 50;   // a water pump must never run slow, whatever the preset or curve says
     static bool IsPump(ISensor control) => control.Name.Contains("Pump", StringComparison.OrdinalIgnoreCase);
     static readonly string ConfigPath = Path.Combine(AppContext.BaseDirectory, "config.json");
@@ -571,15 +570,16 @@ sealed partial class MainForm : Form
             {
                 if (fatal is not null || checking) break; // stopped: only report, never drive the fans again; or the fan check has them
                 // Asked again before every write: the stalls were measured inside a run of writes, after a clean read.
-                // Speeds then wait for the next tick; an overheating CPU does not wait.
-                if (t < PanicTemp && (busy || (busy = ChipBusy()))) break;
+                // Speeds then wait for the next tick; a lost CPU sensor (100 % below) does not wait.
+                if (float.IsFinite(t) && (busy || (busy = ChipBusy()))) break;
                 if (f.Mode == "curve")
                 {
                     try
                     {
                         var curve = f.Points();
-                        // the curve follows the 10 s average; the 90 °C safety looks at the live reading
-                        var pct = !float.IsFinite(t) || t >= PanicTemp ? 100 : Curve.Interp(curve, avg);
+                        // The curve follows the 10 s average and is the only rule: a jump to 100 % at 90 °C fought the user's
+                        // own curve in every stress test (the CPU throttles itself at TjMax). Only a lost sensor forces 100 %.
+                        var pct = float.IsFinite(t) ? Curve.Interp(curve, avg) : 100;
                         var control = f.Control.Control;
                         var duty = IsPump(f.Control) ? Math.Max(pct, PumpMin) : pct;
                         if (control.ControlMode != ControlMode.Software || DutyChanged(control.SoftwareValue, duty))

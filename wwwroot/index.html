@@ -452,7 +452,7 @@
     <div class="presets" id="presets"></div>
     <h2>Каждый кулер</h2>
     <div class="fans" id="fanList"></div>
-    <p class="hint" style="margin-top:14px">Тяни точки мышкой · двойной клик по графику — новая точка · двойной клик по точке — удалить. При 90 °C и выше все кулеры на 100 %.</p>
+    <p class="hint" style="margin-top:14px">Тяни точки мышкой · двойной клик по графику — новая точка · двойной клик по точке — удалить.</p>
   </section>
 
   <section id="lcd">
@@ -947,9 +947,9 @@ function fanCard(f) {
     <svg class="curve" viewBox="0 0 400 180" preserveAspectRatio="none"></svg>
     <div class="fan-foot"><span data-k="curve"></span><span class="err" data-k="err"></span></div>`;
   let pts = parseCurve(f.curve);
-  // "Процент" is a one-point curve for the app: fixed speed, still 100 % at 90 °C by the CPU temperature.
+  // "Процент" is a one-point curve for the app: fixed speed at any temperature.
   let ui_mode = f.mode === "curve" && pts.length === 1 ? "pct" : f.mode;
-  const pct = percentCtl(10, pts.length === 1 ? pts[0][1] : 50, "постоянная скорость<br>при 90 °C — 100 %", () => send());
+  const pct = percentCtl(10, pts.length === 1 ? pts[0][1] : 50, "постоянная скорость", () => send());
   card.querySelector(".curve").after(pct);
   const send = () => post({ type: "fan", id: f.id, mode: f.mode, curve: ui_mode === "pct" ? `0:${pct.get()}` : fmtCurve(pts) });
   const setMode = m => {

@@ -157,7 +157,7 @@ static class Program
         Check(Enumerable.Range(0, 6).All(i => p[new[] { 1, 11, 21, 31, 42, 53 }[i]] == 0), "выключено");
 
         Check(!MainForm.DutyChanged(35f, 36.5f) && MainForm.DutyChanged(35f, 37f) && MainForm.DutyChanged(60f, 57.9f), "кулеры: мелкий сдвиг оборотов не пишется в чип");
-        Check(MainForm.DutyChanged(99f, 100f) && !MainForm.DutyChanged(100f, 100f), "кулеры: 100 % при перегреве пишется всегда");
+        Check(MainForm.DutyChanged(99f, 100f) && !MainForm.DutyChanged(100f, 100f), "кулеры: ровно 100 % пишется всегда");
         long busySince = -1;
         Check(MainForm.SkipBusy(true, 1000, ref busySince) && MainForm.SkipBusy(true, 10_999, ref busySince) && !MainForm.SkipBusy(true, 11_000, ref busySince),
             "кулеры: занятый чип пропускаем не дольше 10 с");
