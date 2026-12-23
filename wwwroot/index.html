@@ -64,15 +64,6 @@
   nav button.on { background: linear-gradient(90deg, rgba(166, 77, 255, .16), rgba(166, 77, 255, .03)); color: var(--text); }
   nav button.on::before { content: ""; position: absolute; left: 7px; top: 12px; bottom: 12px; width: 3px; border-radius: 3px; background: var(--accent); }
   .gauge { margin-top: auto; display: grid; place-items: center; padding: 18px 0 6px; position: relative; }
-  /* One ring (CPU) is 150px; with more they go two in a row, 100px each: CPU GPU / RAM VRAM. The text scales with the ring (cqw), no pixel offsets. */
-  .rings { display: flex; flex-wrap: wrap; gap: 8px; width: 100%; justify-content: center; }
-  .rings.many { --ring: min(100px, calc(50% - 4px)); } /* the sidebar gets narrower when its scrollbar shows */
-  .ring { position: relative; flex: none; width: var(--ring, 150px); aspect-ratio: 1; container-type: inline-size; }
-  .ring svg { display: block; width: 100%; height: 100%; }
-  .ring .arc { transition: stroke-dasharray .8s; }
-  .ring .val { position: absolute; inset: 0; display: grid; place-content: center; text-align: center; padding-bottom: 5cqw; }
-  .ring .val b { font: 700 23cqw/1 "Segoe UI Variable Display", "Segoe UI", sans-serif; }
-  .ring .val small { display: block; color: var(--muted); font-size: max(10px, 8cqw); margin-top: 3cqw; letter-spacing: 1px; }
   .pill { margin: 8px auto 0; font-size: 12px; padding: 5px 12px; border-radius: 99px; background: var(--panel); color: var(--muted); }
   .pill.ok::before, .pill.bad::before { content: "●"; margin-right: 6px; }
   .pill.ok::before { color: var(--ok); }
@@ -363,7 +354,8 @@
 </head>
 <body>
 <aside>
-  <div class="brand"><img src="icon.png" alt=""><div><b>Pulse</b><small id="board">MSI</small></div></div>
+  <div class="brand"><img src="icon.png" alt=""><div><b>Pulse</b><small id="board">MSI</small></div>
+    <button id="menuToggle" aria-label="Свернуть меню" title="Свернуть меню"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M9 4v16"/></svg></button></div>
   <nav>
     <div class="navGroup">
       <button data-page="rgb" hidden>
@@ -392,14 +384,6 @@
     </div>
   </nav>
   <div class="gauge">
-    <!-- the gradient lives apart from the rings: a hidden ring must not take it away from the other one -->
-    <svg width="0" height="0" style="position:absolute"><defs><linearGradient id="gg" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#2fd4ff"/><stop offset=".5" stop-color="#a64dff"/><stop offset="1" stop-color="#ff3d77"/></linearGradient></defs></svg>
-    <div class="rings">
-      <div class="ring" id="cpuRing"><div class="val"><b>—</b><small>CPU °C</small></div></div>
-      <div class="ring" id="gpuRing" hidden><div class="val"><b>—</b><small>GPU °C</small></div></div>
-      <div class="ring" id="ramRing" hidden title="Самая горячая планка памяти (датчик SPD)"><div class="val"><b>—</b><small>RAM °C</small></div></div>
-      <div class="ring" id="vramRing" hidden title="Память видеокарты (Memory Junction)"><div class="val"><b>—</b><small>VRAM °C</small></div></div>
-    </div>
     <div class="pill" id="adminPill">…</div>
     <label class="autorun" title="Стартует свёрнутой в трей при входе в Windows"><span>Запуск с Windows</span><button class="switch" id="autorun"></button></label>
     <div class="backup" title="Профили, кривые, подсветка и картинки экрана — в один файл"><span>Копия настроек</span>
@@ -414,6 +398,8 @@
       <canvas id="leds"></canvas>
       <div class="tag" id="fxTag">Статичный<small>превью</small></div>
     </div>
+    <h2 id="zoneTitle">Что подсвечивать</h2>
+    <select id="rgbZone" class="inp" aria-labelledby="zoneTitle"></select>
     <h2>Эффект</h2>
     <div class="effects" id="effects"></div>
     <h2>Цвет</h2>
@@ -466,9 +452,10 @@
       </div>
       <div id="weatherLighting" class="studioLine" hidden>
         <div><b id="weatherRgbTitle">Подсветка в цвет пейзажа</b><small id="weatherRgbHint"></small></div>
+        <span id="weatherColor" hidden><i></i>Плата и кулеры</span>
         <button id="weatherRgb" class="switch" role="switch" aria-checked="false" aria-labelledby="weatherRgbTitle" aria-describedby="weatherRgbHint"></button>
       </div>
-      <div id="weatherStrip" hidden></div>
+      <div id="weatherStrip" hidden><div class="seg" id="weatherSeason" role="group" aria-label="Набор пейзажей"><button>Обычные</button><button>Зимой в мороз</button></div></div>
     </div>
     <div class="studioTabs"><button class="on" data-studio="library">Медиатека</button><button data-studio="designer">Конструктор</button><button class="primary" id="applyLayout" hidden>Применить на экране</button></div>
     <div id="library">
@@ -550,7 +537,15 @@
     <header class="page"><div><h1>Система</h1><p id="systemTime">Выделите текст и нажмите Ctrl+C</p></div>
       <div class="studioLine"><button class="ghost" id="systemTweaks">Твики Windows</button><button class="ghost" id="copySystem" disabled>Скопировать всё</button><button class="ghost" data-reload="systemInfo">Обновить</button></div>
     </header>
+    <div class="monitorBar">
+      <div class="seg" id="systemTabs"><button class="on" data-view="info" aria-pressed="true">Характеристики</button><button data-view="monitor" aria-pressed="false">Мониторинг</button></div>
+      <label class="monitorOnly" for="monitorFeed">Передавать в RivaTuner <button class="switch" role="switch" id="monitorFeed" aria-checked="false"></button></label>
+      <button class="ghost monitorOnly" id="monitorReset">Сбросить мин / макс</button>
+      <small class="monitorOnly" id="monitorStatus" role="status"></small>
+    </div>
+    <div class="seg" id="monitorViews"><button class="on" data-view="Обзор" aria-pressed="true">Обзор</button><button data-view="Процессор" aria-pressed="false">Процессор</button><button data-view="Видеокарта" aria-pressed="false">Видеокарта</button><button data-view="Память" aria-pressed="false">Память</button><button data-view="Плата" aria-pressed="false">Плата</button><button data-view="SSD" aria-pressed="false">SSD</button></div>
     <div class="infoCards" id="systemData"></div>
+    <div id="monitorData" hidden></div>
   </section>
   <section id="startups" class="utility">
     <header class="page"><div><h1>Автозагрузка</h1><p>Программы, которые запускаются при входе в Windows.</p></div><button class="ghost" data-reload="startups">Обновить</button></header>
@@ -573,7 +568,7 @@
     </div>
   </section>
   <section id="cleanup" class="utility">
-    <header class="page"><div><h1>Очистка</h1><p>Временные файлы и кеш DirectX, Chrome и Edge.</p></div><button class="primary" id="cleanScan">Анализировать</button></header>
+    <header class="page"><div><h1>Очистка</h1><p>Временные файлы, кеш программ, логи и старые компоненты Windows.</p></div><button class="primary" id="cleanScan">Анализировать</button></header>
     <details class="card extras" id="appRemoval">
       <summary>Удаление программ <span>Программы и остатки</span></summary>
       <div class="studioLine"><input type="search" class="inp" id="appFilter" placeholder="Название или издатель" aria-label="Поиск программы"><b id="appTarget"></b><button id="appRefresh" class="ghost">Обновить</button></div>
@@ -585,9 +580,10 @@
       <label>Временные файлы <select id="tempAge"><option value="1">Старше суток</option><option value="3">Старше 3 дней</option><option value="7" selected>Старше 7 дней</option><option value="30">Старше 30 дней</option></select></label>
       <label>Кеш <select id="cacheAge"><option value="all">За всё время</option><option value="old">Тот же срок</option></select></label>
     </div>
-    <div class="card entries" id="cleanData">Нажмите «Анализировать», чтобы проверить временные файлы, кеш DirectX, Chrome и Edge.</div>
-    <div class="studioLine" id="cleanFooter" hidden><b id="cleanTotal"></b><button class="ghost" id="cleanRemove" disabled>В корзину</button></div>
-    <p class="diskNote">Раскройте категорию, чтобы проверить файлы. Закройте браузеры перед очисткой. Место освободится после очистки корзины.</p>
+    <div class="card entries" id="cleanData">Нажмите «Анализировать». Pulse найдёт лишнее и покажет размер, но ничего не удалит.</div>
+    <div class="studioLine" id="cleanFooter" hidden><b id="cleanTotal"></b><button class="ghost" id="cleanRemove" disabled>Удалить…</button></div>
+    <p class="diskNote" id="cleanResult" role="status"></p>
+    <p class="diskNote">Раскройте категорию, чтобы проверить файлы. Они удаляются сразу, минуя корзину. Закройте браузеры, Discord и Steam: файлы, занятые программами, останутся.</p>
   </section>
   <section id="disks">
     <header class="page"><div><h1>Диски</h1><p>Выберите диск или папку и нажмите «Сканировать».</p></div>
@@ -634,11 +630,27 @@
 "use strict";
 const $ = s => document.querySelector(s);
 const post = m => window.chrome?.webview?.postMessage(m);
+
+// Side menu: full or icons only, remembered between starts.
+function miniMenu(on) {
+  document.body.classList.toggle("mini", on);
+  const toggle = $("#menuToggle");
+  toggle.title = on ? "Развернуть меню" : "Свернуть меню";
+  toggle.setAttribute("aria-label", toggle.title);
+  toggle.setAttribute("aria-expanded", String(!on));
+  for (const b of document.querySelectorAll("nav button")) b.title = on ? b.textContent.trim() : "";
+}
+miniMenu(localStorage.getItem("miniMenu") === "1");
+$("#menuToggle").onclick = () => {
+  const on = !document.body.classList.contains("mini");
+  localStorage.setItem("miniMenu", on ? "1" : "0");
+  miniMenu(on);
+};
 const el = (tag, cls, html) => { const e = document.createElement(tag); if (cls) e.className = cls; if (html != null) e.innerHTML = html; return e; };
 
 let S = { effects: [], presets: [], temps: [], fans: [] };   // from the app
 let live = { temps: {}, fans: {} };                              // latest tick
-const ui = { effect: 1, color: "#ff2d55", rainbow: false, speed: 1, brightness: 10 };
+const ui = { effect: 1, color: "#ff2d55", rainbow: false, speed: 1, brightness: 10, zone: "all" };
 let dragging = false;
 
 /* ---------- navigation ---------- */
@@ -763,7 +775,8 @@ $("#bkSave").onclick = () => post({ type: "backup" });
 $("#bkLoad").onclick = () => confirm("Текущие настройки заменятся настройками из копии. Продолжить?") && post({ type: "restore" });
 $("#speed").oninput = e => { ui.speed = +e.target.value; syncRgb(false); }; // the board has 3 speeds: 0 / 50 / 100 %
 $("#bright").oninput = e => { ui.brightness = +e.target.value; syncRgb(false); };
-$("#apply").onclick = () => post({ type: "rgb", effect: ui.effect, color: ui.color, rainbow: ui.rainbow, speed: ui.speed, brightness: ui.brightness });
+$("#rgbZone").onchange = e => { ui.zone = e.target.value; };
+$("#apply").onclick = () => post({ type: "rgb", zone: ui.zone, effect: ui.effect, color: ui.color, rainbow: ui.rainbow, speed: ui.speed, brightness: ui.brightness });
 $("#undo").onclick = () => post({ type: "rgbUndo" });
 
 /* LED strip preview: an approximation of each hardware effect */
@@ -1304,7 +1317,6 @@ function hardwareMenu(m) {
   $("#tempTitle").hidden=!m.cpuAvailable;
   $("#lcdColor").hidden=!rgb;
   $(".temprgb").hidden=!m.cpuAvailable;
-  $("#cpuRing").hidden=!m.cpuAvailable;
 }
 function onInit(m) {
   S = m;
@@ -1315,7 +1327,9 @@ function onInit(m) {
   $("#autorun").classList.toggle("on", !!m.autostart);
   $("#darkLock").setAttribute("aria-checked",String(m.darkLock !== false));
   $("#darkLock").classList.toggle("on", m.darkLock !== false);
-  if (m.rgb) Object.assign(ui, { effect: m.rgb.effect, color: m.rgb.color.toLowerCase(), rainbow: m.rgb.rainbow, speed: m.rgb.speed, brightness: m.rgb.brightness });
+  if (m.rgb) Object.assign(ui, { effect: m.rgb.effect, color: m.rgb.color.toLowerCase(), rainbow: m.rgb.rainbow, speed: m.rgb.speed, brightness: m.rgb.brightness, zone: m.rgb.zone ?? "all" });
+  $("#rgbZone").replaceChildren(...(m.zones ?? []).map(z => new Option(z.name, z.id)));
+  $("#rgbZone").value = ui.zone;
   syncRgb(); renderPresets(); if (!dragging) renderFans(); if ($("#lcd.on")) renderLcd();
   renderTempRgb(); renderFanCheck();
 }
@@ -1325,25 +1339,11 @@ function cpuNow() {
   return cpu ? live.temps[cpu.id] ?? null : null;
 }
 
-// All sidebar rings are the same markup: 270° track + coloured arc, filled 0..100 °C.
-// Rotated inside the svg: a rotated svg box sticks out of the sidebar and gives it a horizontal scrollbar.
-for (const r of document.querySelectorAll(".ring")) r.insertAdjacentHTML("afterbegin", `<svg viewBox="0 0 120 120"><g transform="rotate(135 60 60)">
-  <circle cx="60" cy="60" r="50" fill="none" stroke="rgba(255,255,255,.07)" stroke-width="9" stroke-dasharray="235.6 314.2" stroke-linecap="round"/>
-  <circle class="arc" cx="60" cy="60" r="50" fill="none" stroke="url(#gg)" stroke-width="9" stroke-dasharray="0 314.2" stroke-linecap="round"/></g></svg>`);
-function setRing(id, v) {
-  $(id + " b").textContent = v == null ? "—" : Math.round(v);
-  $(id + " .arc").setAttribute("stroke-dasharray", `${235.6 * Math.min(1, (v ?? 0) / 100)} 314.2`);
-}
-
 function onTick(m) {
   live.temps = Object.fromEntries(m.temps.map(t => [t.id, t.value]));
   live.fans = Object.fromEntries(m.fans.map(f => [f.id, f]));
   $("#fatal").innerHTML = m.fatal ? `<div class="banner">${m.fatal}</div>` : "";
-  const cv = cpuNow();
   paintTempMarker();
-  setRing("#cpuRing", cv);
-  for (const k of ["gpu", "ram", "vram"]) { setRing(`#${k}Ring`, m[k] ?? null); $(`#${k}Ring`).hidden = m[k] == null; }
-  $(".rings").classList.toggle("many", document.querySelectorAll(".ring:not([hidden])").length > 1);
   for (const card of document.querySelectorAll(".fan")) {
     const lv = live.fans[card.dataset.id]; if (!lv) continue;
     card.querySelector("[data-k=rpm]").textContent = lv.rpm == null ? "—" : Math.round(lv.rpm);
@@ -1382,12 +1382,13 @@ if (!window.chrome?.webview) {
       { id: "a", name: "CPU Fan", connected: true, maxRpm: 1980, minDuty: 15, stops: true },
       { id: "b", name: "System Fan #1", connected: true, maxRpm: 1520, minDuty: 0, stops: false },
       { id: "c", name: "System Fan #4", connected: false, maxRpm: 0, minDuty: null, stops: false }] }, board: "MEG Z790 ACE (демо)",
+    zones: [["all", "Всё вместе"], ["board", "Материнская плата"], ["fans", "Кулеры: все порты JARGB"]].map(([id, name]) => ({ id, name })),
     effects: fx.map(([name, code, c, r, s]) => ({ name, code, hasColor: !!c, hasRainbow: !!r, hasSpeed: !!s })),
     presets: [["silent","Тихий","Почти не слышно"],["balance","Баланс","Тихо в простое, бодро в нагрузке"],["max","Максимум","Все кулеры на 100 %"],["bios","BIOS","Управляет сама плата"],["u1","Игровой","Свой · 3 по кривой",true]].map(([id, name, hint, user]) => ({ id, name, hint, user: !!user })),
     temps, fans: names.map((name, i) => ({ id: "/lpc/control/" + i, name, mode: i === 3 ? "bios" : "curve", sensor: "/cpu/0", curve: i === 1 ? "0:75" : i === 2 ? "0:40" : curves[i], pump: i === 1 })),
     lcd: { connected: true, width: 320, height: 240, current: "trcc-015", rotation: 180,
       items: ["002", "003", "007", "015"].map(d => ({ id: "trcc-" + d, name: "TRCC " + d, bounce: d === "015", thumb: `file:///C:/TRCCCAP/Data/USBLCD/Theme320240/${d}/Theme.png` })) } });
-  onTick({ gpu: 43, ram: 40.5, vram: 54, temps: [{ id: "/cpu/0", value: 54 }, { id: "/lpc/0", value: 36 }, { id: "/lpc/1", value: 47 }],
+  onTick({ temps: [{ id: "/cpu/0", value: 54 }, { id: "/lpc/0", value: 36 }, { id: "/lpc/1", value: 47 }],
     fans: names.map((n, i) => ({ id: "/lpc/control/" + i, rpm: [980, 2100, 760, 640][i], duty: [41, 63, 47, 50][i], temp: 54 })) });
 }
 </script>

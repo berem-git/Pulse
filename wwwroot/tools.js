@@ -70,7 +70,7 @@
     showApps();
   });
   const outputs={systemInfo:$("#systemData"),health:$("#healthData"),startups:$("#startData"),cleanup:$("#cleanData")};
-  const size=b=>b<1024?b+" Б":b<1048576?Math.ceil(b/1024)+" КБ":(b/1048576).toLocaleString("ru-RU",{maximumFractionDigits:1})+" МБ";
+  const size=b=>b<1024?b+" Б":b<1048576?Math.ceil(b/1024)+" КБ":b<1073741824?(b/1048576).toLocaleString("ru-RU",{maximumFractionDigits:1})+" МБ":(b/1073741824).toLocaleString("ru-RU",{maximumFractionDigits:2})+" ГБ";
   let startups=[], analyzing=false, categories=[];
   function read(type){
     if(type==="systemInfo"){
@@ -102,6 +102,193 @@
     return table;
   }
   let systemReport="";
+  // Sensor values of the open System section: the next request goes a second after the answer, none when the section is left.
+  let liveTimer,justOpened=false; // a page just opened shows old values: its fresh ones are there half a second later
+  function watchSystem(){
+    clearTimeout(liveTimer);
+    if(!document.hidden && $("#systemInfo.on"))liveTimer=setTimeout(()=>monitoring()?askMonitor():post({type:"systemLive"}),!monitoring()?1000:justOpened?500:2000);
+    justOpened=false;
+  }
+  // «Мониторинг»: the page asks every two seconds, as often as the sensors are read; nobody asks — nothing is read for it.
+  // Only the sensors of the open page are read.
+  const askMonitor=()=>post({type:"monitor",view:monitorView});
+  const monitoring=()=>$("#systemInfo").classList.contains("monitoring"),monitorHost=$("#monitorData");
+  // What the overview shows of a device, in this order; its own page has everything.
+  const mainRows={
+    "Процессор":{"Температура":"Температура","Загрузка":"Загрузка","Vcore":"Vcore","Запрошенное (VID)":"VID","Частота P-ядер":"P-ядра","Частота E-ядер":"E-ядра","Кольцо":"Кольцо","Мощность":"Мощность"},
+    "Видеокарта":{"Температура":"Температура","Hot Spot":"Hot Spot","Видеопамять":"Память","Загрузка":"Загрузка","Мощность":"Мощность","Частота ядра":"Частота ядра","Частота видеопамяти":"Частота памяти","Занято видеопамяти":"Занято памяти"},
+    "Память":{"Загрузка":"Загрузка","Частота":"Частота","Температура DIMMA1":"DIMMA1","Температура DIMMA2":"DIMMA2","Температура DIMMB1":"DIMMB1","Температура DIMMB2":"DIMMB2"},
+    "Плата":{"Мосфеты (VRM)":"Мосфеты","Чипсет":"Чипсет","Сокет":"Сокет","Плата":"Плата"}
+  };
+  // Set in the BIOS: they do not move, so a minimum and a maximum would only repeat them.
+  const fixedRows=["Лимит PL1","Лимит PL2","Лимит тока (IccMax)","Офсет ядер","Офсет кольца","Офсет L2 E-ядер","Офсет SA","AC Load Line","DC Load Line"];
+  // Not shown at the user's wish; RivaTuner still gets them.
+  const hiddenRows=["Самый занятый поток","Самое горячее ядро"];
+  // The lists worth showing; the other per-core readings go to RivaTuner only.
+  const shownFolds=["Частота по ядрам","Причины сброса частоты"];
+  const number=text=>text.replace(/ \D+$/,""),range=r=>r.min===r.max?r.max:number(r.min)+" – "+r.max;
+  let monitorView="Обзор",lastMonitor;
+  const openFolds=new Set();
+  function figure(r){
+    const b=node("b",r.value),n=parseFloat(r.value);
+    if(r.value.endsWith("°C") && n>=70)b.className=n>=85?"hot":"warm";
+    return b;
+  }
+  function tiles(rows,cls){
+    const host=node("div","","tiles "+cls);
+    for(const r of rows){
+      const tile=node("div");
+      tile.append(node("small",r.title),figure(r));
+      if(cls!=="fixed")tile.title="мин – макс: "+range(r);
+      host.append(tile);
+    }
+    return host;
+  }
+  function lines(rows){
+    const host=node("div","","lines"),head=node("div","","head");
+    for(const title of ["","Сейчас","Мин","Макс"])head.append(node("small",title));
+    host.append(head);
+    for(const r of rows){
+      const line=node("div");
+      line.append(node("span",r.title),figure(r),node("i",r.still?"":r.min),node("i",r.still?"":r.max));
+      host.append(line);
+    }
+    return host;
+  }
+  function monitorCard(title,...parts){
+    const card=node("div","","card");
+    card.append(node("h3",title),...parts);
+    return card;
+  }
+  const stack=(cls,...cards)=>{const host=node("div","",cls);host.append(...cards);return host};
+  // One shape for everything: live rows, settings under their own headings and the folded lists.
+  function monitorDevices(groups){
+    const of=kind=>groups.filter(g=>g.kind===kind),simple=(kind,view)=>of(kind).map(g=>({view,name:g.name,folds:g.folds,all:g.rows,
+      rows:g.rows.filter(r=>!r.fold&&!fixedRows.includes(r.title)&&!hiddenRows.includes(r.title)),settings:[{title:"Лимиты и настройки BIOS",rows:g.rows.filter(r=>fixedRows.includes(r.title))}]}));
+    const own=name=>of("Оперативная память").find(g=>g.name===name)?.rows||[],slots=of("Планка"),timings=own("тайминги");
+    const clock=timings.filter(r=>r.title==="Частота");
+    // The modules are normally set alike: one figure then, otherwise one per slot.
+    const volts=["VDD","VDDQ","VPP"].flatMap(title=>{
+      const found=slots.flatMap(g=>g.rows.filter(r=>r.title===title+" (заданное)").map(r=>({...r,title:title+" "+g.name})));
+      return found.length&&found.every(r=>r.value===found[0].value)?[{...found[0],title}]:found;
+    }).concat(timings.filter(r=>r.title==="VDDQ TX"));
+    const memory={view:"Память",name:slots.map(g=>g.name).join(" + "),folds:[],all:[],rows:[...own("загрузка"),...clock,...slots.flatMap(g=>g.rows.filter(r=>r.title==="Температура").map(r=>({...r,title:"Температура "+g.name})))],
+      settings:[{title:"Тайминги",rows:timings.filter(r=>r.title!=="Частота"&&r.title!=="VDDQ TX")},{title:"Заданные напряжения",rows:volts}]};
+    // The board's chip measures Vcore, but it is looked for next to the VID.
+    const processors=simple("Процессор","Процессор"),vcore=of("Материнская плата").flatMap(g=>g.rows.filter(r=>r.title==="Vcore")).slice(0,1);
+    for(const d of processors){const at=d.rows.findIndex(r=>r.title==="Запрошенное (VID)");d.rows.splice(at<0?d.rows.length:at,0,...vcore)}
+    return [...processors,...simple("Видеокарта","Видеокарта"),...(memory.rows.length?[memory]:[]),...simple("Материнская плата","Плата"),
+      ...of("SSD").map(g=>({view:"SSD",name:g.name,folds:[],all:[],settings:[],rows:g.rows.map(r=>({...r,still:r.title==="Остаток ресурса"||r.title==="Записано"}))}))];
+  }
+  function overview(devices){
+    const cards=devices.filter(d=>d.view!=="SSD").map(d=>{
+      const main=Object.entries(mainRows[d.view]).flatMap(([from,title])=>d.rows.filter(r=>r.title===from).map(r=>({...r,title})));
+      return monitorCard(d.view,node("p",d.name),tiles(main,"big"));
+    }),drives=devices.filter(d=>d.view==="SSD");
+    if(drives.length){
+      const card=monitorCard("SSD",tiles(drives.flatMap(d=>d.rows.filter(r=>r.title==="Температура").map(r=>({...r,title:d.name}))),"big"));
+      card.classList.add("wide");cards.push(card);
+    }
+    for(const card of cards){
+      const more=node("button","Подробнее ›");
+      more.dataset.view=card.querySelector("h3").textContent;card.querySelector("h3").after(more);
+    }
+    return stack("pair",...cards);
+  }
+  function devicePage(d){
+    const is=(...units)=>r=>units.some(u=>r.value.endsWith(u)||r.max.endsWith(u)),fan=is("об/мин"),power=is("МГц","В","Вт"),section=(title,rows)=>rows.length?[monitorCard(title,lines(rows))]:[];
+    const settings=d.settings.filter(s=>s.rows.length).map(s=>monitorCard(s.title,tiles(s.rows,"fixed"))),live=d.view==="Память",board=d.view==="Плата";
+    const left=live?section("Показания",d.rows):[...section(board?"Температуры":"Температура и загрузка",d.rows.filter(r=>!fan(r)&&!power(r))),...section("Кулеры",d.rows.filter(fan))];
+    const page=node("div","","device");
+    if(d.name)page.append(node("p",d.name));
+    const folds=shownFolds.flatMap(title=>d.folds.filter(f=>f.title===title));
+    if(folds.length){
+      const card=monitorCard("Частота по ядрам");
+      for(const {title,value} of folds){
+        const list=lines(d.all.filter(r=>r.fold===title).map(r=>({...r,title:r.title.replace(/^([PE])-core /,"$1-ядро ")})));
+        list.classList.add("compact");
+        if(title==="Частота по ядрам"){card.append(list);continue}
+        const more=node("details"),summary=node("summary",title);
+        summary.append(node("b",value));
+        more.dataset.group=title;more.open=openFolds.has(title);
+        more.append(summary,list);
+        card.append(more);
+      }
+      left.push(card);
+    }
+    page.append(stack("pair",stack("column",...left),stack("column",...(live?[]:section(board?"Напряжения":"Частоты и питание",d.rows.filter(power))),...settings)));
+    return page;
+  }
+  function renderMonitor(m){
+    lastMonitor=m;
+    const toggle=$("#monitorFeed"),status=$("#monitorStatus");
+    toggle.classList.toggle("on",m.on);toggle.setAttribute("aria-checked",String(m.on));
+    if(status.textContent!==m.status)status.textContent=m.status;
+    status.className="monitorOnly "+(m.sharing?"live":m.on?"wait":"");
+    if(!m.groups.length){monitorHost.textContent="Чтение датчиков…";return}
+    const devices=monitorDevices(m.groups.map(g=>{const [kind,...name]=g.title.split(" · ");return {...g,kind,name:name.join(" · ")}}));
+    const shown=devices.filter(d=>d.view===monitorView),fresh=node("div");
+    if(monitorView==="Обзор")fresh.append(overview(devices));
+    else if(monitorView==="SSD")fresh.append(stack("pair",...shown.map(d=>monitorCard(d.name,lines(d.rows)))));
+    else fresh.append(...shown.map(devicePage));
+    if(!fresh.querySelector(".card"))fresh.textContent="Чтение датчиков…";
+    // Same rows: change only what differs, so a text selection and opened lists survive.
+    const names=host=>[...host.querySelectorAll("h3,small,span,summary")].map(n=>n.firstChild?.data).join("|"),old=monitorHost.firstElementChild;
+    if(old && old.dataset.view===monitorView && names(old)===names(fresh)){
+      const now=fresh.querySelectorAll("b,i,.tiles>div");
+      old.querySelectorAll("b,i,.tiles>div").forEach((n,i)=>{
+        if(n.tagName==="DIV"){n.title=now[i].title;return}
+        if(n.textContent!==now[i].textContent)n.textContent=now[i].textContent;
+        n.className=now[i].className;
+      });
+      return;
+    }
+    fresh.dataset.view=monitorView;
+    monitorHost.replaceChildren(fresh);
+  }
+  function showMonitor(view){
+    monitorView=view;
+    for(const b of $("#monitorViews").children){b.classList.toggle("on",b.dataset.view===view);b.setAttribute("aria-pressed",String(b.dataset.view===view))}
+    if(lastMonitor)renderMonitor(lastMonitor);
+    justOpened=true;askMonitor();
+    $("main").scrollTop=0;
+  }
+  $("#monitorViews").onclick=e=>{if(e.target.dataset.view)showMonitor(e.target.dataset.view)};
+  monitorHost.onclick=e=>{if(e.target.dataset.view&&e.target.tagName==="BUTTON"){showMonitor(e.target.dataset.view);$("#monitorViews .on").focus()}};
+  monitorHost.addEventListener("toggle",e=>{if(e.target.isConnected)openFolds[e.target.open?"add":"delete"](e.target.dataset.group)},true);
+  $("#systemTabs").onclick=e=>{
+    const view=e.target.dataset.view;if(!view)return;
+    $("#systemInfo").classList.toggle("monitoring",view==="monitor");
+    for(const b of $("#systemTabs").children){b.classList.toggle("on",b===e.target);b.setAttribute("aria-pressed",String(b===e.target))}
+    $("#systemData").hidden=view==="monitor";monitorHost.hidden=view!=="monitor";
+    if(view==="monitor"){justOpened=true;askMonitor()}else watchSystem();
+  };
+  $("#monitorFeed").onclick=e=>{
+    const on=!e.currentTarget.classList.contains("on");
+    e.currentTarget.classList.toggle("on",on);e.currentTarget.setAttribute("aria-checked",String(on));
+    post({type:"monitorFeed",on});
+  };
+  $("#monitorReset").onclick=()=>post({type:"monitorReset"});
+  document.addEventListener("visibilitychange",watchSystem);
+  document.querySelectorAll("nav button").forEach(b=>b.addEventListener("click",watchSystem));
+  // Changes only the values that differ: the rest of the section keeps its text selection.
+  function updateSystem(data){
+    const host=outputs.systemInfo;
+    if(!host.querySelector(".card"))return; // being reloaded
+    const fresh=node("div");
+    cards(fresh,data);
+    const values=fresh.querySelectorAll("b,td");
+    host.querySelectorAll("b,td").forEach((n,i)=>{if(values[i] && n.textContent!==values[i].textContent)n.textContent=values[i].textContent});
+    describeSystem(data);
+  }
+  function describeSystem(data){
+    $("#systemTime").textContent="Данные на "+new Date().toLocaleTimeString("ru-RU")+" · Выделите текст и нажмите Ctrl+C";
+    systemReport=data.map(card=>[
+      card.title,...Object.entries(card.fields).concat(card.timings||[]).map(([k,v])=>k+" — "+v),
+      ...(card.modules||[]).map(m=>Object.entries(moduleFields).map(([key,title])=>title+" — "+m[key]).join(" | "))
+    ].join("\n")).join("\n\n");
+    $("#copySystem").disabled=!systemReport;
+  }
   $("#copySystem").onclick=async()=>{
     try{
       await navigator.clipboard.writeText(systemReport);
@@ -115,14 +302,7 @@
   };
   function cards(host,data){
     host.replaceChildren();
-    if(host===outputs.systemInfo){
-      $("#systemTime").textContent="Данные на "+new Date().toLocaleTimeString("ru-RU")+" · Выделите текст и нажмите Ctrl+C";
-      systemReport=data.map(card=>[
-        card.title,...Object.entries(card.fields).concat(card.timings||[]).map(([k,v])=>k+" — "+v),
-        ...(card.modules||[]).map(m=>Object.entries(moduleFields).map(([key,title])=>title+" — "+m[key]).join(" | "))
-      ].join("\n")).join("\n\n");
-      $("#copySystem").disabled=!systemReport;
-    }
+    if(host===outputs.systemInfo)describeSystem(data);
     if(!data.length)host.textContent="Нет доступных данных";
     for(const card of data){
       const block=node("div","","card"+(card.modules?" wide ramCard":""));
@@ -144,7 +324,7 @@
         block.append(node("h4","Тайминги и частота"),timings);
       }
       if(card.modules?.length)block.append(memoryTable(card.modules));
-      if(card.modules)block.append(node("p","VDD — питание памяти, VDDQ — линий данных, VPP — управляющих цепей. Тайминги, температура, напряжения и мощность считываются из HWiNFO с включённой общей памятью в момент открытия раздела. Прочерк означает, что данных нет.","sensorNote"));
+      if(card.modules)block.append(node("p","VDD — питание памяти, VDDQ — линий данных, VPP — управляющих цепей. Показания обновляются, пока открыт этот раздел. Мощность и измеренные напряжения есть только при запущенном HWiNFO, Pulse показывает заданные. Прочерк означает, что данных нет.","sensorNote"));
       host.append(block);
     }
   }
@@ -170,40 +350,50 @@
   $("#cleanScan").onclick=()=>{
     if(analyzing)return post({type:"cleanStop"});
     $("#cleanOptions").inert=true;
+    $("#cleanResult").textContent="";
     analyzing=true;$("#cleanFooter").hidden=true;$("#cleanScan").textContent="Остановить";read("cleanup");
   };
   const selected=()=>categories.filter(x=>x.checked);
+  const slow=()=>selected().some(x=>x.id==="winsxs")?" · WinSxS займёт несколько минут":"";
   function total(){
     $("#cleanTotal").textContent="Выбрано · "+size(selected().reduce((n,x)=>n+x.bytes,0));
     $("#cleanRemove").disabled=!selected().length;
   }
-  function renderClean(data){
+  function renderClean({data,result,keep}){
+    // Declined in the dialog: the ticks stay as they were.
+    const before=keep&&!result?selected().map(x=>x.id):[];
     categories=data;
     const host=outputs.cleanup;host.replaceChildren();
     $("#cleanFooter").hidden=!data.length;
-    if(!data.length)host.textContent="По выбранным условиям файлов нет. Попробуйте уменьшить срок или выбрать кеш за всё время.";
     for(const item of data){
-      const row=node("div","","toolRow"),check=node("input"),btn=node("button","▸ "+item.category),list=node("div","","fileList");
-      check.type="checkbox";check.setAttribute("aria-label",item.category);
+      item.checked=keep?before.includes(item.id):item.ticked;
+      const row=node("div","","toolRow"),check=node("input"),list=node("div","","fileList");
+      const label=node(item.files?"button":"div",(item.files?"▸ ":"")+item.category);
+      check.type="checkbox";check.checked=item.checked;check.setAttribute("aria-label",item.category);
       check.onchange=()=>{item.checked=check.checked;total()};
-      btn.append(node("small",item.count.toLocaleString("ru-RU")+" файлов"));
-      btn.onclick=()=>{
+      label.append(node("small",[item.count===null?"":item.count.toLocaleString("ru-RU")+(item.id==="bin"?" объектов":" файлов"),item.note].filter(Boolean).join(" · ")));
+      if(item.files)label.onclick=()=>{
         if(list.childNodes.length)list.replaceChildren();
-        else post({type:"cleanPage",category:item.category,offset:0});
+        else post({type:"cleanPage",id:item.id,offset:0});
       };
       item.list=list;
-      row.append(check,btn,node("b",size(item.bytes)));host.append(row,list);
+      row.append(check,label,node("b",item.bytes===null?"—":size(item.bytes)));host.append(row,list);
     }
+    $("#cleanResult").textContent=!result?"":[(result.stopped?"Остановлено. ":"")+"Освобождено "+size(result.freed),
+      "Удалено файлов "+result.deleted.toLocaleString("ru-RU"),
+      result.skipped?"Занято программами или изменилось "+result.skipped.toLocaleString("ru-RU"):"",...result.notes].filter(Boolean).join(" · ");
     total();
   }
   $("#cleanRemove").onclick=()=>{
     $("#cleanRemove").disabled=$("#cleanScan").disabled=true;
     $("#cleanOptions").inert=outputs.cleanup.inert=true;
-    post({type:"cleanRemove",categories:selected().map(x=>x.category)});
+    $("#cleanResult").textContent="Очистка…"+slow();
+    post({type:"cleanRemove",ids:selected().map(x=>x.id)});
   };
   window.chrome?.webview?.addEventListener("message",({data:m})=>{
+    if(m.type==="cleanProgress")$("#cleanResult").textContent="Очистка… Файлов "+m.files.toLocaleString("ru-RU")+" · "+size(m.bytes)+slow();
     if(m.type==="cleanPage"){
-      const item=categories.find(x=>x.category===m.category);if(!item)return;
+      const item=categories.find(x=>x.id===m.id);if(!item)return;
       item.list.querySelector("button")?.remove();
       for(const f of m.rows){
         const line=node("div","","studioLine");
@@ -212,9 +402,19 @@
       const offset=m.offset+m.rows.length;
       if(offset<item.count){
         const more=node("button","Показать ещё","ghost");
-        more.onclick=()=>{more.disabled=true;post({type:"cleanPage",category:item.category,offset})};
+        more.onclick=()=>{more.disabled=true;post({type:"cleanPage",id:item.id,offset})};
         item.list.append(more);
       }
+    }
+    if(m.type==="monitor"){
+      if(m.data)renderMonitor(m.data);
+      watchSystem();
+      return;
+    }
+    if(m.type==="systemLive"){
+      if(m.data)updateSystem(m.data);
+      watchSystem();
+      return;
     }
     if(!Object.hasOwn(outputs,m.type))return;
     const host=outputs[m.type],refresh=$('[data-reload="'+m.type+'"]');
@@ -224,7 +424,10 @@
     }
     if(m.error){host.textContent=m.error;if(m.type==="systemInfo")$("#systemTime").textContent="Обновите данные";return}
     if(m.type==="startups"){startups=m.data;renderStartup()}
-    else if(m.type==="cleanup")renderClean(m.data);
-    else cards(host,m.data);
+    else if(m.type==="cleanup")renderClean(m);
+    else{
+      cards(host,m.data);
+      if(m.type==="systemInfo")watchSystem();
+    }
   });
 })();

@@ -21,10 +21,10 @@
   const visibleTiles=new Set();
   let galleryTimer;
   function paintWeather(canvas,t){
-    const ctx=canvas.getContext("2d"), index=+canvas.dataset.sky, row=Math.floor(index/4);
+    const ctx=canvas.getContext("2d"), index=+canvas.dataset.sky, row=Math.floor(index/4), ice=galleryIce;
     ctx.clearRect(0,0,320,240);
     t+=index*1.73;
-    if(row===4){
+    if(row===4 && !ice){
       if(!banks.src)banks.src="weather/banks.png";
       if(banks.naturalWidth)ctx.drawImage(banks,0,(index%4)*96,320,96,0,144,320,96);
     }
@@ -46,7 +46,7 @@
         ctx.stroke();
       }
       ctx.strokeStyle="#cce9ff";
-      for(let i=0;i<12;i++){
+      for(let i=0;i<12 && !ice;i++){
         const phase=t*1.3+i*.37,r=phase%1*6;
         ctx.globalAlpha=.58-r*.09;ctx.beginPath();
         ctx.ellipse(92+(i*97+Math.floor(phase)*71)%136,154+i*31%74,r,r/4,0,0,Math.PI*2);
@@ -69,13 +69,16 @@
           ctx.drawImage(mist,x,y,180,fog?18+i%3*5:42+i%3*8);
         }
       }
-      ctx.fillStyle="#fff8d3";
+      ctx.fillStyle=ice?"#fff":"#fff8d3";
       for(let i=0;i<54;i++){
         const phase=t*(1.5+i%5*.26)+i*4.3,y=152+i*37%83;
         const k=(.5+.5*Math.sin(phase))**3;
         if(k<.05)continue;
-        ctx.globalAlpha=.73*k;
-        ctx.fillRect(177+(i*53%83-41)*(y-90)/150+5*Math.cos(phase),y,3+13*k,1.3);
+        ctx.globalAlpha=(ice?.9:.73)*k;
+        if(ice){
+          const x=i*61%317,r=2.4*k;
+          ctx.fillRect(x-r,y-.5,2*r,1);ctx.fillRect(x-.5,y-r,1,2*r);
+        }else ctx.fillRect(177+(i*53%83-41)*(y-90)/150+5*Math.cos(phase),y,3+13*k,1.3);
         if(index===3 && i<32)ctx.fillRect(i*107%317,i*37%83,2,2);
       }
     }
@@ -111,16 +114,39 @@
     animateGallery();
   });
   document.addEventListener("visibilitychange",animateGallery);
-  function weatherTile(tile,index){
-    if(!S.weatherSheet || tile.dataset.index===String(index))return;
+  function weatherTile(tile,index,ice){
+    const key=index+(ice?" ice":"");
+    if(!S.weatherSheet || tile.dataset.index===key)return;
     const {x,y}=S.weatherSheet, col=index%4,row=Math.floor(index/4);
     const base=row===2?1:row===4?5:row;
     const w=x[col+1]-x[col]-6,h=y[base+1]-y[base]-6;
     tile.style.backgroundSize=(100*x[4]/w)+"% "+(100*y[6]/h)+"%";
     tile.style.backgroundPosition=(100*(x[col]+3)/(x[4]-w))+"% "+(100*(y[base]+3)/(y[6]-h))+"%";
-    tile.dataset.index=index;
+    tile.style.backgroundImage=ice?"url(weather/winter.png)":""; // the same grid, frozen
+    tile.dataset.index=key;
     tile.title=conditions[row]+" · "+times[col];
   }
+  let galleryIce=false;
+  const gallery=[]; // per landscape: [figure, tile, storm base]
+  function showSeason(ice){
+    galleryIce=ice;
+    $("#weatherSeason").childNodes.forEach((b,i)=>{b.classList.toggle("on",!!i===ice);b.setAttribute("aria-pressed",String(!!i===ice))});
+    gallery.forEach(([,tile,base],i)=>{
+      weatherTile(tile,i,ice);
+      if(base){weatherTile(base,i-4,ice);base.removeAttribute("title")}
+    });
+    markCurrent();
+  }
+  // The color the board has now.
+  function showColor(){
+    const box=$("#weatherColor"),color=S.weatherRgb && S.weatherColor;
+    box.hidden=!color;
+    if(color)box.firstChild.style.setProperty("--c",color);
+  }
+  function markCurrent(){
+    gallery.forEach(([figure],i)=>figure.classList.toggle("now",i===S.weatherIndex && galleryIce===!!S.weatherIce));
+  }
+  $("#weatherSeason").childNodes.forEach((b,i)=>b.onclick=()=>showSeason(!!i));
   const builtIn = bg => ["0","1","2"].includes(bg);
   function weatherPanel(){
     const library=tab==="library", current=library?S.lcd?.design:draft;
@@ -138,23 +164,21 @@
     rgb.setAttribute("aria-checked",String(applied && S.weatherRgb));
     $("#weatherRgbHint").textContent=!applied ? "Сначала примените фон на экране" :
       S.weatherRgb ? "При смене фона на обычный вернётся прежняя подсветка" :
-      "Цвет подсветки ПК будет меняться вместе с погодой и временем суток";
+      "Плата светит цветом неба, кулеры — цветом озера. Меняется вместе с погодой и временем суток";
+    showColor();
     const city=current?.city||"Бишкек";
     $("#weatherHint").textContent=library ?
       (on ? city+" · Включено · Погода и время суток меняют пейзаж" : "Включить пейзаж в конструкторе · "+city) :
       (dirty ? "Для сохранения нажмите «Применить на экране»" : city+" · "+(on?"Погода и время суток":"Без погодных эффектов"));
     const strip=$("#weatherStrip");
-    weatherTile($("#weatherThumb"), S.weatherIndex>=0 ? S.weatherIndex : 0);
-    if(!strip.childElementCount && S.weatherSheet){
+    weatherTile($("#weatherThumb"), S.weatherIndex>=0 ? S.weatherIndex : 0, S.weatherIndex>=0 && S.weatherIce);
+    if(!gallery.length && S.weatherSheet){
       for(let i=0;i<24;i++){
         const figure=document.createElement("figure"), tile=document.createElement("span");
+        const base=i>=12 && i<16 && document.createElement("i");
+        if(base)tile.append(base);
         weatherTile(tile,i);
-        if(i>=12 && i<16){
-          const base=document.createElement("i");
-          weatherTile(base,i-4);
-          base.removeAttribute("title");
-          tile.append(base);
-        }
+        gallery.push([figure,tile,base]);
         const canvas=document.createElement("canvas");
         canvas.width=320;canvas.height=240;canvas.dataset.sky=i;
         tile.append(canvas);
@@ -162,12 +186,14 @@
         figure.append(tile,tile.title);
         strip.append(figure);
       }
+      showSeason(false);
     }
   }
   $("#weatherRgb").onclick=()=>post({type:"weatherRgb",enabled:!S.weatherRgb});
   $("#weatherExamples").onclick=e=>{
     const strip=$("#weatherStrip");
     strip.hidden=!strip.hidden;
+    if(!strip.hidden)showSeason(S.weatherIndex>=0 && !!S.weatherIce);
     e.currentTarget.setAttribute("aria-expanded",String(!strip.hidden));
     e.currentTarget.textContent=strip.hidden?"Примеры":"Скрыть";
   };
@@ -369,7 +395,11 @@
   window.chrome?.webview?.addEventListener("message",({data:m})=>{
     if(m.type==="tick"){
       S.weatherIndex=m.weatherIndex;
-      if(m.weatherIndex>=0)weatherTile($("#weatherThumb"),m.weatherIndex);
+      S.weatherIce=m.weatherIce;
+      S.weatherColor=m.weatherColor;
+      showColor();
+      if(m.weatherIndex>=0)weatherTile($("#weatherThumb"),m.weatherIndex,m.weatherIce);
+      markCurrent();
     }
     if(m.type==="currentFrame" || m.type==="init" || m.type==="tick"){
       clearTimeout(motionTimer);
@@ -389,7 +419,7 @@
         box.firstChild.style.backgroundImage="url(data:image/jpeg;base64,"+m.image+")";
         if(S.lcd.design.home.atmosphere && m.weather){
           const [value,label]=m.weather.split("|");
-          $("#weatherHint").textContent=value==="—"?S.lcd.design.city+" · "+label:label+" · "+value+" · Включено";
+          $("#weatherHint").textContent=value==="—"?S.lcd.design.city+" · "+label:label+" · "+value+(S.weatherIce?" · Снег и лёд":"")+" · Включено";
         }
       }
     }

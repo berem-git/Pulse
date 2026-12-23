@@ -1,7 +1,7 @@
 #lcd [hidden], #disks [hidden] { display:none!important; }
 aside { overflow-y:auto; scrollbar-width:thin; scrollbar-color:#474354 transparent; }
-@media(max-height:830px){aside{padding:14px 16px}.brand{padding-bottom:8px}nav{gap:3px}nav button{padding-block:9px}.gauge{padding-top:6px}.rings.many{--ring:min(74px,calc(50% - 4px))}}
-@media(max-height:690px){nav button{padding-block:7px}.rings:not(.many){--ring:120px}.backup{margin-top:6px}}
+@media(max-height:830px){aside{padding:14px 16px}.brand{padding-bottom:8px}nav{gap:3px}nav button{padding-block:9px}.gauge{padding-top:6px}}
+@media(max-height:690px){nav button{padding-block:7px}.backup{margin-top:6px}}
 #designer small,.diskNote,.diskMeta,#diskCount { color:#a0a4bc;font-size:13px;display:block;margin-top:4px; }
 .studioTabs,.studioLine,.diskTools,.diskMeta,#diskPages { display:flex; align-items:center;gap:12px; justify-content:space-between; }
 .studioTabs { justify-content:start;gap:22px;border-bottom:1px solid var(--line);margin-bottom:18px;height:52px; }
@@ -38,9 +38,15 @@ aside { overflow-y:auto; scrollbar-width:thin; scrollbar-color:#474354 transpare
 #weatherPanel b {font-size:15px}
 #weatherHint,#weatherRgbHint {display:block;margin-top:3px;font-size:13px;color:var(--muted)}
 #weatherLighting {margin-top:12px;padding:12px 0 0 82px;border-top:1px solid var(--line)}
+#weatherColor {display:flex;align-items:center;gap:7px;font-size:13px;color:var(--muted)}
+#weatherColor[hidden] {display:none}
+#weatherColor i {width:14px;height:14px;border-radius:50%;margin-left:9px;background:var(--c);box-shadow:0 0 10px var(--c)}
 #weatherThumb {width:70px;height:49px;object-fit:cover;border-radius:9px}
 #weatherExamples {color:#c9a2ff;font-size:13px;padding:8px}
 #weatherStrip {display:grid;grid-template-columns:repeat(4,1fr);gap:14px;margin-top:14px}
+#weatherSeason {grid-column:1/-1;justify-self:start}
+#weatherStrip .now {color:#fff}
+#weatherStrip .now>span {outline:2px solid #c497ff;outline-offset:2px}
 #weatherStrip figure {color:#bdb9d1;text-align:center;font-size:12px}
 #weatherThumb,#weatherStrip span,#weatherStrip i {background-image:url(weather/landscapes.png);background-repeat:no-repeat}
 #weatherStrip span {display:block;aspect-ratio:4/3;border-radius:8px;width:100%;margin-bottom:4px;position:relative;overflow:hidden}
@@ -101,6 +107,54 @@ aside { overflow-y:auto; scrollbar-width:thin; scrollbar-color:#474354 transpare
   .ramTable tr {display:block}
   .ramTable td {display:flex;gap:12px;justify-content:space-between;text-align:right;padding:6px 0}
   .ramTable td::before {content:attr(data-label);color:var(--muted);font-weight:400}
+}
+.monitorBar {display:flex;align-items:center;flex-wrap:wrap;gap:8px 18px;margin-bottom:12px}
+.monitorBar label {display:flex;align-items:center;gap:10px;font-size:13px}
+.monitorBar .ghost {padding:8px 14px;font-size:13px}
+#monitorStatus {color:var(--muted);font-size:13px}
+#monitorStatus::before {content:"●";margin-right:6px;color:var(--faint)}
+#monitorStatus.live::before {color:var(--ok)}
+#monitorStatus.wait::before {color:var(--warn)}
+#systemInfo:not(.monitoring) .monitorOnly,#systemInfo.monitoring #systemTime,#systemInfo.monitoring header .studioLine,#monitorData[hidden],#systemData[hidden] {display:none}
+#systemInfo.monitoring header.page {margin-bottom:16px}
+#monitorViews {margin-bottom:18px;flex-wrap:wrap}
+#systemInfo:not(.monitoring) #monitorViews {display:none}
+#monitorData {container-type:inline-size;font-size:14px;font-variant-numeric:tabular-nums;user-select:text;cursor:text}
+#monitorData ::selection {background:#7245b4;color:white}
+#monitorData .pair {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px;align-items:start}
+#monitorData .column,#monitorData .device {display:grid;gap:16px;min-width:0}
+#monitorData .wide {grid-column:1/-1}
+#monitorData .card {position:relative;padding:20px 22px}
+#monitorData h3 {margin-bottom:14px;font-size:16px;color:#d3b3fc}
+#monitorData p {color:var(--muted)}
+#monitorData .card>p {margin:-10px 0 14px;font-size:13px}
+#monitorData .card>button {position:absolute;top:16px;right:16px;padding:6px 8px;border-radius:8px;font-size:13px;color:var(--muted)}
+#monitorData .card>button:hover {color:var(--text);background:rgba(255,255,255,.05)}
+#monitorData b {font-weight:600;color:var(--text);white-space:nowrap}
+#monitorData b.warm {color:var(--warn)}
+#monitorData b.hot {color:var(--bad)}
+.tiles {display:grid;gap:18px 14px}
+.tiles>div {display:grid;gap:2px;min-width:0}
+.tiles small {overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:12px;color:var(--muted)}
+.tiles.big {grid-template-columns:repeat(4,minmax(0,1fr))}
+.tiles.big b {font-size:20px;line-height:1.3;letter-spacing:-.3px}
+.tiles.fixed {grid-template-columns:repeat(5,minmax(0,1fr))}
+.column .tiles.fixed {grid-template-columns:repeat(3,minmax(0,1fr))}
+.tiles.fixed b {font-size:15px}
+.lines>div {display:grid;grid-template-columns:minmax(0,1fr) 104px 92px 92px;gap:8px;align-items:baseline;padding:9px 0}
+.lines>div+div {border-top:1px solid var(--line)}
+.lines .head {padding:0 0 6px}
+.lines small {font-size:12px;color:var(--muted);text-align:right}
+.lines b,.lines i {text-align:right;font-style:normal;white-space:nowrap}
+.lines i {color:var(--muted)}
+#monitorData summary {cursor:pointer;padding:12px 0;border-top:1px solid var(--line)}
+#monitorData h3+details summary {border-top:0}
+#monitorData summary b {float:right}
+#monitorData details .lines {padding:4px 0 14px}
+.lines.compact>div:not(.head) {padding:6px 0}
+@container (max-width:860px) {
+  #monitorData .pair {grid-template-columns:minmax(0,1fr)}
+  .tiles.fixed {grid-template-columns:repeat(3,minmax(0,1fr))}
 }
 .infoCards .studioLine{font-size:13px;padding:7px 0;align-items:baseline}
 .infoCards b {text-align:right;font-weight:600;overflow-wrap:anywhere;max-width:68%}
@@ -203,3 +257,18 @@ nav [hidden],.gauge [hidden],#rgb [hidden]{display:none!important}
 #appRows .ghost{padding:9px 16px}
 #appRows .toolRow{flex-wrap:wrap}
 #appRows .toolRow>div{min-width:170px}
+
+/* Side menu folded to icons */
+#menuToggle {margin-left:auto;flex:none;padding:7px;border-radius:9px;color:var(--muted)}
+#menuToggle:hover {color:var(--text);background:rgba(255,255,255,.05)}
+#menuToggle svg {display:block;width:19px;height:19px}
+body.mini {grid-template-columns:72px 1fr}
+.mini aside {padding-inline:10px}
+.mini .brand {flex-direction:column;gap:10px;padding-inline:0}
+.mini .brand img {width:36px;height:36px}
+.mini .brand>div,.mini .autorun,.mini .backup,.mini .pill.ok {display:none}
+.mini #menuToggle {margin:0}
+.mini nav button {justify-content:center;gap:0;padding-inline:0;font-size:0}
+.mini nav button.on::before {left:0}
+.mini .pill.bad {padding:5px 8px;font-size:0}
+.mini .pill.bad::before {margin:0;font-size:12px}

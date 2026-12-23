@@ -214,7 +214,7 @@
     post({type:"diskScan",drive:activeDrive});
   };
   $("#diskSort").onchange=()=>query();
-  $("#diskSearch").oninput=()=>{clearTimeout(debounce);debounce=setTimeout(()=>query(),220)};
+  $("#diskSearch").oninput=()=>{clearTimeout(debounce);debounce=setTimeout(()=>query(),60)};
   $("#diskPrev").onclick=()=>query(page-1);
   $("#diskNext").onclick=()=>query(page+1);
   document.querySelectorAll("[data-disk]").forEach(b=>b.onclick=()=>open(folder,b.dataset.disk));
