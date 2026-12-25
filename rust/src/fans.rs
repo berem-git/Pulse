@@ -12,6 +12,7 @@ const PUMP_MIN: f32 = 50.0; // a water pump must never run slow, whatever the pr
 const BUSY_SKIP: i64 = 10_000; // busy for longer is not a passing access: drive the fans as before rather than leave them alone
 const SLEPT: i64 = 15_000; // no pass for longer: the PC was asleep (the longest stall measured was 10.6 s)
 const STEPS: [i32; 9] = [100, 70, 50, 35, 25, 15, 10, 5, 0];
+const TRIAL: [f32; 2] = [100.0, 50.0]; // never lower: any header of an unknown board may have the pump
 const SPINNING: f32 = 150.0; // RPM below this = standing (sensors read a little noise)
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -177,10 +178,37 @@ fn skip_busy(busy: bool, now: i64, since: &mut Option<i64>) -> bool {
     now - *since.get_or_insert(now) < BUSY_SKIP
 }
 
+/// Of the fan that belongs to a control. By the id: two chips of a board have the same numbers.
+fn rpm(h: &Hardware, control: &str) -> Option<f32> {
+    let id = control.replace("/control/", "/fan/");
+    h.sensors.iter().find(|r| r.kind == "Fan" && r.id == id).and_then(|r| r.value)
+}
+
 /// The fan check in progress, `seen`: the RPM of every fan at the steps already taken.
 struct Progress {
     step: usize,
     seen: Vec<(String, Vec<f32>)>,
+}
+
+/// The headers of an unknown board, tried one after another: which of them really turns the fan whose RPM is shown under the same number.
+#[derive(Default)]
+struct Trial {
+    at: usize,
+    high: Option<f32>, // RPM at the first of the two speeds
+    seen: Vec<Tried>,
+}
+
+struct Tried {
+    id: String,
+    high: f32,
+    low: Option<f32>, // None: nothing turned
+}
+
+impl Tried {
+    /// The RPM followed the speed.
+    fn obeys(&self) -> bool {
+        self.low.is_some_and(|low| self.high - low >= self.high * 0.15)
+    }
 }
 
 pub struct Fans {
@@ -198,6 +226,8 @@ pub struct Fans {
     resend: u8, // so many passes send to all fans, whatever was sent before
     stopped: bool,
     check: Option<Progress>,
+    trial: Option<Trial>,
+    tried: (Option<String>, Vec<Tried>), // the last trial, and what cut it short
     report: Value,
     minimums: Vec<(String, Option<i32>)>,
     now: Box<dyn Fn() -> i64>, // replaced in tests
@@ -208,11 +238,13 @@ impl Fans {
     pub fn new(mut machine: Box<dyn Machine>, folder: PathBuf) -> Self {
         let _ = guarded(|| { machine.update(true); Ok(()) });
         // Board inputs with no thermistor attached read about -40 °C (e.g. "PCIe x1", "M2 #1"): not real sensors.
-        let wanted = |h: &Hardware, s: &Sensor| s.kind == "Temperature" && !s.name.contains("Distance to TjMax") && !s.name.contains("Core #")
+        // A chip without controls belongs to another board: which of its inputs is the processor is not known, so none stands in for it.
+        let wanted = |h: &Hardware, s: &Sensor| (h.kind != "SuperIO" || h.sensors.iter().any(|s| s.kind == "Control")) && s.kind == "Temperature" && !s.name.contains("Distance to TjMax") && !s.name.contains("Core #")
             && s.value.map_or(h.kind != "SuperIO", |value| value > -20.0);
         let temps: Vec<(Sensor, String)> = machine.hardware().iter()
             .flat_map(|h| h.sensors.iter().filter(|s| wanted(h, s)).map(|s| (s.clone(), h.name.clone()))).collect();
-        let cpu = temps.iter().find(|t| t.0.name == "CPU Package").or(temps.first()).map(|t| t.0.id.clone());
+        let of_cpu = |t: &&(Sensor, String)| machine.hardware().iter().any(|h| h.kind == "Cpu" && h.name == t.1);
+        let cpu = temps.iter().find(|t| t.0.name == "CPU Package").or(temps.iter().find(of_cpu)).or(temps.first()).map(|t| t.0.id.clone());
         let list = machine.hardware().iter().flat_map(|h| &h.sensors).filter(|s| s.kind == "Control").map(|s| Fan {
             id: s.id.clone(),
             name: s.name.clone(),
@@ -225,7 +257,7 @@ impl Fans {
             pump: s.name.to_lowercase().contains("pump"),
         }).collect();
         let mut fans = Self { list, temps, fatal: None, machine, folder, cpu, average: Smoother::default(), busy_since: None, last_pass: ticks(), resend: 0,
-            stopped: false, check: None, report: Value::Null, minimums: vec![], now: Box::new(ticks) };
+            stopped: false, check: None, trial: None, tried: (None, vec![]), report: Value::Null, minimums: vec![], now: Box::new(ticks) };
         fans.refresh();
         fans
     }
@@ -243,7 +275,7 @@ impl Fans {
                 }
                 if let Some(fan) = self.list.iter_mut().find(|f| f.id == s.id) {
                     fan.duty = s.value;
-                    fan.rpm = h.sensors.iter().find(|r| r.kind == "Fan" && r.index == s.index).and_then(|r| r.value);
+                    fan.rpm = rpm(h, &s.id);
                 }
             }
         }
@@ -288,6 +320,13 @@ impl Fans {
         if self.stopped {
             self.release_all(); // a fan could not be released if the bus was taken at that moment
         }
+        if self.trial.is_none() {
+            for header in self.machine.headers() { // left from a trial for the same reason
+                if self.machine.sent(&header.id).is_some() && !self.list.iter().any(|f| f.id == header.id) {
+                    self.machine.release(&header.id)?;
+                }
+            }
+        }
         // Waking up, the BIOS sets the chip up anew: what was sent before is no longer what the fans do.
         let now = (self.now)();
         // Three times: a write does nothing, without telling, while another tool holds the bus.
@@ -305,7 +344,7 @@ impl Fans {
         let average = self.cpu_temp().filter(|t| t.is_finite()).map(|t| self.average.add((self.now)(), t));
         for i in 0..self.list.len() {
             // Stopped: only report, never drive the fans again. Or the fan check has them.
-            if self.stopped || self.check.is_some() {
+            if self.stopped || self.checking() {
                 return Ok(());
             }
             // Asked again before every write: the stalls were measured inside a run of writes, after a clean read.
@@ -384,7 +423,101 @@ impl Fans {
     }
 
     pub fn checking(&self) -> bool {
-        self.check.is_some()
+        self.check.is_some() || self.trial.is_some()
+    }
+
+    pub fn trying(&self) -> bool {
+        self.trial.is_some()
+    }
+
+    /// Tells the write that did nothing because another tool had the bus.
+    fn surely(&mut self, id: &str, percent: Option<f32>) -> Res<()> {
+        for _ in 0..10 {
+            guarded(|| match percent {
+                Some(percent) => self.machine.set(id, percent),
+                None => self.machine.release(id),
+            })?;
+            if self.machine.sent(id) == percent {
+                return Ok(());
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        Err("чип платы занят другой программой".into())
+    }
+
+    /// Too hot, or no way to tell.
+    fn too_hot(&self) -> Option<String> {
+        match self.cpu_temp().filter(|t| t.is_finite()) {
+            Some(t) if t < 80.0 => None,
+            Some(_) => Some("процессор нагрелся до 80 °C — проверку прервал".into()),
+            None => Some("температура процессора не читается — проверку прервал".into()), // the next steps would stop the fans
+        }
+    }
+
+    /// Starts the trial of an unknown board or takes its next step. One header at a time leaves the BIOS, the others cool as before.
+    pub fn trial_step(&mut self) -> Check {
+        if self.stopped {
+            return Check::Done { abort: self.fatal.clone() };
+        }
+        let headers = self.machine.headers();
+        let started = self.trial.is_some();
+        let mut trial = self.trial.take().unwrap_or_default();
+        let mut abort = guarded(|| { self.machine.update(true); Ok(()) }).err();
+        self.refresh();
+        abort = abort.or_else(|| self.too_hot());
+        if started && abort.is_none() {
+            let id = headers[trial.at].id.clone();
+            let speed = self.machine.hardware().iter().find_map(|h| rpm(h, &id)).unwrap_or(0.0);
+            match trial.high {
+                None if speed >= SPINNING => trial.high = Some(speed),
+                high => {
+                    trial.seen.push(Tried { id: id.clone(), high: high.unwrap_or(speed), low: high.map(|_| speed) });
+                    (trial.at, trial.high) = (trial.at + 1, None);
+                    abort = self.surely(&id, None).err();
+                }
+            }
+        }
+        if abort.is_none() && let Some(header) = headers.get(trial.at) {
+            let low = trial.high.is_some() as usize;
+            match self.surely(&header.id, Some(TRIAL[low])) {
+                Ok(()) => {
+                    let step = 2 * trial.at + low + 1;
+                    self.trial = Some(trial);
+                    return Check::Wait { step, of: 2 * headers.len(), duty: TRIAL[low] as i32, wait: 6000 };
+                }
+                Err(error) => abort = Some(error),
+            }
+        }
+        for header in &headers {
+            let _ = self.surely(&header.id, None); // `tick` goes on trying
+        }
+        self.tried = (abort.clone(), trial.seen);
+        Check::Done { abort }
+    }
+
+    /// For the page: null on a board that needs no trial.
+    pub fn headers(&self) -> Value {
+        let headers = self.machine.headers();
+        if headers.is_empty() {
+            return Value::Null;
+        }
+        let fans = headers.iter().filter_map(|header| {
+            let tried = self.tried.1.iter().find(|t| t.id == header.id)?;
+            // Fans of a case seldom turn this fast, pumps mostly do. Only what the page proposes.
+            Some(json!({ "id": header.id, "name": header.name, "high": tried.high.round(), "low": tried.low.map(f32::round), "obeys": tried.obeys(), "pump": tried.high >= 2400.0 }))
+        });
+        json!({ "on": headers.iter().any(|h| h.on), "abort": self.tried.0, "fans": fans.collect::<Vec<_>>() })
+    }
+
+    /// Switches on the fans that have obeyed (id, is it a pump), from the next start on. An empty list: gives the board back to the BIOS.
+    pub fn trust(&mut self, fans: &[(String, bool)]) -> Res<()> {
+        if self.checking() {
+            return Err("дождись конца проверки".into());
+        }
+        if !fans.iter().all(|(id, _)| self.tried.1.iter().any(|t| t.id == *id && t.obeys())) {
+            return Err("этот разъём не прошёл проверку".into());
+        }
+        self.machine.trust(fans)
     }
 
     /// Starts the check or takes its next step. While it runs `tick` leaves the fans alone.
@@ -405,11 +538,7 @@ impl Fans {
                     for (id, rpm) in &mut progress.seen {
                         rpm.push(self.list.iter().find(|f| f.id == *id).and_then(|f| f.rpm).unwrap_or(0.0));
                     }
-                    abort = match self.cpu_temp().filter(|t| t.is_finite()) {
-                        Some(t) if t < 80.0 => None,
-                        Some(_) => Some("процессор нагрелся до 80 °C — проверку прервал".into()),
-                        None => Some("температура процессора не читается — проверку прервал".into()), // the next steps would stop the fans
-                    };
+                    abort = self.too_hot();
                 }
                 progress.step += 1;
                 progress
@@ -465,17 +594,18 @@ impl Fans {
     /// Hands every fan back to the BIOS and stops driving for good, with the reason for the page.
     pub fn stop(&mut self, reason: Option<String>) {
         self.stopped = true;
-        self.check = None;
+        (self.check, self.trial) = (None, None);
         self.fatal = reason.or(self.fatal.take());
         self.release_all();
     }
 
     fn release_all(&mut self) {
         // Another tool may hold the bus for a moment, then the speed of a fan stays known as sent: ask again.
+        let headers = self.machine.headers();
         for round in 0..3 {
-            for fan in &self.list {
+            for id in self.list.iter().map(|f| &f.id).chain(headers.iter().map(|h| &h.id)) {
                 // Keep restoring the rest whatever happens.
-                let _ = guarded(|| if round == 0 || self.machine.sent(&fan.id).is_some() { self.machine.release(&fan.id) } else { Ok(()) });
+                let _ = guarded(|| if round == 0 || self.machine.sent(id).is_some() { self.machine.release(id) } else { Ok(()) });
             }
         }
     }
@@ -490,6 +620,7 @@ impl Drop for Fans {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::shared::Header;
     use std::cell::{Cell, RefCell};
     use std::rc::Rc;
 
@@ -504,6 +635,8 @@ mod tests {
         time: Rc<Cell<i64>>,
         calls: usize,
         fail: Option<(usize, usize, bool)>, // from this call, so many calls, by a panic
+        headers: Vec<Header>,
+        trusted: Vec<(String, bool)>,
         log: Vec<String>,
     }
 
@@ -522,7 +655,7 @@ mod tests {
         let cpu = ["Core Max", "P-Core #1", "CPU Package", "P-Core #1 Distance to TjMax"].iter().enumerate().map(|(i, name)| sensor("Temperature", name, i, "cpu/temperature"));
         let hardware = vec![Hardware { kind: "Motherboard", name: "Board".into(), ..Default::default() }, Hardware { kind: "SuperIO", name: "Chip".into(), sensors: chip, ..Default::default() },
             Hardware { kind: "Cpu", name: "Cpu".into(), sensors: cpu.collect(), ..Default::default() }];
-        Rc::new(RefCell::new(Pc { hardware, temp: Cell::new(Some(40.0)), busy: Cell::new(false), sent: [None; 4], time: Rc::default(), calls: 0, fail: None, log: vec![] }))
+        Rc::new(RefCell::new(Pc { hardware, temp: Cell::new(Some(40.0)), busy: Cell::new(false), sent: [None; 4], time: Rc::default(), calls: 0, fail: None, headers: vec![], trusted: vec![], log: vec![] }))
     }
 
     impl Pc {
@@ -591,6 +724,13 @@ mod tests {
         fn sent(&self, control: &str) -> Option<f32> {
             self.0.borrow().sent[Self::fan(control)]
         }
+        fn headers(&self) -> Vec<Header> {
+            self.0.borrow().headers.clone()
+        }
+        fn trust(&mut self, fans: &[(String, bool)]) -> Res<()> {
+            self.0.borrow_mut().trusted = fans.to_vec();
+            Ok(())
+        }
     }
 
     fn fans(pc: &Rc<RefCell<Pc>>) -> Fans {
@@ -637,6 +777,105 @@ mod tests {
         assert!(!skip_busy(false, 12_000, &mut since) && skip_busy(true, 13_000, &mut since));
         let mut average = Smoother::default();
         assert_eq!([(0, 40.0), (2000, 40.0), (4000, 40.0), (6000, 40.0), (8000, 80.0), (30_000, 80.0)].map(|(now, t)| average.add(now, t)), [40.0, 40.0, 40.0, 40.0, 48.0, 80.0]);
+    }
+
+    #[test]
+    fn drives_nothing_on_another_board() {
+        let pc = pc();
+        for h in &mut pc.borrow_mut().hardware {
+            h.sensors.retain(|s| s.kind != "Control" && h.kind != "Cpu");
+        }
+        let mut fans = fans(&pc);
+        assert!(fans.list.is_empty() && fans.temps.is_empty() && fans.cpu_temp().is_none());
+        fans.apply_rules(&[FanRule { control: id(0), sensor: String::new(), curve: "0:100".into() }], true);
+        assert!(!pass(&pc, &mut fans, Some(95.0), 2000).iter().any(|call| call.contains('%') || call.contains("set")));
+        assert!(fans.fatal.is_none());
+    }
+
+    /// The board of `pc` when Pulse does not know it: four headers, no controls. The fan of the fourth does not follow its header.
+    fn unknown() -> Rc<RefCell<Pc>> {
+        let pc = pc();
+        {
+            let mut pc = pc.borrow_mut();
+            pc.headers = (0..4).map(|i| Header { id: id(i), name: format!("Fan #{}", i + 1), on: false }).collect();
+            pc.hardware[1].sensors.retain(|s| s.kind != "Control");
+            for s in &mut pc.hardware[2].sensors {
+                s.name = s.name.replace("CPU Package", "Core (Tctl/Tdie)"); // Ryzen
+            }
+        }
+        pc
+    }
+
+    #[test]
+    fn tries_the_headers_of_an_unknown_board() {
+        let pc = unknown();
+        let mut fans = fans(&pc);
+        assert!(fans.list.is_empty() && fans.headers()["on"] == false && fans.headers()["fans"] == json!([]));
+        assert!(fans.trust(&[(id(0), false)]).is_err(), "not tried yet");
+        let mut steps = vec![];
+        while let Check::Wait { step, of, duty, .. } = fans.trial_step() {
+            steps.push((step, of, duty));
+            assert!(fans.trying() && fans.checking());
+            fans.tick(); // leaves the header alone
+            let sent = pc.borrow().sent;
+            assert_eq!(sent.iter().flatten().collect::<Vec<_>>(), [&(duty as f32)], "one header at a time");
+        }
+        assert_eq!(steps, [(1, 8, 100), (2, 8, 50), (3, 8, 100), (4, 8, 50), (5, 8, 100), (7, 8, 100), (8, 8, 50)], "an empty header needs no second speed");
+        assert!(!pc.borrow().log.iter().any(|call| call.starts_with("set") && !call.ends_with(" 100") && !call.ends_with(" 50")));
+        assert_eq!((pc.borrow().sent, fans.checking()), ([None; 4], false));
+        let row = |i: usize, name: &str, high: i32, low: Value, obeys: bool| json!({ "id": id(i), "name": name, "high": high as f32, "low": low, "obeys": obeys, "pump": high >= 2400 });
+        assert_eq!(fans.headers()["fans"], json!([row(0, "Fan #1", 2000, json!(1000.0), true), row(1, "Fan #2", 2000, json!(1000.0), true), row(2, "Fan #3", 0, Value::Null, false),
+            row(3, "Fan #4", 1500, json!(1000.0), true)]));
+        assert!(fans.trust(&[(id(0), false), (id(2), false)]).is_err(), "nothing turned there");
+        fans.trust(&[(id(0), false), (id(1), true)]).unwrap();
+        assert_eq!(pc.borrow().trusted, [(id(0), false), (id(1), true)]);
+        let tried = |high: f32, low: Option<f32>| Tried { id: String::new(), high, low }.obeys();
+        assert!(tried(1000.0, Some(850.0)) && !tried(1000.0, Some(900.0)) && !tried(1000.0, None) && !tried(1000.0, Some(1200.0)));
+    }
+
+    #[test]
+    fn a_trial_ends_with_the_bios() {
+        for temp in [None, Some(85.0)] { // cannot even start
+            let pc = unknown();
+            let mut fans = fans(&pc);
+            pc.borrow().temp.set(temp);
+            assert!(matches!(fans.trial_step(), Check::Done { abort: Some(_) }));
+            assert!(!pc.borrow().log.iter().any(|call| call.starts_with("set")));
+        }
+        for panics in [false, true] {
+            for count in [1, 1000] {
+                for from in 0..30 {
+                    let pc = unknown();
+                    let mut fans = fans(&pc);
+                    let calls = pc.borrow().calls;
+                    pc.borrow_mut().fail = Some((calls + from, count, panics));
+                    while let Check::Wait { .. } = fans.trial_step() {}
+                    pc.borrow_mut().fail = None;
+                    assert!(!fans.checking());
+                    fans.tick();
+                    assert_eq!(pc.borrow().sent, [None; 4], "call {from}");
+                }
+            }
+        }
+        let pc = unknown();
+        let mut fans = fans(&pc);
+        fans.trial_step();
+        fans.stop(None); // Pulse is closed in the middle
+        assert_eq!((pc.borrow().sent, fans.checking()), ([None; 4], false));
+        assert!(matches!(fans.trial_step(), Check::Done { .. }) && pc.borrow().sent == [None; 4]);
+    }
+
+    #[test]
+    fn follows_the_processor_and_the_right_chip() {
+        let pc = unknown();
+        pc.borrow_mut().hardware[1].sensors.push(Sensor { kind: "Control", name: "Fan #1".into(), index: 0, id: id(0), value: None });
+        // The fan of another chip has the same number and comes first.
+        pc.borrow_mut().hardware[1].sensors.insert(0, Sensor { kind: "Fan", name: "Fan #9".into(), index: 0, id: "/other/fan/0".into(), value: None });
+        let mut fans = fans(&pc);
+        assert_eq!((fans.list[0].sensor.as_str(), fans.list.len()), ("/cpu/temperature/0", 1), "not an input of the board");
+        pc.borrow_mut().hardware[1].sensors[0].id = "/other/fan/2".into();
+        fans.tick();
+        assert_eq!(fans.list[0].rpm, Some(600.0));
     }
 
     #[test]

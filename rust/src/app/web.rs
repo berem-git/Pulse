@@ -164,12 +164,21 @@ fn start(number: u32, controller: ICoreWebView2Controller) -> windows::core::Res
             }
             Ok(())
         })), &mut token)?;
+        app(|a| a.config.updates_folder.as_deref().map(download_folder));
         view.Navigate(&HSTRING::from(PAGE))?;
     }
     if unsafe { GetForegroundWindow() } == handle() {
         focus();
     }
     Ok(())
+}
+
+/// Where files go that the user downloads on the site of a maker, opened from the page.
+pub fn download_folder(path: &str) {
+    if let Some((_, view)) = parts() {
+        let set = || unsafe { view.cast::<ICoreWebView2_13>()?.Profile()?.SetDefaultDownloadFolderPath(&HSTRING::from(path)) };
+        let _: windows::core::Result<()> = set(); // the Downloads folder of Windows then
+    }
 }
 
 pub fn resize() {

@@ -24,10 +24,19 @@ pub struct Hardware {
     pub parent: Option<String>, // name of the hardware it belongs to
     pub slot: Option<i32>,      // of a memory module, from 0
     pub rails: Option<[i32; 4]>, // registers 0x21, 0x25, 0x27, 0x2B of its power chip, DDR5 only
+    pub meters: Option<[i32; 5]>, // registers 0x0C, 0x0E, 0x0F, 0x1A, 0x1B of the same chip
     pub sensors: Vec<Sensor>,
 }
 
 /// The processor and the board's chip: what the fan loop reads and drives. Dropping it gives every fan back to the BIOS.
+/// A fan of a board nobody has tried Pulse on: `on` once its owner has switched it on. `id`: of its control.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Header {
+    pub id: String,
+    pub name: String,
+    pub on: bool,
+}
+
 pub trait Machine {
     /// Reads the sensors. `chip` false: leaves the board's chip alone, its old values stay.
     fn update(&mut self, chip: bool);
@@ -40,6 +49,14 @@ pub trait Machine {
     fn release(&mut self, control: &str) -> Res<()>;
     /// The speed set by us, None while the BIOS drives.
     fn sent(&self, control: &str) -> Option<f32>;
+    /// Only on a board that has to be switched on first.
+    fn headers(&self) -> Vec<Header> {
+        vec![]
+    }
+    /// Switches on these fans (id, is it a pump), from the next start on. An empty list: none any more.
+    fn trust(&mut self, _fans: &[(String, bool)]) -> Res<()> {
+        Err("этой платой Pulse управляет и так".into())
+    }
 }
 
 /// `sunrise`, `sunset`: minutes after local midnight; sunset not later than sunrise = unknown. `offset`: of the city from UTC, seconds.

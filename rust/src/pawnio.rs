@@ -16,6 +16,9 @@ use windows::core::{PCWSTR, w};
 const MSR: &[u8] = include_bytes!("../../pawnio/IntelMSR.bin");
 const BAR: &[u8] = include_bytes!("../../pawnio/IntelMCHBAR.bin");
 const NVIDIA: &[u8] = include_bytes!("../../pawnio/Nvidia.bin");
+// Family 17h and newer. The same release 0.1.6 as LpcIO, SHA-256 099dc01d6db97ea997fec4a461e191cc64b9d7ce47c9d2153c451c56c2adcf50. It could
+// also write three registers: nothing here asks it to.
+const RYZEN: &[u8] = include_bytes!("../../pawnio/AMDFamily17.bin");
 // LpcIO is the older 0.1.6 the library itself loads: the fans were driven through exactly this one. Taken out of the resources of
 // LibreHardwareMonitorLib.dll 0.9.6, the same as in its repository; SHA-256 3dcf8b2bc80ff642d97c4608511a818642b5bf315ff53df3df393d043e71d101.
 const LPC: &[u8] = include_bytes!("../../pawnio/LpcIO.bin");
@@ -32,10 +35,17 @@ fn control(device: &File, code: u32, input: &[u8], output: &mut [u8]) -> bool {
     unsafe { DeviceIoControl(HANDLE(device.as_raw_handle()), code, Some(input.as_ptr().cast()), input.len() as u32, output, room, Some(&mut length), None) }.is_ok()
 }
 
+const DEVICE: &str = r"\\?\GLOBALROOT\Device\PawnIO";
+
+/// The driver is not running. Without administrator rights it only refuses to open.
+pub(crate) fn missing() -> bool {
+    OpenOptions::new().read(true).open(DEVICE).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
+}
+
 fn load(module: &[u8]) -> Module {
     const LOAD_BINARY: u32 = 0xA1B2_2084;
     const READ_WRITE: u32 = 3; // for the access and for the sharing
-    let device = OpenOptions::new().access_mode(READ_WRITE).share_mode(READ_WRITE).open(r"\\?\GLOBALROOT\Device\PawnIO").ok()?;
+    let device = OpenOptions::new().access_mode(READ_WRITE).share_mode(READ_WRITE).open(DEVICE).ok()?;
     control(&device, LOAD_BINARY, module, &mut []).then_some(device)
 }
 
@@ -113,11 +123,12 @@ impl Registers {
     pub const NONE: Registers = Registers { msr: None, bar: None, nvidia: None };
 
     pub fn load() -> Self {
-        Self { msr: load(MSR), bar: load(BAR), nvidia: load(NVIDIA) }
+        Self { bar: load(BAR), nvidia: load(NVIDIA), ..Self::load_msr() }
     }
 
     pub fn load_msr() -> Self {
-        Self { msr: load(MSR), ..Self::NONE }
+        // Each module refuses to load on a processor of the other maker.
+        Self { msr: load(MSR).or_else(|| load(RYZEN)), ..Self::NONE }
     }
 }
 
@@ -129,6 +140,11 @@ fn read(module: &impl Driver, function: &str, argument: u32) -> Option<u64> {
 impl<D: Driver> Registers<D> {
     pub fn msr(&self, index: u32) -> Option<u64> {
         read(&self.msr, "ioctl_read_msr", index)
+    }
+
+    /// Registers of the Ryzen's own controllers. Hold the lock of the PCI bus.
+    pub fn smn(&self, address: u32) -> Option<u32> {
+        read(&self.msr, "ioctl_read_smn", address).map(|v| v as u32)
     }
 
     /// The only place that writes to the processor.
@@ -254,7 +270,7 @@ pub(crate) mod tests {
             let mut written = self.written.borrow_mut();
             match function {
                 "ioctl_write_msr" => written.push((index, input[1] as u64)),
-                "ioctl_read_msr" => {
+                "ioctl_read_msr" | "ioctl_read_smn" => {
                     let last = written.iter().rev().find(|w| w.0 == index).map_or(0, |w| w.1);
                     output[0] = self.fixed.iter().find(|f| f.0 == index).map_or_else(|| match (index, last >> 32 & 0xFF) {
                         (0x150, 0x04) => 0x300,

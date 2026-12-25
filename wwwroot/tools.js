@@ -115,15 +115,15 @@
   const monitoring=()=>$("#systemInfo").classList.contains("monitoring"),monitorHost=$("#monitorData");
   // What the overview shows of a device, in this order; its own page has everything.
   const mainRows={
-    "Процессор":{"Температура":"Температура","Загрузка":"Загрузка","Vcore":"Vcore","Запрошенное (VID)":"VID","Частота P-ядер":"P-ядра","Частота E-ядер":"E-ядра","Кольцо":"Кольцо","Мощность":"Мощность"},
+    "Процессор":{"Температура":"Температура","Загрузка":"Загрузка","Напряжение ядер (Vcore)":"Vcore","Запрошенное напряжение (VID)":"VID","Частота P-ядер":"P-ядра","Частота E-ядер":"E-ядра","Частота ядер":"Ядра","Частота Ring/LLC (кэш L3)":"Ring","Мощность всего процессора":"Мощность"},
     "Видеокарта":{"Температура":"Температура","Hot Spot":"Hot Spot","Видеопамять":"Память","Загрузка":"Загрузка","Мощность":"Мощность","Частота ядра":"Частота ядра","Частота видеопамяти":"Частота памяти","Занято видеопамяти":"Занято памяти"},
     "Память":{"Загрузка":"Загрузка","Частота":"Частота","Температура DIMMA1":"DIMMA1","Температура DIMMA2":"DIMMA2","Температура DIMMB1":"DIMMB1","Температура DIMMB2":"DIMMB2"},
     "Плата":{"Мосфеты (VRM)":"Мосфеты","Чипсет":"Чипсет","Сокет":"Сокет","Плата":"Плата"}
   };
   // Set in the BIOS: they do not move, so a minimum and a maximum would only repeat them.
-  const fixedRows=["Лимит PL1","Лимит PL2","Лимит тока (IccMax)","Офсет ядер","Офсет кольца","Офсет L2 E-ядер","Офсет SA","AC Load Line","DC Load Line"];
+  const fixedRows=["Лимит PL1","Лимит PL2","Лимит тока (IccMax)","Офсет ядер"];
   // Not shown at the user's wish; RivaTuner still gets them.
-  const hiddenRows=["Самый занятый поток","Самое горячее ядро"];
+  const hiddenRows=["Самый занятый поток","Самое горячее ядро","Офсет кольца","Офсет L2 E-ядер","Офсет SA","AC Load Line","DC Load Line"];
   // The lists worth showing; the other per-core readings go to RivaTuner only.
   const shownFolds=["Частота по ядрам","Причины сброса частоты"];
   const number=text=>text.replace(/ \D+$/,""),range=r=>r.min===r.max?r.max:number(r.min)+" – "+r.max;
@@ -144,13 +144,14 @@
     }
     return host;
   }
-  function lines(rows){
-    const host=node("div","","lines"),head=node("div","","head");
+  function lines(rows,plain){
+    const host=node("div","",plain?"lines plain":"lines"),head=node("div","","head");
     for(const title of ["","Сейчас","Мин","Макс"])head.append(node("small",title));
-    host.append(head);
+    if(!plain)host.append(head);
     for(const r of rows){
       const line=node("div");
-      line.append(node("span",r.title),figure(r),node("i",r.still?"":r.min),node("i",r.still?"":r.max));
+      line.append(node("span",r.title),figure(r));
+      if(!plain)line.append(node("i",r.min),node("i",r.max));
       host.append(line);
     }
     return host;
@@ -175,20 +176,15 @@
     const memory={view:"Память",name:slots.map(g=>g.name).join(" + "),folds:[],all:[],rows:[...own("загрузка"),...clock,...slots.flatMap(g=>g.rows.filter(r=>r.title==="Температура").map(r=>({...r,title:"Температура "+g.name})))],
       settings:[{title:"Тайминги",rows:timings.filter(r=>r.title!=="Частота"&&r.title!=="VDDQ TX")},{title:"Заданные напряжения",rows:volts}]};
     // The board's chip measures Vcore, but it is looked for next to the VID.
-    const processors=simple("Процессор","Процессор"),vcore=of("Материнская плата").flatMap(g=>g.rows.filter(r=>r.title==="Vcore")).slice(0,1);
-    for(const d of processors){const at=d.rows.findIndex(r=>r.title==="Запрошенное (VID)");d.rows.splice(at<0?d.rows.length:at,0,...vcore)}
-    return [...processors,...simple("Видеокарта","Видеокарта"),...(memory.rows.length?[memory]:[]),...simple("Материнская плата","Плата"),
-      ...of("SSD").map(g=>({view:"SSD",name:g.name,folds:[],all:[],settings:[],rows:g.rows.map(r=>({...r,still:r.title==="Остаток ресурса"||r.title==="Записано"}))}))];
+    const processors=simple("Процессор","Процессор"),vcore=of("Материнская плата").flatMap(g=>g.rows.filter(r=>r.title==="Напряжение ядер (Vcore)")).slice(0,1);
+    for(const d of processors){const at=d.rows.findIndex(r=>r.title==="Запрошенное напряжение (VID)");d.rows.splice(at<0?d.rows.length:at,0,...vcore);d.errors=of("Ошибки Windows").flatMap(g=>g.rows)}
+    return [...processors,...simple("Видеокарта","Видеокарта"),...(memory.rows.length?[memory]:[]),...simple("Материнская плата","Плата")];
   }
   function overview(devices){
-    const cards=devices.filter(d=>d.view!=="SSD").map(d=>{
+    const cards=devices.map(d=>{
       const main=Object.entries(mainRows[d.view]).flatMap(([from,title])=>d.rows.filter(r=>r.title===from).map(r=>({...r,title})));
       return monitorCard(d.view,node("p",d.name),tiles(main,"big"));
-    }),drives=devices.filter(d=>d.view==="SSD");
-    if(drives.length){
-      const card=monitorCard("SSD",tiles(drives.flatMap(d=>d.rows.filter(r=>r.title==="Температура").map(r=>({...r,title:d.name}))),"big"));
-      card.classList.add("wide");cards.push(card);
-    }
+    });
     for(const card of cards){
       const more=node("button","Подробнее ›");
       more.dataset.view=card.querySelector("h3").textContent;card.querySelector("h3").after(more);
@@ -196,16 +192,17 @@
     return stack("pair",...cards);
   }
   function devicePage(d){
-    const is=(...units)=>r=>units.some(u=>r.value.endsWith(u)||r.max.endsWith(u)),fan=is("об/мин"),power=is("МГц","В","Вт"),section=(title,rows)=>rows.length?[monitorCard(title,lines(rows))]:[];
+    const is=(...units)=>r=>units.some(u=>r.value.endsWith(u)||r.max.endsWith(u)),fan=is("об/мин"),power=is("МГц","В","Вт"),heat=is("°C"),section=(title,rows,plain)=>rows.length?[monitorCard(title,lines(rows,plain))]:[];
     const settings=d.settings.filter(s=>s.rows.length).map(s=>monitorCard(s.title,tiles(s.rows,"fixed"))),live=d.view==="Память",board=d.view==="Плата";
-    const left=live?section("Показания",d.rows):[...section(board?"Температуры":"Температура и загрузка",d.rows.filter(r=>!fan(r)&&!power(r))),...section("Кулеры",d.rows.filter(fan))];
+    const left=live?[...section("Показания",d.rows.filter(r=>!heat(r)),true),...section("Температуры",d.rows.filter(heat).map(r=>({...r,title:r.title.replace("Температура ","")})))]:[...section(board?"Температуры":"Температура и загрузка",d.rows.filter(r=>!fan(r)&&!power(r))),...section("Кулеры",d.rows.filter(fan))];
+    const right=[...(live?[]:section(board?"Напряжения":"Частоты и питание",d.rows.filter(power))),...settings,...section("Аппаратные ошибки Windows (WHEA)",d.errors||[])];
     const page=node("div","","device");
     if(d.name)page.append(node("p",d.name));
     const folds=shownFolds.flatMap(title=>d.folds.filter(f=>f.title===title));
     if(folds.length){
       const card=monitorCard("Частота по ядрам");
       for(const {title,value} of folds){
-        const list=lines(d.all.filter(r=>r.fold===title).map(r=>({...r,title:r.title.replace(/^([PE])-core /,"$1-ядро ")})));
+        const list=lines(d.all.filter(r=>r.fold===title).map(r=>({...r,title:r.title.replace(/^([PE])-core /,"$1-ядро ").replace(/^Core /,"Ядро ")})));
         list.classList.add("compact");
         if(title==="Частота по ядрам"){card.append(list);continue}
         const more=node("details"),summary=node("summary",title);
@@ -214,9 +211,10 @@
         more.append(summary,list);
         card.append(more);
       }
-      left.push(card);
+      // The long per-core list has the left column to itself.
+      right.unshift(...left.splice(0));left.push(card);
     }
-    page.append(stack("pair",stack("column",...left),stack("column",...(live?[]:section(board?"Напряжения":"Частоты и питание",d.rows.filter(power))),...settings)));
+    page.append(stack("pair",stack("column",...left),stack("column",...right)));
     return page;
   }
   function renderMonitor(m){
@@ -229,7 +227,6 @@
     const devices=monitorDevices(m.groups.map(g=>{const [kind,...name]=g.title.split(" · ");return {...g,kind,name:name.join(" · ")}}));
     const shown=devices.filter(d=>d.view===monitorView),fresh=node("div");
     if(monitorView==="Обзор")fresh.append(overview(devices));
-    else if(monitorView==="SSD")fresh.append(stack("pair",...shown.map(d=>monitorCard(d.name,lines(d.rows)))));
     else fresh.append(...shown.map(devicePage));
     if(!fresh.querySelector(".card"))fresh.textContent="Чтение датчиков…";
     // Same rows: change only what differs, so a text selection and opened lists survive.
@@ -324,7 +321,7 @@
         block.append(node("h4","Тайминги и частота"),timings);
       }
       if(card.modules?.length)block.append(memoryTable(card.modules));
-      if(card.modules)block.append(node("p","VDD — питание памяти, VDDQ — линий данных, VPP — управляющих цепей. Показания обновляются, пока открыт этот раздел. Мощность и измеренные напряжения есть только при запущенном HWiNFO, Pulse показывает заданные. Прочерк означает, что данных нет.","sensorNote"));
+      if(card.modules)block.append(node("p","VDD — питание памяти, VDDQ — линий данных, VPP — управляющих цепей. Показания обновляются, пока открыт этот раздел. Мощность приблизительная: чип питания планки измеряет ток с шагом 0,125 А. Измеренные напряжения есть только при запущенном HWiNFO, Pulse показывает заданные. Прочерк означает, что данных нет.","sensorNote"));
       host.append(block);
     }
   }

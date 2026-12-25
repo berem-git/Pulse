@@ -2,12 +2,13 @@
 use super::settings::{self, Config, Design, FanProfile, LcdItem, RgbState, TempRgb, unbase64};
 use super::tools::{self, Tools};
 use super::window::{self, TICK, app, ask, attempt, guard, handle, post, tray, visible, with};
-use super::{core, exe, folder, folders, user, web};
+use super::{core, exe, folder, folders, updates, user, web};
 use crate::board::Board;
 use crate::fans::{Check, FanRule, Fans, PRESETS, floor_curve};
 use crate::feeds::{self, Feed};
 use crate::lighting::{self, EFFECTS, LightZone, Look, REPORT_ID, REPORT_LEN, TARGETS};
 use crate::number::decimal;
+use crate::pawnio;
 use crate::programs::base64;
 use crate::removal::same;
 use crate::screen::{self, Folders, Layout, Player};
@@ -28,7 +29,6 @@ pub struct App {
     pub tools: Tools,
     pub notice: Option<String>, // one-time message for the page
     admin: bool,
-    board: String,
     unread: bool, // config.json is there but was not understood: it is copied before the first save
     rgb_boot: Option<Vec<u8>>, // board lighting at app start, for when no look was ever applied here
     rgb_dark: bool,            // what is switched off right now
@@ -123,8 +123,7 @@ impl App {
     pub fn start(admin: bool) {
         let folder = folder();
         let mut notice = None;
-        let board = Board::open();
-        let name = board.name();
+        let board = Board::open(Some(&folder.join("board-chips.txt")));
         let _ = fs::create_dir_all(media());
         let player = Arc::new(Player::new(screen_folders(), Box::new(|| {
             post(|| { app(|a| { a.sync_design(); a.send_init(); }); });
@@ -137,7 +136,6 @@ impl App {
             config: Config::parse("{}").expect("the defaults"),
             fans: Fans::new(Box::new(board), folder.into()),
             tools, notice, admin, player,
-            board: name,
             unread: false,
             rgb_boot: lighting::read().ok(), // no lighting controller: temperature colour just won't work
             rgb_dark: false, lcd_dark: false, before_dark: None, locked: false, asleep: false,
@@ -156,6 +154,7 @@ impl App {
             });
         }
         window::APP.with(|app| *app.borrow_mut() = Some(new));
+        updates::resume();
     }
 
     /// OnFormClosed: the fans go first, whatever happens to the rest.
@@ -225,8 +224,10 @@ impl App {
         self.config.lcd_media.clone().filter(|id| self.config.lcd_items.iter().any(|item| item.id == *id))
     }
 
-    fn save(&mut self) -> Res<()> {
-        self.config.fans = self.fans.rules();
+    pub fn save(&mut self) -> Res<()> {
+        if !self.fans.list.is_empty() { // without the driver of the board there are none: the saved curves stay
+            self.config.fans = self.fans.rules();
+        }
         self.config.lcd_media = if self.lcd_dark { self.before_dark.clone() } else { self.player.current() };
         let file = folder().join("config.json");
         if self.unread { // no copy, no save: it may only be held by another program for a moment
@@ -301,11 +302,17 @@ impl App {
         self.send_readings();
     }
 
-    /// The next step of the fan check, also the first one.
+    /// The next step of the fan check or of the trial of the headers.
     pub fn check_step(&mut self) {
-        match self.fans.check_step() {
+        let trial = self.fans.trying();
+        self.step(trial);
+    }
+
+    /// Also the first one.
+    fn step(&mut self, trial: bool) {
+        match if trial { self.fans.trial_step() } else { self.fans.check_step() } {
             Check::Wait { step, of, duty, wait } => {
-                web::send(json!({ "type": "fanCheck", "step": step, "of": of, "duty": duty }));
+                web::send(json!({ "type": "fanCheck", "step": step, "of": of, "duty": duty, "trial": trial }));
                 unsafe { SetTimer(handle(), window::CHECK, wait, None) };
             }
             Check::Done { abort } => {
@@ -361,9 +368,10 @@ impl App {
             "fanCheck": self.fans.check_report(),
             "canSaveCheck": !self.fans.check_min().is_empty(),
             "checking": self.fans.checking(),
+            "headers": self.fans.headers(),
             "preset": config.preset,
             "rgb": config.rgb,
-            "board": self.board,
+            "pawnio": !pawnio::missing(),
             "rgbAvailable": self.rgb_boot.is_some(),
             "cpuAvailable": !self.fans.temps.is_empty(),
             "zones": TARGETS.iter().map(|z| json!({ "id": z.id, "name": z.name })).collect::<Vec<_>>(),
@@ -717,8 +725,22 @@ impl App {
                 web::toast("Вернул предыдущую подсветку", false);
             }
             "fanCheck" => if !self.fans.checking() && self.fans.fatal.is_none() {
-                self.check_step();
+                self.step(false);
             },
+            // A second trial would take fans away from their curves: the page offers it only while the BIOS has them all.
+            "fanTrial" => if !self.fans.checking() && self.fans.fatal.is_none() && self.fans.list.is_empty() {
+                self.step(true);
+            },
+            "fanTrust" => {
+                let fans = m["fans"].as_array().ok_or("нет поля fans")?.iter().map(|f| Ok((text(f, "id")?.to_string(), f["pump"] == true))).collect::<Res<Vec<_>>>()?;
+                self.fans.trust(&fans)?;
+                if !fans.is_empty() { // the owner chooses anew: old curves may be of another try, the first start chose a profile for no fans
+                    self.config.preset = None;
+                    self.config.fans = Default::default();
+                }
+                self.save()?;
+                post(restart); // the board is opened at the start only
+            }
             "preset" => {
                 self.apply_preset(text(m, "id")?)?;
                 self.send_init();

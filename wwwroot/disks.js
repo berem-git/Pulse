@@ -1,6 +1,17 @@
 (() => {
   let folder=0, mode="tree", extension=null, page=0, busy=false, debounce, last, activeDrive;
-  const colors=["#9656dc","#4076c6","#168697","#c05d88","#5557ba","#277f67","#b67036","#7154b1"];
+  // One colour for every kind of file, in the map, the list of types and the table.
+  const kinds=[
+    ["Видео","#b8498a",/^\.(mp4|mkv|avi|mov|webm|wmv|m2ts|ts|flv|bik|bk2|usm)$/],
+    ["Изображения","#2f8f5b",/^\.(jpe?g|png|gif|webp|bmp|tiff?|heic|avif|svg|ico|psd|raw|cr2|nef|arw|dng|dds|tga|ktx2?)$/],
+    ["Звук","#a8842a",/^\.(mp3|flac|wav|ogg|opus|m4a|aac|wma|wem|bnk|fsb|bank)$/],
+    ["Архивы и образы","#c0622d",/^\.(zip|rar|7z|gz|xz|zst|tar|bz2|iso|img|vhdx?|vmdk|vdi|wim|esd|cab|msix|appx|jar|whl)$/],
+    ["Программы","#3f74cf",/^\.(exe|dll|sys|msi|msp|ocx|cpl|drv|node|pyd|so|lib|pdb|rlib|mui|winmd|efi)$/],
+    ["Данные игр","#8a55d6",/^\.(pak|ucas|utoc|vpk|bsa|ba2|rpf|forge|assets|ress|resource|bundle|unity3d|cas|cat|wad|big|dat|bin|data|archive|psarc|arc|upk|uasset|ubulk)$/],
+    ["Документы и код","#17899b",/^\.(pdf|docx?|xlsx?|pptx?|txt|md|csv|json|xml|html?|css|jsx?|tsx?|py|rs|cs|cpp|c|h|java|go|php|sql|ya?ml|log|epub|fb2|djvu)$/],
+  ];
+  const extensionOf=name=>/.\.[^.]+$/.test(name)||/^\.[^.]+$/.test(name)?name.slice(name.lastIndexOf(".")).toLowerCase():"";
+  const kind=extension=>kinds.find(k=>k[2].test(extension))||["Прочее","#64667f"];
   const number=n=>n.toLocaleString("ru-RU");
   function bytes(n) {
     const units=["Б","КБ","МБ","ГБ","ТБ","ПБ"];
@@ -52,15 +63,12 @@
       data.append(pages);
     }
   }
-  function choose(path) {
-    if(busy || path===activeDrive) return;
+  function scan(path) {
+    if(busy || !path) return;
     clearTimeout(debounce);
     clearCopies();activeDrive=path;last=summary=null;
-    $("#diskResults").hidden=true;
-    post({type:"diskClear"});
-    document.querySelectorAll("#volumes button").forEach(b=>b.classList.toggle("active",b.dataset.drive===path));
-    status("Выбрано · "+path);
-    scanning(false);
+    scanning(true);
+    post({type:"diskScan",drive:path});
   }
   function scanning(on,editing=false) {
     busy=on;
@@ -131,38 +139,79 @@
     else if (item.files>=0) open(item.id,"tree");
     else post({type:"diskShow",id:item.id});
   }
-  const color=item=>colors[(Math.abs(item.id)+item.name.charCodeAt(0))%colors.length];
+  const color=item=>item.id>=0&&item.files>=0?"#4b4d68":kind(item.id===-1?item.extension:extensionOf(item.name))[1];
   function map(result) {
     const host=$("#diskMap");
     host.replaceChildren();
     if(!result.total){host.hidden=true;return;}
     host.hidden=false;
-    const tiles=result.tiles.filter(t=>t.bytes>0);
-    const rest=result.total-tiles.reduce((sum,t)=>sum+t.bytes,0);
-    if(rest>0) tiles.push({id:-2,name:"Остальные",bytes:rest});
+    const parts=document.createDocumentFragment();
+    // What is too small for the map: named at the top, bare ground inside a folder.
+    const filled=(items,total)=>{
+      const rest=total-items.reduce((sum,t)=>sum+t.bytes,0);
+      return rest>0?[...items,{id:-2,name:"Остальные",bytes:rest}]:items;
+    };
     const width=host.clientWidth,height=host.clientHeight;
     if(!width||!height) return;
     // Recursively divide along the longer side, balancing the summed file sizes.
-    function split(items,x,y,w,h,total) {
+    function split(items,x,y,w,h,total,folder) {
+      if(w<2||h<2) return;
       if(items.length===1) {
-        const t=items[0], base=t.id===-2?"#424457":color(t);
+        const t=items[0];
+        if(t.id===-2&&folder) return;
+        if(folder) t.path=folder+(folder.endsWith("\\")?"":"\\")+t.name;
+        const inside=t.inside?.length&&w>12&&h>12, base=t.id===-2?"#33354a":color(t);
         const b=button("",()=>t.id===-2?$("#diskRows").scrollIntoView({block:"nearest"}):select(t),
           (t.path||t.name)+" · "+bytes(t.bytes));
-        Object.assign(b.style,{left:x+"px",top:y+"px",width:w+"px",height:h+"px",background:"linear-gradient(145deg,"+base+","+base+"a8)"});
-        if(w>50 && h>22) {
+        Object.assign(b.style,{left:x+"px",top:y+"px",width:w+"px",height:h+"px"});
+        const title=w>50&&h>(inside?44:22);
+        if(inside) b.className="inside";
+        else b.style.background="linear-gradient(145deg,"+base+","+base+"b8)";
+        if(title) {
           const name=document.createElement("b");name.textContent=t.name;b.append(name);
-          if(h>46){ const value=document.createElement("span");value.textContent=bytes(t.bytes);b.append(value); }
+          if(inside?w>150:h>46){ const value=document.createElement("span");value.textContent=bytes(t.bytes);b.append(value); }
         }
+        if(folder!==here) b.tabIndex=-1; // the table leads there too
         context(b,t);
-        host.append(b); return;
+        parts.append(b);
+        if(inside) {
+          const top=title?20:2;
+          split(filled(t.inside,t.bytes),x+2,y+top,w-4,h-top-2,t.bytes,t.path);
+        }
+        return;
       }
       let sum=items[0].bytes,k=1;
       while(k<items.length-1 && Math.abs(sum+items[k].bytes-total/2)<Math.abs(sum-total/2)) sum+=items[k++].bytes;
       const f=sum/total, horiz=w>=h;
-      split(items.slice(0,k),x,y,horiz?w*f:w,horiz?h:h*f,sum);
-      split(items.slice(k),x+(horiz?w*f:0),y+(horiz?0:h*f),horiz?w*(1-f):w,horiz?h:h*(1-f),total-sum);
+      split(items.slice(0,k),x,y,horiz?w*f:w,horiz?h:h*f,sum,folder);
+      split(items.slice(k),x+(horiz?w*f:0),y+(horiz?0:h*f),horiz?w*(1-f):w,horiz?h:h*(1-f),total-sum,folder);
     }
-    split(tiles,0,0,width,height,result.total);
+    const here=result.tiles[0]?.inside?result.trail.at(-1).path:"";
+    split(filled(result.tiles.filter(t=>t.bytes>0),result.total),0,0,width,height,result.total,here);
+    host.append(parts);
+  }
+  function types(list) {
+    const host=$("#diskTypes");
+    host.hidden=!list.length;
+    host.replaceChildren();
+    if(!list.length)return;
+    host.innerHTML="<h3>Типы файлов</h3>";
+    const all=last.trail.at(-1).bytes;
+    for(const t of list) {
+      const row=button("",()=>select(t),kind(t.extension)[0]+" · "+number(t.files)+" файлов");
+      row.innerHTML="<i></i><b></b><span></span><em></em>";
+      const [mark,name,share,size]=row.children;
+      mark.style.background=color(t);name.textContent=t.name;
+      share.textContent=(all?100*t.bytes/all:0).toLocaleString("ru-RU",{maximumFractionDigits:1})+" %";
+      size.textContent=bytes(t.bytes);
+      host.append(row);
+    }
+    const legend=el("div","diskLegend");
+    for(const [name,shade] of [...kinds,kind("")]) {
+      const item=document.createElement("span"),mark=document.createElement("i");
+      mark.style.background=shade;item.append(mark,name);legend.append(item);
+    }
+    host.append(legend);
   }
   function render(r) {
     last=r;page=r.page;
@@ -174,10 +223,11 @@
       trail.append(button(node.name,()=>open(node.id,"tree"),node.path));
     }
     if(extension!==null) trail.append(button((extension||"Без расширения")+" ×",()=>open(folder,"types")));
+    types(r.types||[]);
     map(r);
     $("#diskCount").textContent=number(r.count)+" объектов · "+bytes(r.total);
     const host=$("#diskRows");
-    host.innerHTML='<div class="diskRow"><span>Название</span><span>Доля</span><span>Файлов</span><span>Размер</span><span></span></div>';
+    host.innerHTML='<div class="diskRow"><span>Название</span><span>Доля</span><span>Файлов</span><span>Размер</span><span>Изменён</span><span></span></div>';
     if(!r.count)host.append(el("div","empty","Здесь ничего нет"));
     for (const t of r.rows) {
       const row=el("div","diskRow");
@@ -188,7 +238,9 @@
       bar.firstChild.style.width=share+"%";bar.title=share.toFixed(2)+"%";
       const count=document.createElement("span");count.textContent=t.files<0?"—":number(t.files);
       const size=document.createElement("b");size.textContent=bytes(t.bytes);
-      row.append(name,bar,count,size);
+      const changed=document.createElement("span");
+      if(t.changed){const at=new Date(t.changed*1000);changed.textContent=at.toLocaleDateString("ru-RU");changed.title=at.toLocaleString("ru-RU")}
+      row.append(name,bar,count,size,changed);
       if(t.id>0){
         context(row,t);
         row.append(button("⋯",e=>{
@@ -206,13 +258,7 @@
   $('nav [data-page="disks"]').addEventListener("click",()=>post({type:"diskVolumes"}));
   $("#diskStop").onclick=()=>post({type:"diskStop"});
   $("#diskFolder").onclick=()=>post({type:"diskPick"});
-  $("#diskScan").onclick=()=>{
-    if(busy||!activeDrive)return;
-    clearCopies();last=summary=null;
-    $("#diskResults").hidden=true;
-    scanning(true);
-    post({type:"diskScan",drive:activeDrive});
-  };
+  $("#diskScan").onclick=()=>scan(activeDrive);
   $("#diskSort").onchange=()=>query();
   $("#diskSearch").oninput=()=>{clearTimeout(debounce);debounce=setTimeout(()=>query(),60)};
   $("#diskPrev").onclick=()=>query(page-1);
@@ -222,13 +268,16 @@
     if(m.type==="volumes"){
       const host=$("#volumes");host.replaceChildren();
       for(const drive of m.drives){
-        const b=button("",()=>choose(drive.path),"Выбрать "+drive.path+" · Всего "+bytes(drive.size));
+        const b=button("",()=>{if(drive.path!==activeDrive||!summary)scan(drive.path)},"Сканировать "+drive.path+" · Всего "+bytes(drive.size));
         b.className="card";b.disabled=busy;b.dataset.drive=drive.path;
         b.classList.toggle("active",drive.path===activeDrive);
-        b.innerHTML="<strong></strong><i><em></em></i><small></small>";
+        b.innerHTML="<strong></strong> <span></span><i><em></em></i><small></small><small></small>";
         b.querySelector("strong").textContent=drive.path.slice(0,2);
+        b.querySelector("span").textContent=drive.label||"Локальный диск";
         b.querySelector("em").style.width=(100-100*drive.free/drive.size)+"%";
-        b.querySelector("small").textContent=bytes(drive.free)+" своб.";
+        const [used,free]=b.querySelectorAll("small");
+        used.textContent="Занято "+bytes(drive.size-drive.free)+" из "+bytes(drive.size);
+        free.textContent="Свободно "+bytes(drive.free);
         host.append(b);
       }
     }
@@ -238,14 +287,14 @@
       scanning(false);skipped=m.skipped??skipped;showCopies(m.result);
       status(activeDrive+" · "+bytes(summary.bytes)+" · Файлов "+number(summary.files));
     }
-    if(m.type==="diskSelected")choose(m.path);
+    if(m.type==="diskSelected")scan(m.path);
     if(m.type==="diskStart"){
       last=null;activeDrive=m.path;scanning(true);$("#diskResults").hidden=true;
       document.querySelectorAll("#volumes button").forEach(b=>b.classList.toggle("active",b.dataset.drive===m.path));
       status("Сканирование · "+m.path);
     }
     if(m.type==="diskProgress"){
-      const p=m.progress;status(number(p.files)+" файлов · "+bytes(p.bytes)+" · "+p.path);
+      const p=m.progress;status([number(p.files)+" файлов",bytes(p.bytes),p.path].filter(Boolean).join(" · "));
     }
     if(m.type==="diskReady"||m.type==="diskEdited"){
       summary=m.type==="diskReady"?m:{...summary,...m};

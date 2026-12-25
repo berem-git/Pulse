@@ -16,7 +16,7 @@ use windows::core::{BSTR, HSTRING, VARIANT};
 use winreg::RegKey;
 use winreg::enums::HKEY_LOCAL_MACHINE;
 
-const CIMV2: &str = r"root\cimv2";
+pub(crate) const CIMV2: &str = r"root\cimv2";
 const STORAGE: &str = r"root\Microsoft\Windows\Storage";
 /// BusType of MSFT_PhysicalDisk.
 const NVME: &str = "17";
@@ -38,13 +38,13 @@ fn pairs<const N: usize>(fields: [(&str, String); N]) -> Fields {
     fields.map(|(name, value)| (name.to_string(), value)).into()
 }
 
-type Rows<const N: usize> = Res<Vec<[String; N]>>;
+pub(crate) type Rows<const N: usize> = Res<Vec<[String; N]>>;
 
 /// Windows may leave a query without an answer for good.
 const PATIENCE: i32 = 30_000; // ms
 
 /// The rows of a WMI table, "" for what is not set. Every query has its own thread: they run side by side, and the caller may be the window's thread.
-fn query<const N: usize>(scope: &'static str, table: &'static str, columns: [&'static str; N]) -> JoinHandle<Rows<N>> {
+pub(crate) fn query<const N: usize>(scope: &'static str, table: &'static str, columns: [&'static str; N]) -> JoinHandle<Rows<N>> {
     std::thread::spawn(move || {
         unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }.ok().map_err(|e| e.to_string())?;
         // The error holds a COM object too: only its text may outlive CoUninitialize.
@@ -91,7 +91,7 @@ unsafe fn read<const N: usize>(scope: &str, table: &str, columns: [&str; N], pat
     }
 }
 
-fn finish<const N: usize>(query: JoinHandle<Rows<N>>) -> Rows<N> {
+pub(crate) fn finish<const N: usize>(query: JoinHandle<Rows<N>>) -> Rows<N> {
     query.join().unwrap_or_else(|_| Err("внутренняя ошибка".into()))
 }
 
@@ -113,7 +113,7 @@ fn size(bytes: f64) -> String {
 }
 
 /// From 20240131……
-fn date(value: &str) -> String {
+pub(crate) fn date(value: &str) -> String {
     let part = |from: usize, to: usize| value.get(from..to).filter(|s| s.bytes().all(|c| c.is_ascii_digit())).and_then(|s| s.parse::<u32>().ok()).unwrap_or(0);
     let (year, month, day) = (part(0, 4), part(4, 6), part(6, 8));
     let days = match month {

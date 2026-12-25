@@ -5,6 +5,7 @@ use crate::number::decimal;
 use crate::pawnio::{Driver, Get, MailboxLock, Registers};
 use crate::shared::{Hardware, Sensor};
 use crate::snapshot::MAP;
+use crate::whea::Errors;
 use crate::{drives, pcinfo};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -35,15 +36,14 @@ pub const GPU: u64 = 8;
 pub const DISKS: u64 = 16;
 pub const ALL: u64 = 31;
 
-/// What a page of «Мониторинг» shows. Vcore of the processor page is measured by the board.
+/// What a page of «Мониторинг» shows: the drives are for RivaTuner only. Vcore of the processor page is measured by the board.
 pub fn parts_of(page: &str) -> u64 {
     match page {
         "Процессор" => CPU | BOARD,
         "Видеокарта" => GPU,
         "Память" => MEMORY,
         "Плата" => BOARD,
-        "SSD" => DISKS,
-        _ => ALL,
+        _ => ALL & !DISKS,
     }
 }
 
@@ -118,11 +118,12 @@ struct State {
     disks: Option<Vec<(u32, String)>>,
     counters: BTreeMap<u32, [i64; 4]>,
     smart_at: Option<Instant>,
+    errors: Option<Errors>,
 }
 
 impl State {
     const NEW: State = State { devices: vec![], pass: 0, map: None, status: "", registers: Registers::NONE, loaded: false, fixed_cpu: None,
-        nvidia_bus: None, disks: None, counters: BTreeMap::new(), smart_at: None };
+        nvidia_bus: None, disks: None, counters: BTreeMap::new(), smart_at: None, errors: None };
 
     /// One pass over sensors that are already updated, plus what the library does not read. Not on the UI thread.
     fn collect(&mut self, hardware: &[&Hardware], parts: u64, publish: bool, map_name: &str) {
@@ -130,12 +131,16 @@ impl State {
             (self.registers, self.loaded) = (Registers::load(), true);
         }
         self.pass += 1;
+        let mut cards = 0;
         for h in hardware {
             match h.kind {
                 "Cpu" if parts & CPU != 0 => self.cpu(h),
                 "SuperIO" if parts & BOARD != 0 => self.board(h),
                 "Memory" => self.memory(h), // the graphics card and the memory come only when they are wanted
-                "GpuNvidia" | "GpuAmd" | "GpuIntel" => self.gpu(h),
+                "GpuNvidia" | "GpuAmd" => {
+                    self.gpu(h, cards);
+                    cards += 1;
+                }
                 _ => {}
             }
         }
@@ -145,12 +150,15 @@ impl State {
         if parts & DISKS != 0 {
             self.disks();
         }
+        if parts & CPU != 0 {
+            self.errors();
+        }
         self.frames();
         self.publish(publish, map_name);
     }
 
     fn snapshot(&self) -> Value {
-        const ORDER: [&str; 6] = ["Процессор", "Оперативная память", "Планка", "Видеокарта", "Материнская плата", "SSD"];
+        const ORDER: [&str; 7] = ["Процессор", "Оперативная память", "Планка", "Видеокарта", "Материнская плата", "SSD", "Ошибки Windows"];
         let fresh = |r: &Reading| self.pass - r.pass <= 20;
         let mut devices: Vec<_> = self.devices.iter().filter(|d| d.name != FRAMES_DEVICE).collect();
         devices.sort_by_key(|d| ORDER.iter().position(|&kind| d.title.split(" · ").next() == Some(kind)));
@@ -182,24 +190,24 @@ impl State {
         let registers = &self.registers;
         let d = device(&mut self.devices, self.pass, &format!("CPU [#0]: {}", h.name), 0, format!("Процессор · {}", h.name));
         let performance = h.sensors.iter().filter(|s| s.kind == "Clock" && s.name.starts_with("P-Core")).count() as i32;
-        // The library multiplies the ratio by its own estimate of the bus clock, 0.5 % too high here.
-        // shortcut: assumes a 100 MHz bus, use the measured one if BCLK is ever overclocked
-        let bus = named(h, "Clock", "Bus Speed").unwrap_or(100.0);
-        let mhz = |v: f64| (v / bus).round_ties_even() * 100.0;
         let highest = |kind: &str, wanted: &dyn Fn(&str) -> bool| {
             h.sensors.iter().filter(|s| s.kind == kind && wanted(&s.name)).filter_map(value).reduce(f64::max)
         };
 
         d.set(USAGE, "Total CPU Usage", "%", named(h, "Load", "CPU Total"), "Загрузка");
         d.set(USAGE, "Max CPU/Thread Usage", "%", named(h, "Load", "CPU Core Max"), "Самый занятый поток");
-        d.set(CLOCK, "P-core Max Clock", "MHz", highest("Clock", &|name| name.starts_with("P-Core")).map(mhz), "Частота P-ядер");
-        d.set(CLOCK, "E-core Max Clock", "MHz", highest("Clock", &|name| name.starts_with("E-Core")).map(mhz), "Частота E-ядер");
-        d.set(CLOCK, "Ring/LLC Clock", "MHz", registers.msr(0x621).map(|v| (v & 0x7F) as f64 * 100.0), "Кольцо");
+        d.set(CLOCK, "P-core Max Clock", "MHz", highest("Clock", &|name| name.starts_with("P-Core")), "Частота P-ядер");
+        d.set(CLOCK, "E-core Max Clock", "MHz", highest("Clock", &|name| name.starts_with("E-Core")), "Частота E-ядер");
+        d.set(CLOCK, "Core Max Clock", "MHz", highest("Clock", &|name| name.starts_with("CPU Core")), "Частота ядер"); // all of them alike
+        d.set(CLOCK, "Ring/LLC Clock", "MHz", registers.msr(0x621).map(|v| (v & 0x7F) as f64 * 100.0).filter(|&clock| clock > 0.0), "Частота Ring/LLC (кэш L3)");
         d.set(TEMP, "CPU Package", "°C", named(h, "Temperature", "CPU Package"), "Температура");
         d.set(TEMP, "Core Max", "°C", named(h, "Temperature", "Core Max"), "Самое горячее ядро");
-        d.set(VOLT, "Core VID Max", "V", highest("Voltage", &|name| core_name(name, 0).is_some()), "Запрошенное (VID)");
-        d.set(WATT, "CPU Package Power", "W", named(h, "Power", "CPU Package"), "Мощность");
-        d.set(WATT, "IA Cores Power", "W", named(h, "Power", "CPU Cores"), "Мощность ядер");
+        for die in h.sensors.iter().filter(|s| s.name.starts_with("CCD")) {
+            d.set(TEMP, &format!("CPU {} (Tdie)", die.name), "°C", value(die), &format!("Кристалл {}", die.name));
+        }
+        d.set(VOLT, "Core VID Max", "V", highest("Voltage", &|name| core_name(name, 0).is_some()), "Запрошенное напряжение (VID)");
+        d.set(WATT, "CPU Package Power", "W", named(h, "Power", "CPU Package"), "Мощность всего процессора");
+        d.set(WATT, "IA Cores Power", "W", named(h, "Power", "CPU Cores").filter(|&watts| watts > 0.0), "Мощность только ядер");
 
         if let Some(units) = registers.msr(0x606) && let Some(limits) = registers.msr(0x610) {
             let unit = 1.0 / (1 << (units & 15)) as f64;
@@ -224,7 +232,7 @@ impl State {
         for s in &h.sensors {
             let Some(core) = core_name(&s.name, performance) else { continue };
             match s.kind {
-                "Clock" => d.set_folded(CLOCK, &format!("{core} Clock"), "MHz", value(s).map(mhz), &core, Some("Частота по ядрам")),
+                "Clock" => d.set_folded(CLOCK, &format!("{core} Clock"), "MHz", value(s), &core, Some("Частота по ядрам")),
                 "Voltage" => d.set_folded(VOLT, &format!("{core} VID"), "V", value(s), &core, Some("Запрошенное напряжение по ядрам")),
                 "Temperature" => d.set_folded(TEMP, &core, "°C", value(s), &core, Some("Температура по ядрам")),
                 _ => {}
@@ -237,9 +245,16 @@ impl State {
     fn board(&mut self, h: &Hardware) {
         let parent = h.parent.as_deref().unwrap_or_default();
         let d = device(&mut self.devices, self.pass, &format!("{parent} ({})", h.name), 0, format!("Материнская плата · {parent}"));
+        // The names of the inputs are known for one board only: any other shows its own.
+        let other = parent != crate::board::BOARD;
+        if h.sensors.is_empty() {
+            d.set(OTHER, "Sensors unavailable", "Yes/No", Some(1.0), "Датчики недоступны или закрыты в BIOS");
+        }
         for s in &h.sensors {
             let Some(value) = value(s) else { continue };
-            if let Some((_, _, label, title)) = BOARD_NAMES.into_iter().find(|n| n.0 == s.kind && n.1 == s.name) {
+            if other && s.kind == "Temperature" {
+                d.set(TEMP, &s.name, "°C", Some(value), &s.name);
+            } else if let Some((_, _, label, title)) = BOARD_NAMES.into_iter().find(|n| n.0 == s.kind && n.1 == s.name) {
                 if s.kind == "Temperature" && value > -20.0 {
                     d.set(TEMP, label, "°C", Some(value), title);
                 } else if s.kind == "Voltage" && value > 0.0 {
@@ -251,7 +266,7 @@ impl State {
             }
         }
         // The regulator reports its rail through the system agent, not through the board chip.
-        d.set(VOLT, "SA VID", "V", self.registers.bar_wide(0x5918).map(|agent| (agent >> 40 & 0xFFFF) as f64 / 8192.0), "System Agent (SA)");
+        d.set(VOLT, "SA VID", "V", gen12_to_14().then_some(&self.registers).and_then(|registers| registers.bar_wide(0x5918)).map(|agent| (agent >> 40 & 0xFFFF) as f64 / 8192.0), "System Agent (SA)");
     }
 
     fn memory(&mut self, h: &Hardware) {
@@ -271,15 +286,18 @@ impl State {
         };
         let d = device(&mut self.devices, self.pass, &format!("DIMM [#{slot}] ({name})"), slot, format!("Планка · {name}"));
         d.set(TEMP, "SPD Hub Temperature", "°C", value(sensor).filter(|&v| v > 0.0), "Температура");
-        if let Some([vdd, vddq, vpp]) = h.rails.and_then(decode_rails) {
+        let rails = h.rails.and_then(decode_rails);
+        d.set(WATT, "Total Power", "W", h.meters.zip(rails).and_then(|(meters, rails)| decode_power(meters, rails)), "Мощность");
+        if let Some([vdd, vddq, vpp]) = rails {
             d.set(VOLT, "VDD (SWA) Voltage", "V", Some(vdd), "VDD (заданное)");
             d.set(VOLT, "VDDQ (SWB) Voltage", "V", Some(vddq), "VDDQ (заданное)");
             d.set(VOLT, "VPP (SWC) Voltage", "V", Some(vpp), "VPP (заданное)");
         }
     }
 
-    fn gpu(&mut self, h: &Hardware) {
-        let d = device(&mut self.devices, self.pass, &format!("dGPU [#0]: {}", h.name), 0, format!("Видеокарта · {}", h.name));
+    /// `number`: from 0, two cards may have one name.
+    fn gpu(&mut self, h: &Hardware, number: i32) {
+        let d = device(&mut self.devices, self.pass, &format!("dGPU [#{number}]: {}", h.name), number, format!("Видеокарта · {}", h.name));
         for (kind, name, reading, label, unit, title) in GPU_NAMES {
             let value = named(h, kind, name).or_else(|| {
                 // The driver of NVIDIA stopped reporting the hot spot for RTX 50, the card's own registers still have it. The module only reads.
@@ -355,6 +373,16 @@ impl State {
                 d.set(USAGE, "Total Activity", "%", Some((100.0 - change(2) / 1e5 / seconds).clamp(0.0, 100.0)), "Активность");
             }
         }
+    }
+
+    fn errors(&mut self) {
+        self.errors = self.errors.take().or_else(Errors::since_boot);
+        let count = self.errors.as_mut().and_then(Errors::count);
+        if count.is_none() {
+            self.errors = None; // subscribe anew on the next pass
+        }
+        let d = device(&mut self.devices, self.pass, "Windows Hardware Errors (WHEA)", 0, "Ошибки Windows".into());
+        d.set(OTHER, "Total Errors", "", count.map(f64::from), "Всего ошибок");
     }
 
     fn frames(&mut self) {
@@ -482,7 +510,7 @@ fn vcore_scale(board: &str) -> f64 {
 
 // The library knows this chip but not every board: inputs it calls «Voltage #1», «CPU I/O» and so on do not match here and are left out.
 const BOARD_NAMES: [(&str, &str, &str, &str); 9] = [
-    ("Voltage", "Vcore", "Vcore", "Vcore"),
+    ("Voltage", "Vcore", "Vcore", "Напряжение ядер (Vcore)"),
     ("Voltage", "DIMM", "VDD2", "Контроллер памяти (VDD2)"),
     ("Voltage", "+12V", "+12V", "Линия +12 В"),
     ("Voltage", "+5V", "+5V", "Линия +5 В"),
@@ -506,6 +534,18 @@ fn decode_rails(registers: [i32; 4]) -> Option<[f64; 3]> {
     ((1.0..=2.1).contains(&rails[0]) && (1.0..=2.1).contains(&rails[1]) && (1.6..=2.1).contains(&rails[2])).then_some(rails)
 }
 
+/// Watts of a module: its power chip counts in 0.125 A or 0.125 W, for every rail or for all together. It counts amperes unless a program
+/// (HWiNFO) has switched it. The set voltages stand in for the measured ones, they differ by a percent or so.
+fn decode_power([a, b, c, select, units]: [i32; 5], rails: [f64; 3]) -> Option<f64> {
+    let steps = [a, b & 0x3F, c & 0x3F].map(f64::from);
+    let sum = match (units & 0x40 != 0, select & 2 != 0) {
+        (true, true) => steps[0],
+        (true, false) => steps.iter().sum(),
+        (false, _) => steps.iter().zip(rails).map(|(amperes, volts)| amperes * volts).sum(),
+    };
+    (sum > 0.0).then_some(sum * 0.125)
+}
+
 /// Bit 30 marks a live channel, the low half is the temperature in 1/256 °C.
 fn hottest_channel(raw: [i64; 6]) -> Option<f64> {
     raw.iter().filter(|&r| r & 0x4000_0000 != 0).map(|r| (r & 0xFFFF) as f64 / 256.0).filter(|&t| t > 0.0 && t < 150.0).reduce(f64::max)
@@ -521,7 +561,7 @@ const GPU_NAMES: [(&str, &str, u32, &str, &str, &str); 10] = [
     ("Temperature", "GPU Core", TEMP, "GPU Temperature", "°C", "Температура"),
     ("Temperature", HOT_SPOT, TEMP, "GPU Hot Spot Temperature", "°C", "Hot Spot"),
     ("Temperature", "GPU Memory Junction", TEMP, "GPU Memory Junction Temperature", "°C", "Видеопамять"),
-    ("Load", "GPU Memory", USAGE, "GPU Memory Usage", "%", "Видеопамять занята"),
+    ("Load", "GPU Memory", USAGE, "GPU Memory Usage", "%", "Заполнение видеопамяти"),
     ("SmallData", "GPU Memory Used", OTHER, "GPU Memory Allocated", "MB", "Занято видеопамяти"),
 ];
 
@@ -736,7 +776,7 @@ mod tests {
 
     #[test]
     fn a_page_reads_only_its_own_parts() {
-        assert_eq!([parts_of("Видеокарта"), parts_of("Процессор"), parts_of("Обзор")], [GPU, CPU | BOARD, ALL]);
+        assert_eq!([parts_of("Видеокарта"), parts_of("Процессор"), parts_of("Обзор")], [GPU, CPU | BOARD, ALL & !DISKS]);
         assert_eq!(CPU | BOARD | MEMORY | GPU | DISKS, ALL);
     }
 
@@ -762,6 +802,39 @@ mod tests {
     }
 
     #[test]
+    fn a_ryzen_and_two_cards_have_their_rows() {
+        let sensor = |kind, name: &str, value| Sensor { kind, name: name.into(), value: Some(value), ..Default::default() };
+        let hardware = |kind, name: &str, sensors| Hardware { kind, name: name.into(), sensors, ..Default::default() };
+        let cpu = hardware("Cpu", "AMD Ryzen 7 7800X3D", vec![sensor("Temperature", "CPU Package", 61.0), sensor("Temperature", "CCD1", 55.0), sensor("Clock", "CPU Core #1", 4500.0),
+            sensor("Clock", "CPU Core #2", 5000.0), sensor("Power", "CPU Cores", 0.0)]);
+        let cards = ["GpuNvidia", "GpuAmd"].map(|kind| hardware(kind, "Same", vec![sensor("Temperature", "GPU Core", 50.0)]));
+        let mut state = State::NEW;
+        state.loaded = true; // without the registers of this PC
+        state.collect(&[&cpu, &cards[0], &cards[1]], CPU, false, "");
+        let rows: Vec<_> = state.devices[0].readings.iter().filter(|r| r.fold.is_none()).map(|r| (r.label.as_str(), r.title.as_str(), r.value)).collect();
+        assert_eq!(rows, [("Core Max Clock", "Частота ядер", 5000.0), ("CPU Package", "Температура", 61.0), ("CPU CCD1 (Tdie)", "Кристалл CCD1", 55.0)]);
+        assert!(state.devices[0].readings.iter().any(|r| r.label == "Core 1 Clock"));
+        let cards: Vec<_> = state.devices.iter().filter(|d| d.title.starts_with("Видеокарта")).map(|d| (d.name.as_str(), d.instance)).collect();
+        assert_eq!(cards, [("dGPU [#0]: Same", 0), ("dGPU [#1]: Same", 1)]);
+    }
+
+    #[test]
+    fn other_boards_show_their_own_names() {
+        let sensor = |kind, name: &str, value| Sensor { kind, name: name.into(), value: Some(value), ..Default::default() };
+        let rows = |sensors: Vec<Sensor>| {
+            let chip = Hardware { kind: "SuperIO", name: "ITE IT8689E".into(), parent: Some("Gigabyte X".into()), sensors, ..Default::default() };
+            let mut state = State::NEW;
+            state.loaded = true; // no driver
+            state.collect(&[&chip], BOARD, false, "");
+            assert_eq!(state.devices[0].title, "Материнская плата · Gigabyte X");
+            state.devices[0].readings.iter().map(|r| (r.title.clone(), r.value)).collect::<Vec<_>>()
+        };
+        assert_eq!(rows(vec![sensor("Temperature", "Temperature #1", 38.0), sensor("Fan", "Fan #1", 900.0), sensor("Fan", "Fan #2", 0.0)]),
+            [("Temperature #1".to_string(), 38.0), ("Fan #1".to_string(), 900.0)]);
+        assert_eq!(rows(vec![]), [("Датчики недоступны или закрыты в BIOS".to_string(), 1.0)]);
+    }
+
+    #[test]
     fn cores_are_numbered_as_in_hwinfo() {
         assert_eq!(core_name("P-Core #1", 8).as_deref(), Some("P-core 0"));
         assert_eq!(core_name("E-Core #1", 8).as_deref(), Some("E-core 8"));
@@ -775,6 +848,12 @@ mod tests {
         let [vdd, vddq, vpp] = decode_rails([0x82, 0xFC, 0x78, 0x62]).unwrap();
         assert!(near(vdd, 1.45) && near(vddq, 1.43) && near(vpp, 1.8));
         assert_eq!(decode_rails([-1, 0xFC, 0x78, 0x62]), None);
+
+        let rails = [1.45, 1.43, 1.8];
+        assert!(near(decode_power([8, 2, 1, 0, 0x05], rails).unwrap(), (8.0 * 1.45 + 2.0 * 1.43 + 1.8) / 8.0));
+        assert_eq!(decode_power([8, 0xC2, 1, 0, 0x45], rails), Some(11.0 / 8.0));
+        assert_eq!(decode_power([14, 2, 1, 2, 0x45], rails), Some(14.0 / 8.0));
+        assert_eq!(decode_power([0, 0, 0, 0, 0x05], rails), None);
         assert_eq!(hottest_channel([0x4000_2A80, 0x4000_3048, 0x7000, 0, 0, 0]), Some(48.28125));
         assert_eq!(hottest_channel([0; 6]), None);
         assert!(near(1.014 * vcore_scale("MSI MEG Z790 ACE (MS-7D86)"), 1.217) && vcore_scale("ASUS") == 1.0);

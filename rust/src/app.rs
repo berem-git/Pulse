@@ -19,6 +19,7 @@ use windows::core::{GUID, HSTRING, Owned, PWSTR, w};
 mod page;
 mod settings;
 mod tools;
+mod updates;
 mod web;
 mod window;
 
@@ -182,6 +183,9 @@ fn start(admin: bool, hidden: bool, restart: bool) -> i32 {
         let (Ok(show), Ok(again)) = (event("Show"), event("Restart")) else { return 1 };
         let events = [show.0 as isize, again.0 as isize];
         let _ = OleInitialize(None);
+        if admin && !hidden && !testing() {
+            updates::offer_pawnio();
+        }
         if let Err(e) = window::create(folder()) {
             MessageBoxW(None, &HSTRING::from(e.message()), w!("Pulse"), MB_ICONERROR);
             return 1;

@@ -50,13 +50,12 @@
   .brand { display: flex; gap: 12px; align-items: center; padding: 0 8px 26px; }
   .brand img { width: 42px; height: 42px; filter: drop-shadow(0 6px 18px rgba(166, 77, 255, .35)); }
   .brand b { display: block; font: 700 17px/1.1 "Segoe UI Variable Display", "Segoe UI", sans-serif; letter-spacing: .3px; }
-  .brand small { color: var(--muted); font-size: 12px; }
   nav, .navGroup { display:flex; flex-direction:column; gap:4px }
   .navGroup:not(:has(button:not([hidden]))) { display:none }
   .navGroup:has(button:not([hidden])) ~ .navGroup { border-top:1px solid var(--line); padding-top:6px; margin-top:2px }
   nav button {
     position: relative; display: flex; align-items: center; gap: 14px; width: 100%;
-    padding: 12px 16px 12px 20px; border-radius: 12px; color: var(--muted); font-weight: 600;
+    padding: 12px 16px 12px 20px; border-radius: 12px; color: var(--muted); font-weight: 600; text-align: left; line-height: 1.3;
     transition: background .2s, color .2s;
   }
   nav button svg { width: 20px; height: 20px; opacity: .8; }
@@ -229,6 +228,9 @@
 
   /* AIO screen */
   header.page .pill { margin: 0; }
+  .pawnio { display: grid; gap: 10px; padding: 12px; border: 1px solid var(--line); border-radius: 12px; font-size: 12px; line-height: 1.4; color: var(--muted); }
+  .pawnio[hidden] { display: none; }
+  .pawnio .ghost { padding: 8px 10px; font-size: 12px; color: var(--text); }
   .lcd-top { display: grid; grid-template-columns: 1.4fr 1fr; gap: 14px; }
   .lcd-now { display: flex; gap: 26px; align-items: center; padding: 24px; }
   .screen {
@@ -306,6 +308,10 @@
   .preset small { color: var(--muted); font-size: 12px; }
   .preset.on { background: linear-gradient(#11121c, #11121c) padding-box, var(--accent) border-box; border: 1px solid transparent; box-shadow: 0 10px 30px rgba(166, 77, 255, .18); }
   .preset.on svg { color: #fff; }
+  [data-fans][hidden] { display: none; }
+  #fanTrial .hint { text-align: left; font-size: 13px; line-height: 1.6; margin: 0 0 14px; color: var(--muted); }
+  #fanTrial .fc-grid + .hint { margin-top: 14px; }
+  .ft-pump { display: flex; align-items: center; gap: 8px; margin-top: 8px; font-size: 13px; cursor: pointer; }
   .fans { display: grid; grid-template-columns: repeat(auto-fill, minmax(360px, 1fr)); gap: 14px; }
   .fan { padding: 18px 20px 16px; }
   .fan-head { display: flex; align-items: center; gap: 14px; }
@@ -354,7 +360,7 @@
 </head>
 <body>
 <aside>
-  <div class="brand"><img src="icon.png" alt=""><div><b>Pulse</b><small id="board">MSI</small></div>
+  <div class="brand"><img src="icon.png" alt=""><div><b>Pulse</b></div>
     <button id="menuToggle" aria-label="Свернуть меню" title="Свернуть меню"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M9 4v16"/></svg></button></div>
   <nav>
     <div class="navGroup">
@@ -381,9 +387,11 @@
     <div class="navGroup">
       <button data-page="systemInfo"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><rect x="2" y="4" width="20" height="14" rx="2"/><path d="M12 18v3m-5 0h10"/></svg>Система</button>
       <button data-page="tweaks"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M3 6h4m5 0h9M3 12h10m5 0h3M3 18h3m5 0h10"/><circle cx="9.5" cy="6" r="2.5"/><circle cx="15.5" cy="12" r="2.5"/><circle cx="8.5" cy="18" r="2.5"/></svg>Твики</button>
+      <button data-page="updates"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v11m-4-4 4 4 4-4M4 16v3a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-3"/></svg>Драйвера</button>
     </div>
   </nav>
   <div class="gauge">
+    <div class="pawnio" id="pawnio" hidden><span>Нет драйвера PawnIO: кулеры и датчики процессора недоступны</span><button class="ghost" id="pawnioInstall">Установить PawnIO</button></div>
     <div class="pill" id="adminPill">…</div>
     <label class="autorun" title="Стартует свёрнутой в трей при входе в Windows"><span>Запуск с Windows</span><button class="switch" id="autorun"></button></label>
     <div class="backup" title="Профили, кривые, подсветка и картинки экрана — в один файл"><span>Копия настроек</span>
@@ -434,11 +442,12 @@
       <button class="ghost" id="fcStart" title="Около минуты: все кулеры кроме помпы проходят от 100 до 0 %">Проверить кулеры</button></header>
     <div id="fatal"></div>
     <div id="fanCheckBox"></div>
-    <h2 style="margin-top:0">Пресеты</h2>
-    <div class="presets" id="presets"></div>
-    <h2>Каждый кулер</h2>
+    <div id="fanTrial"></div>
+    <h2 style="margin-top:0" data-fans>Пресеты</h2>
+    <div class="presets" id="presets" data-fans></div>
+    <h2 data-fans>Каждый кулер</h2>
     <div class="fans" id="fanList"></div>
-    <p class="hint" style="margin-top:14px">Тяни точки мышкой · двойной клик по графику — новая точка · двойной клик по точке — удалить.</p>
+    <p class="hint" style="margin-top:14px" data-fans>Тяни точки мышкой · двойной клик по графику — новая точка · двойной клик по точке — удалить.</p>
   </section>
 
   <section id="lcd">
@@ -543,7 +552,7 @@
       <button class="ghost monitorOnly" id="monitorReset">Сбросить мин / макс</button>
       <small class="monitorOnly" id="monitorStatus" role="status"></small>
     </div>
-    <div class="seg" id="monitorViews"><button class="on" data-view="Обзор" aria-pressed="true">Обзор</button><button data-view="Процессор" aria-pressed="false">Процессор</button><button data-view="Видеокарта" aria-pressed="false">Видеокарта</button><button data-view="Память" aria-pressed="false">Память</button><button data-view="Плата" aria-pressed="false">Плата</button><button data-view="SSD" aria-pressed="false">SSD</button></div>
+    <div class="seg" id="monitorViews"><button class="on" data-view="Обзор" aria-pressed="true">Обзор</button><button data-view="Процессор" aria-pressed="false">Процессор</button><button data-view="Видеокарта" aria-pressed="false">Видеокарта</button><button data-view="Память" aria-pressed="false">Память</button><button data-view="Плата" aria-pressed="false">Плата</button></div>
     <div class="infoCards" id="systemData"></div>
     <div id="monitorData" hidden></div>
   </section>
@@ -567,6 +576,12 @@
       <p class="diskNote">Открывает системные настройки. Изменения в этих окнах Pulse не сохраняет и не отменяет.</p>
     </div>
   </section>
+  <section id="updates" class="utility">
+    <header class="page"><div><h1>Драйвера</h1><p>BIOS платы и драйвера видеокарты с сайтов производителей.</p></div><button class="ghost" id="updateCheck">Проверить снова</button></header>
+    <div class="diskTools"><span>Папка для загрузок: <b id="updateFolder">не выбрана</b></span><button class="ghost" id="updatePick">Выбрать папку…</button><button class="ghost" id="updateOpen" hidden>Открыть</button></div>
+    <div class="card entries" id="updateLoad" hidden><div class="studioLine"><span id="updateFile"></span><button class="ghost" id="updateStop">Остановить</button></div><progress id="updateBar" aria-labelledby="updateFile"></progress></div>
+    <div id="updateParts" role="status">Проверяю…</div>
+  </section>
   <section id="cleanup" class="utility">
     <header class="page"><div><h1>Очистка</h1><p>Временные файлы, кеш программ, логи и старые компоненты Windows.</p></div><button class="primary" id="cleanScan">Анализировать</button></header>
     <details class="card extras" id="appRemoval">
@@ -586,8 +601,8 @@
     <p class="diskNote">Раскройте категорию, чтобы проверить файлы. Они удаляются сразу, минуя корзину. Закройте браузеры, Discord и Steam: файлы, занятые программами, останутся.</p>
   </section>
   <section id="disks">
-    <header class="page"><div><h1>Диски</h1><p>Выберите диск или папку и нажмите «Сканировать».</p></div>
-      <div class="studioLine"><button id="diskFolder" class="ghost">Выбрать папку…</button><button id="diskScan" class="primary" disabled>Сканировать</button></div>
+    <header class="page"><div><h1>Диски</h1><p>Нажмите на диск, чтобы увидеть, чем он занят.</p></div>
+      <div class="studioLine"><button id="diskFolder" class="ghost">Выбрать папку…</button><button id="diskScan" class="primary" disabled>Сканировать снова</button></div>
     </header>
     <details class="card extras" id="driveHealth"><summary>Состояние SSD <span>SMART</span></summary>
       <div class="studioLine"><small>Остаток ресурса — оценка накопителя. Прочерк означает, что данных нет.</small><button class="ghost" data-reload="health">Обновить</button></div>
@@ -616,7 +631,7 @@
         <div id="copyData"></div>
       </details>
       <div class="studioLine"><div id="trail"></div><div class="seg"><button data-disk="tree" class="on">Папки</button><button data-disk="files">Файлы</button><button data-disk="types">Типы</button></div></div>
-      <div id="diskMap"></div>
+      <div id="diskView"><div id="diskMap"></div><div class="card" id="diskTypes"></div></div>
       <div class="diskTools"><input type="search" class="inp" id="diskSearch" placeholder="Поиск по имени…"><select id="diskSort"><option value="size">Сначала крупные</option><option value="small">Сначала мелкие</option><option value="name">По имени</option></select><span id="diskCount"></span></div>
       <div class="card" id="diskRows"></div>
       <div id="diskPages"><button class="ghost" id="diskPrev">←</button><span></span><button class="ghost" id="diskNext">→</button></div>
@@ -903,9 +918,13 @@ const fmtCurve = pts => pts.map(([t, p]) => `${Math.round(t)}:${Math.round(p)}`)
 
 function renderFans() {
   const box = $("#fanList"); box.innerHTML = "";
+  const trial = !!S.headers && !S.fans.length; // another board, nothing switched on yet
+  document.querySelectorAll("[data-fans]").forEach(e => e.hidden = trial);
+  $("#fcStart").hidden = trial;
+  if (trial) return;
   if (!S.fans.length) {
     box.append(el("div", "card empty", S.admin
-      ? "<b>Кулеры платы не найдены</b>Проверь, что установлен драйвер PawnIO (winget install namazso.PawnIO), и перезапусти программу."
+      ? S.pawnio === false ? "<b>Кулеры платы не найдены</b>Нужен драйвер PawnIO. Установи его кнопкой внизу слева." : "<b>Кулеры платы не найдены</b>Этой платой Pulse пока не управляет."
       : "<b>Нужны права администратора</b>Запусти Pulse.exe заново — Windows спросит разрешение. Без него кулеры платы не видны."));
     return;
   }
@@ -1074,9 +1093,46 @@ $("#fcStart").onclick = () => {
   if (confirm("Проверка займёт около минуты: все кулеры, кроме помпы, пройдут от 100 % до 0 % — будет шумно, потом станет тихо. Если процессор нагреется до 80 °C, проверка прервётся. Начать?"))
     post({ type: "fanCheck" });
 };
+function renderTrial() {
+  const box = $("#fanTrial"), h = S.headers;
+  box.innerHTML = "";
+  if (!h) return;
+  if (h.on) {
+    box.innerHTML = `<div class="card fc"><div class="fc-head"><b>Управление кулерами включено</b><small>Pulse на этой плате ещё не проверяли. Следи за температурой в первые дни.</small></div>
+      <div class="fc-save"><button class="ghost" id="ftOff">Вернуть всё BIOS</button></div></div>`;
+    $("#ftOff").onclick = () => { if (confirm("Все кулеры вернутся под управление BIOS, Pulse перезапустится. Продолжить?")) post({ type: "fanTrust", fans: [] }); };
+    return;
+  }
+  const rows = h.fans.map((f, i) => {
+    const tag = f.low == null ? '<span class="tag off">не подключён</span>' : f.obeys ? '<span class="tag ok">слушается</span>' : '<span class="tag warn">не слушается</span>';
+    const line = f.low == null ? "на 100 % оборотов нет" : `${f.high} об/мин на 100 %<br>${f.low} об/мин на 50 %`;
+    return `<div class="fc-item"><b>${esc(f.name)}</b>${tag}<span>${line}</span>${f.obeys ? `<label class="ft-pump"><input type="checkbox" data-i="${i}"${f.pump ? " checked" : ""}> это помпа водянки</label>` : ""}</div>`;
+  }).join("");
+  const good = h.fans.filter(f => f.obeys);
+  box.innerHTML = `<div class="card fc"><div class="fc-head"><b>Кулерами управляет BIOS</b><small>${h.abort ? "проверка прервана: " + esc(h.abort) : ""}</small></div>
+    <p class="hint">Pulse умеет управлять чипом этой платы, но на такой плате его ещё не проверяли. Сначала он по одному проверит разъёмы: 100 %, потом 50 %, остальные кулеры в это время ведёт BIOS. Включить можно только те, что послушались.</p>
+    ${rows ? `<div class="fc-grid">${rows}</div>` : ""}
+    ${good.length ? '<p class="hint">Отметь помпу: ниже 50 % Pulse её не опустит. Если не знаешь, какая из них помпа, отметь все.</p>' : rows && !h.abort ? '<p class="hint">Ни один разъём не послушался. Кулерами этой платы Pulse управлять не сможет.</p>' : ""}
+    <div class="fc-save"><button class="${good.length ? "ghost" : "primary"}" id="ftStart">${rows ? "Проверить снова" : "Проверить разъёмы"}</button>${good.length ? '<button class="primary" id="ftOn">Включить управление</button>' : ""}</div></div>`;
+  $("#ftStart").disabled = !!S.checking;
+  $("#ftStart").onclick = () => {
+    if (confirm("Проверка займёт до полутора минут, кулеры по очереди зашумят. Закрой тяжёлые программы, а также другие программы для кулеров. Если процессор нагреется до 80 °C, проверка прервётся. Начать?")) post({ type: "fanTrial" });
+  };
+  if (good.length) $("#ftOn").onclick = () => {
+    const pump = i => box.querySelector(`[data-i="${i}"]`).checked;
+    if (confirm("Pulse перезапустится. Сначала все кулеры останутся под управлением BIOS, профиль или кривую выберешь сам. Включить?"))
+      post({ type: "fanTrust", fans: h.fans.flatMap((f, i) => f.obeys ? [{ id: f.id, pump: pump(i) }] : []) });
+  };
+}
 function renderFanCheck(progress) {
   const box = $("#fanCheckBox");
   $("#fcStart").disabled = S.checking || !!progress;
+  if (progress?.trial) {
+    $("#fanTrial").innerHTML = "";
+    box.innerHTML = `<div class="card fc"><div class="fc-head"><b>Проверяю разъёмы…</b><small>разъём ${Math.ceil(progress.step / 2)} из ${progress.of / 2} · ${progress.duty} %</small></div>
+      <div class="progress"><i style="width:${progress.step / progress.of * 100}%"></i><span>осталось до ${(progress.of - progress.step + 1) * 6} с</span></div></div>`;
+    return;
+  }
   if (progress) {
     box.innerHTML = `<div class="card fc"><div class="fc-head"><b>Проверяю кулеры…</b><small>шаг ${progress.step} из ${progress.of} · все на ${progress.duty} %</small></div>
       <div class="progress"><i style="width:${progress.step / progress.of * 100}%"></i><span>не трогай компьютер под нагрузкой ~${(progress.of - progress.step + 1) * 6} с</span></div></div>`;
@@ -1306,7 +1362,7 @@ $("#lcdFile").onchange = e => { const f = e.target.files[0]; e.target.value = ""
 
 /* ---------- messages from the app ---------- */
 function hardwareMenu(m) {
-  const rgb=m.rgbAvailable===true, lcd=!!m.lcd?.connected, fans=m.fans.length>0;
+  const rgb=m.rgbAvailable===true, lcd=!!m.lcd?.connected, fans=m.fans.length>0||!!m.headers;
   for(const [page,show] of Object.entries({rgb,lcd,fans}))
     $('nav [data-page="'+page+'"]').hidden=!show;
   if(!$("nav button.on:not([hidden])"))$("nav button:not([hidden])").click();
@@ -1321,9 +1377,9 @@ function hardwareMenu(m) {
 function onInit(m) {
   S = m;
   hardwareMenu(m);
-  $("#board").textContent = m.board;
   $("#adminPill").className = "pill " + (m.admin ? "ok" : "bad");
   $("#adminPill").textContent = m.admin ? "Права админа" : "Без прав админа";
+  $("#pawnio").hidden = m.pawnio !== false;
   $("#autorun").classList.toggle("on", !!m.autostart);
   $("#darkLock").setAttribute("aria-checked",String(m.darkLock !== false));
   $("#darkLock").classList.toggle("on", m.darkLock !== false);
@@ -1331,7 +1387,7 @@ function onInit(m) {
   $("#rgbZone").replaceChildren(...(m.zones ?? []).map(z => new Option(z.name, z.id)));
   $("#rgbZone").value = ui.zone;
   syncRgb(); renderPresets(); if (!dragging) renderFans(); if ($("#lcd.on")) renderLcd();
-  renderTempRgb(); renderFanCheck();
+  renderTempRgb(); renderFanCheck(); if (!m.checking) renderTrial();
 }
 
 function cpuNow() {
@@ -1381,7 +1437,7 @@ if (!window.chrome?.webview) {
     fanCheck: { at: "14:05", fans: [
       { id: "a", name: "CPU Fan", connected: true, maxRpm: 1980, minDuty: 15, stops: true },
       { id: "b", name: "System Fan #1", connected: true, maxRpm: 1520, minDuty: 0, stops: false },
-      { id: "c", name: "System Fan #4", connected: false, maxRpm: 0, minDuty: null, stops: false }] }, board: "MEG Z790 ACE (демо)",
+      { id: "c", name: "System Fan #4", connected: false, maxRpm: 0, minDuty: null, stops: false }] },
     zones: [["all", "Всё вместе"], ["board", "Материнская плата"], ["fans", "Кулеры: все порты JARGB"]].map(([id, name]) => ({ id, name })),
     effects: fx.map(([name, code, c, r, s]) => ({ name, code, hasColor: !!c, hasRainbow: !!r, hasSpeed: !!s })),
     presets: [["silent","Тихий","Почти не слышно"],["balance","Баланс","Тихо в простое, бодро в нагрузке"],["max","Максимум","Все кулеры на 100 %"],["bios","BIOS","Управляет сама плата"],["u1","Игровой","Свой · 3 по кривой",true]].map(([id, name, hint, user]) => ({ id, name, hint, user: !!user })),
@@ -1397,6 +1453,7 @@ if (!window.chrome?.webview) {
 <script src="disks.js"></script>
 <script src="tools.js"></script>
 <script src="tweaks.js"></script>
+<script src="updates.js"></script>
 <script>post({ type: "ready" });</script>
 </body>
 </html>

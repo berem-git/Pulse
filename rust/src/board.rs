@@ -1,43 +1,46 @@
 //! The processor and the board's Super I/O chip through PawnIO. Ported from LibreHardwareMonitorLib 0.9.6 (MPL-2.0): GenericCpu, IntelCpu,
-//! CpuLoad, LpcIO, Nct677X, SuperIOHardware. Only this PC is supported: MSI MEG Z790 ACE with its NCT6687D and Raptor Lake processors.
-//! On anything else there are no sensors and no controls.
+//! CpuLoad, LpcIO, Nct677X, SuperIOHardware. The fans were checked only on this PC: MSI MEG Z790 ACE with its
+//! NCT6687D. On other boards the owner switches them on, see chips.rs. The processors: Intel Core from the 8th
+//! generation to Core Ultra and Ryzen (Amd17Cpu, addresses of the dies as in Linux k10temp). Only Raptor Lake was checked on a real one.
+use crate::chips::{self, Found, Trusted};
 use crate::cpu;
-use crate::pawnio::{Driver, Module, Registers, SharedMutex, load_lpc};
-use crate::shared::{Hardware, Machine, Res, Sensor, ticks};
+use crate::pawnio::{Driver, MailboxLock, Module, Registers, SharedMutex, load_lpc};
+use crate::shared::{Hardware, Header, Machine, Res, Sensor, ticks};
 use serde_json::{Value, json};
-use std::arch::x86_64::{__cpuid, _rdtsc};
+use std::arch::x86_64::__cpuid;
 use std::collections::BTreeMap;
 use std::ffi::c_void;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 use windows::Win32::System::Threading::{GetCurrentThread, SetThreadAffinityMask};
 use windows::core::w;
 use winreg::RegKey;
 use winreg::enums::HKEY_LOCAL_MACHINE;
 
-const BOARD: &str = "MSI MEG Z790 ACE (MS-7D86)";
+pub(crate) const BOARD: &str = "MSI MEG Z790 ACE (MS-7D86)";
 const CHIP: &str = "/lpc/nct6687d/0";
 
-fn sensor(hardware: &str, kind: &'static str, index: usize, name: &str, value: Option<f32>) -> Sensor {
+pub(crate) fn sensor(hardware: &str, kind: &'static str, index: usize, name: &str, value: Option<f32>) -> Sensor {
     Sensor { kind, name: name.into(), index: index as i32, id: format!("{hardware}/{}/{index}", kind.to_lowercase()), value }
 }
 
 // ---------------------------------------------------------------- the chip
 
 /// What the chip needs from the PC: ports, the lock shared with other tools, time. The tests put a fake chip behind it.
-trait Bus: Driver {
+pub(crate) trait Bus: Driver {
     fn lock(&self, timeout: u32) -> bool;
     fn unlock(&self);
     fn sleep(&self, ms: u64);
     fn now(&self) -> i64;
 }
 
-struct Lpc {
+pub(crate) struct Lpc {
     module: Module,
     mutex: SharedMutex,
 }
 
 impl Lpc {
-    fn open() -> Option<Self> {
+    pub(crate) fn open() -> Option<Self> {
         let module = load_lpc();
         module.as_ref()?;
         // Open to everyone, as every tool creates it.
@@ -67,10 +70,10 @@ impl Bus for Lpc {
 }
 
 /// The bus is ours until this is dropped.
-struct Held<'a, B: Bus>(&'a B);
+pub(crate) struct Held<'a, B: Bus>(&'a B);
 
 impl<'a, B: Bus> Held<'a, B> {
-    fn take(bus: &'a B, timeout: u32) -> Option<Self> {
+    pub(crate) fn take(bus: &'a B, timeout: u32) -> Option<Self> {
         bus.lock(timeout).then(|| Self(bus))
     }
 }
@@ -81,12 +84,12 @@ impl<B: Bus> Drop for Held<'_, B> {
     }
 }
 
-fn get(bus: &impl Bus, function: &str, argument: u16) -> Res<u16> {
+pub(crate) fn get(bus: &impl Bus, function: &str, argument: u16) -> Res<u16> {
     let mut output = [0];
     bus.execute(function, &[argument as i64], &mut output).then_some(output[0] as u16).ok_or_else(|| "драйвер PawnIO не прочитал чип платы".into())
 }
 
-fn put(bus: &impl Bus, function: &str, input: &[i64]) -> Res<()> {
+pub(crate) fn put(bus: &impl Bus, function: &str, input: &[i64]) -> Res<()> {
     bus.execute(function, input, &mut []).then_some(()).ok_or_else(|| "драйвер PawnIO не записал в чип платы".into())
 }
 
@@ -132,15 +135,18 @@ const VOLTAGES: [(&str, u16, f32); 14] = [("+12V", 0x120, 12.0), ("+5V", 0x122, 
     ("Voltage #1", 0x126, 1.0), ("DIMM", 0x128, 2.0),
     ("CPU I/O", 0x12A, 1.0), ("CPU System Agent", 0x12C, 1.0), ("Voltage #2", 0x12E, 1.0), ("AVCC3", 0x130, 1.0), ("CPU Termination", 0x13A, 1.0),
     ("VRef", 0x13E, 1.0), ("VSB", 0x136, 1.0), ("AVSB", 0x138, 1.0), ("CMOS Battery", 0x13C, 1.0)];
-const TEMPERATURES: [&str; 7] = ["CPU", "System", "VRM MOS", "PCH", "CPU Socket", "PCIe x1", "M2 #1"]; // from 0x100, two registers each
+pub(crate) const TEMPERATURES: [&str; 7] = ["CPU", "System", "VRM MOS", "PCH", "CPU Socket", "PCIe x1", "M2 #1"]; // from 0x100, two registers each
 const FANS: [&str; 8] = ["CPU Fan", "Pump Fan", "System Fan #1", "System Fan #2", "System Fan #3", "System Fan #4", "System Fan #5", "System Fan #6"];
 const RPM: u16 = 0x140; // two registers a fan
-const DUTY: u16 = 0x160;
+pub(crate) const DUTY: u16 = 0x160;
 
-/// A fan taken from the BIOS.
-struct Taken {
-    speed: u8,
-    percent: f32, // set by us
+/// A fan taken from the BIOS, with what its registers had before.
+#[derive(Default)]
+pub(crate) struct Taken {
+    pub(crate) speed: u8,
+    pub(crate) percent: f32, // set by us
+    pub(crate) mode: u8,  // Nuvoton NCT67xx and ITE only
+    pub(crate) on: bool,  // ITE only
 }
 
 struct Chip<B: Bus> {
@@ -169,39 +175,16 @@ impl<B: Bus> Chip<B> {
         (0..5).try_for_each(|i| self.write(Write::Input(i)))
     }
 
-    fn port_in(&self, offset: u16) -> Res<u8> {
-        Ok(get(&self.bus, "ioctl_pio_inb", self.port + offset)? as u8)
-    }
-
-    fn port_out(&self, offset: u16, value: u8) -> Res<()> {
-        put(&self.bus, "ioctl_pio_outb", &[(self.port + offset) as i64, value as i64])
-    }
-
-    /// One access to a register: `data` reads or writes the data port. Hold the bus.
-    fn access<T>(&self, register: u16, data: impl FnOnce() -> Res<T>) -> Res<T> {
-        // Someone who ignores the lock may be using the chip: wait up to 500 ms, then go on by force.
-        let end = self.bus.now() + 500;
-        let mut page = self.port_in(PAGE)?;
-        while page != FREE && self.bus.now() <= end {
-            self.bus.sleep(1);
-            page = self.port_in(PAGE)?;
-        }
-        if page != FREE {
-            self.port_out(PAGE, FREE)?;
-        }
-        let result = self.port_out(PAGE, (register >> 8) as u8).and_then(|()| self.port_out(INDEX, register as u8)).and_then(|()| data());
-        self.port_out(PAGE, FREE)?;
-        result
+    fn pages(&self) -> Pages<'_, B> {
+        Pages { bus: &self.bus, port: self.port }
     }
 
     fn read(&self, register: u16) -> Res<u8> {
-        self.access(register, || self.port_in(DATA))
+        self.pages().read(register)
     }
 
-    /// The only place that writes to the registers.
     fn write(&self, what: Write) -> Res<()> {
-        let (register, value) = what.raw();
-        self.access(register, || self.port_out(DATA, value))
+        self.pages().write(what)
     }
 
     /// In the order of `chip_sensors`. None: the bus is taken by another tool.
@@ -230,6 +213,69 @@ impl<B: Bus> Chip<B> {
         Some(all())
     }
 
+    /// Does nothing when the bus is taken: `taken` stays as it was, so the fan loop tries again on its next pass.
+    fn set(&mut self, fan: usize, percent: f32) -> Res<()> {
+        let Some(_held) = Held::take(&self.bus, 10) else { return Ok(()) };
+        Pages { bus: &self.bus, port: self.port }.set(&mut self.taken[fan], fan, percent)
+    }
+
+    /// Does nothing when the bus is taken: the fan stays in `taken`.
+    fn release(&mut self, fan: usize, timeout: u32) -> Res<()> {
+        if self.taken[fan].is_none() {
+            return Ok(());
+        }
+        let Some(_held) = Held::take(&self.bus, timeout) else { return Ok(()) };
+        Pages { bus: &self.bus, port: self.port }.release(&mut self.taken[fan], fan)
+    }
+}
+
+/// The registers of an NCT668x, reached page by page. Hold the bus.
+pub(crate) struct Pages<'a, B: Bus> {
+    pub(crate) bus: &'a B,
+    pub(crate) port: u16,
+}
+
+impl<B: Bus> Pages<'_, B> {
+    fn port_in(&self, offset: u16) -> Res<u8> {
+        Ok(get(self.bus, "ioctl_pio_inb", self.port + offset)? as u8)
+    }
+
+    fn port_out(&self, offset: u16, value: u8) -> Res<()> {
+        put(self.bus, "ioctl_pio_outb", &[(self.port + offset) as i64, value as i64])
+    }
+
+    /// Someone uses the chip at this moment.
+    pub(crate) fn busy(&self) -> bool {
+        self.port_in(PAGE).is_ok_and(|page| page != FREE)
+    }
+
+    /// One access to a register: `data` reads or writes the data port. Hold the bus.
+    fn access<T>(&self, register: u16, data: impl FnOnce() -> Res<T>) -> Res<T> {
+        // Someone who ignores the lock may be using the chip: wait up to 500 ms, then go on by force.
+        let end = self.bus.now() + 500;
+        let mut page = self.port_in(PAGE)?;
+        while page != FREE && self.bus.now() <= end {
+            self.bus.sleep(1);
+            page = self.port_in(PAGE)?;
+        }
+        if page != FREE {
+            self.port_out(PAGE, FREE)?;
+        }
+        let result = self.port_out(PAGE, (register >> 8) as u8).and_then(|()| self.port_out(INDEX, register as u8)).and_then(|()| data());
+        self.port_out(PAGE, FREE)?;
+        result
+    }
+
+    pub(crate) fn read(&self, register: u16) -> Res<u8> {
+        self.access(register, || self.port_in(DATA))
+    }
+
+    /// The only place that writes to the registers.
+    fn write(&self, what: Write) -> Res<()> {
+        let (register, value) = what.raw();
+        self.access(register, || self.port_out(DATA, value))
+    }
+
     /// Between the two writes the chip accepts new fan settings; the second one must follow whatever happens.
     fn settings(&self, work: impl FnOnce() -> Res<()>) -> Res<()> {
         let done = self.write(Write::Request).and_then(|()| {
@@ -241,17 +287,13 @@ impl<B: Bus> Chip<B> {
         done.and(ready)
     }
 
-    /// Does nothing when the bus is taken: `taken` stays as it was, so the fan loop tries again on its next pass.
-    fn set(&mut self, fan: usize, percent: f32) -> Res<()> {
-        if !(0.0..=100.0).contains(&percent) {
-            return Err(format!("неверная скорость кулера: {percent}"));
-        }
-        let Some(_held) = Held::take(&self.bus, 10) else { return Ok(()) };
+    pub(crate) fn set(&self, taken: &mut Option<Taken>, fan: usize, percent: f32) -> Res<()> {
+        possible(percent)?;
         let bit = 1 << fan;
-        match &mut self.taken[fan] {
+        match taken {
             Some(taken) => taken.percent = percent,
             // Without the settings of the BIOS there would be nothing to go back to: an error here ends before the first write.
-            None => self.taken[fan] = Some(Taken { speed: self.read(SPEED + fan as u16)?, percent }),
+            None => *taken = Some(Taken { speed: self.read(SPEED + fan as u16)?, percent, ..Default::default() }),
         }
         self.settings(|| {
             let mode = self.read(MODE)?;
@@ -260,18 +302,21 @@ impl<B: Bus> Chip<B> {
         })
     }
 
-    /// Does nothing when the bus is taken: the fan stays in `taken`.
-    fn release(&mut self, fan: usize, timeout: u32) -> Res<()> {
-        let Some(taken) = &self.taken[fan] else { return Ok(()) };
-        let Some(_held) = Held::take(&self.bus, timeout) else { return Ok(()) };
+    pub(crate) fn release(&self, taken: &mut Option<Taken>, fan: usize) -> Res<()> {
+        let Some(Taken { speed, .. }) = *taken else { return Ok(()) };
         // Always cleared. A bit that was set before us is left from a Pulse that was killed or from the C# version (its library returns a fan
         // with the bit set), and with it the fan would stay at a fixed speed, however hot the processor gets.
         let mode = self.read(MODE)? & !(1 << fan);
         self.write(Write::Mode(mode))?;
-        self.settings(|| self.write(Write::Speed(fan, taken.speed)))?;
-        self.taken[fan] = None;
+        self.settings(|| self.write(Write::Speed(fan, speed)))?;
+        *taken = None;
         Ok(())
     }
+}
+
+/// The speed a fan can be given.
+pub(crate) fn possible(percent: f32) -> Res<()> {
+    (0.0..=100.0).contains(&percent).then_some(()).ok_or_else(|| format!("неверная скорость кулера: {percent}"))
 }
 
 impl<B: Bus> Drop for Chip<B> {
@@ -340,11 +385,21 @@ impl Drop for Pinned {
 const THERMAL: u32 = 0x19C;
 const PACKAGE_THERMAL: u32 = 0x1B1;
 const PERFORMANCE: u32 = 0x198;
+const CYCLES: [u32; 2] = [0xE8, 0xE7]; // APERF and MPERF: both count only while the core works, at its own pace and at the base clock
 const THERMAL_TARGET: u32 = 0x1A2;
 const PLATFORM: u32 = 0xCE;
 const ENERGY_UNIT: u32 = 0x606;
 /// (index of the sensor, name, energy counter)
 const ENERGY: [(usize, &str, u32); 4] = [(0, "CPU Package", 0x611), (1, "CPU Cores", 0x639), (3, "CPU Memory", 0x619), (4, "CPU Platform", 0x64D)];
+
+// Ryzen.
+const RYZEN_CYCLES: [u32; 2] = [0xC000_00E8, 0xC000_00E7];
+const RYZEN_BASE: u32 = 0xC001_0064;
+const RYZEN_STATE: u32 = 0xC001_0293;
+const RYZEN_ENERGY_UNIT: u32 = 0xC001_0299;
+const RYZEN_CORE_ENERGY: u32 = 0xC001_029A;
+const RYZEN_ENERGY: u32 = 0xC001_029B;
+const RYZEN_THERMAL: u32 = 0x59800; // not an MSR; the dies have theirs a little further on
 
 struct Core {
     name: String, // "P-Core #1"
@@ -353,18 +408,84 @@ struct Core {
 }
 
 struct Counter {
+    index: usize,
+    name: &'static str,
     energy: u32,
     at: Instant,
     watts: Option<f32>,
 }
 
+/// What the registers of a processor are and mean.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Model {
+    Intel,
+    /// `dies`: where the temperatures of the dies are, from RYZEN_THERMAL. `above`: how much the reported temperature is above the real one.
+    Ryzen { zen5: bool, volts: bool, dies: Option<u32>, above: f32 },
+}
+
+/// `id` is EAX of CPUID 1. None: a processor whose registers are not known.
+fn model(vendor: &[u8], id: u32, name: &str) -> Option<Model> {
+    let family = (id >> 8 & 15) + if id >> 8 & 15 == 15 { id >> 20 & 0xFF } else { 0 };
+    let number = id >> 4 & 15 | id >> 12 & 0xF0;
+    match (vendor, family) {
+        (b"GenuineIntel", 6) => matches!(number,
+            0x8E | 0x9E | 0x7D | 0x7E | 0xA5 | 0xA6 // 8th–10th generation
+            | 0x8C | 0x8D | 0xA7 // 11th
+            | 0x97 | 0x9A | 0xBE | 0xB7 | 0xBA | 0xBF // 12th–14th
+            | 0xAA | 0xAC | 0xB5 | 0xBD | 0xC5 | 0xC6 // Core Ultra: Meteor, Lunar and Arrow Lake
+        ).then_some(Model::Intel),
+        // With 3D cache they have the numbers of the usual ones.
+        (b"AuthenticAMD", 0x17 | 0x19 | 0x1A) => {
+            let dies = match (family, number) {
+                (0x17, 0x01 | 0x08 | 0x11 | 0x18 | 0x31 | 0x60 | 0x68 | 0x71) | (0x19, 0x08 | 0x21 | 0x50..=0x5F) => Some(0x154),
+                (0x17, 0xA0..=0xAF) | (0x19, 0x40..=0x4F) => Some(0x300),
+                (0x19, 0x60..=0x7F) | (0x1A, 0x40..=0x4F) => Some(0x308),
+                _ => None,
+            };
+            let above = [("1600X", 20.0), ("1700X", 20.0), ("1800X", 20.0), ("2700X", 10.0), ("Threadripper 19", 27.0), ("Threadripper 29", 27.0)];
+            let above = above.iter().find(|a| family == 0x17 && name.contains(a.0)).map_or(0.0, |a| a.1);
+            // Zen 4 and 5 ask for the voltage in another way that is not known for sure, so theirs is left out.
+            let volts = family == 0x17 || family == 0x19 && matches!(number, 0x00..=0x0F | 0x20..=0x2F | 0x50..=0x5F);
+            Some(Model::Ryzen { zen5: family == 0x1A, volts, dies, above })
+        }
+        _ => None,
+    }
+}
+
+/// MHz of the base clock, by which the second counter of RYZEN_CYCLES counts.
+fn ryzen_base(state: u32, zen5: bool) -> f64 {
+    match (zen5, state >> 8 & 0x3F) {
+        (true, _) => (state & 0xFFF) as f64 * 5.0,
+        (_, 0) => 0.0,
+        (_, divider) => (state & 0xFF) as f64 * 200.0 / divider as f64,
+    }
+}
+
+/// °C of the processor as a whole, and of its die.
+fn ryzen_celsius(raw: u32) -> f32 {
+    let shifted = raw & 1 << 19 != 0 || raw >> 16 & 3 == 3;
+    (raw >> 21) as f32 * 0.125 - if shifted { 49.0 } else { 0.0 }
+}
+
+fn die_celsius(raw: u32) -> Option<f32> {
+    (raw >> 11 & 1 != 0 && raw != u32::MAX).then_some((raw & 0x7FF) as f32 * 0.125 - 49.0)
+}
+
+/// What one visit to a core brings.
+struct Visit {
+    below: Option<f32>, // °C to its limit
+    state: u64,
+    cycles: Option<[u64; 2]>,
+    energy: u32, // only of a Ryzen, the others count all the cores together
+}
+
 struct Processor<D: Driver = Module> {
     registers: Registers<D>,
+    model: Model,
     name: String,
     cores: Vec<Core>,
-    ratio: u32, // of the time stamp counter to the bus clock
-    frequency: f64, // of the time stamp counter, MHz
-    stamp: Option<(u64, Instant)>,
+    base: f64, // the base clock, MHz
+    cycles: Vec<Option<[u64; 2]>>, // of every core at the last reading
     joules: f32, // in one unit of the energy counters
     counters: Vec<Counter>,
     times: Vec<[i64; 2]>, // idle and total of every thread
@@ -377,23 +498,13 @@ fn cpu_name() -> String {
     name.split('@').next().unwrap_or_default().split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-/// Raptor Lake-S and nothing else: the registers and what they mean were checked for it only.
-fn supported() -> bool {
-    let (vendor, id) = (__cpuid(0), __cpuid(1).eax);
-    let vendor = [vendor.ebx, vendor.edx, vendor.ecx].map(u32::to_le_bytes).concat();
-    vendor == b"GenuineIntel" && id >> 8 & 15 == 6 && (id >> 4 & 15 | id >> 12 & 0xF0) == 0xB7
-}
-
 /// The cores in the order of their numbers in the processor, each with its threads.
 fn cores() -> Vec<Core> {
-    let mut found: BTreeMap<u32, (u32, Vec<u32>)> = BTreeMap::new();
-    for thread in cpu::topology().unwrap_or_default().iter().map(|c| c.id) {
-        let Some(_pinned) = pin(thread) else { continue };
-        let (id, kind) = (__cpuid(1).ebx, __cpuid(0x1A).eax >> 24);
-        let cores = (__cpuid(4).eax >> 26 & 0x3F) + 1;
-        let shift = ((id >> 16 & 0xFF) / cores).max(1).next_power_of_two().trailing_zeros();
-        let core = id >> 24 >> shift & (cores.next_power_of_two() - 1);
-        found.entry(core).or_insert((kind, vec![])).1.push(thread);
+    let mut found: BTreeMap<u8, (u32, Vec<u32>)> = BTreeMap::new();
+    for thread in cpu::topology().unwrap_or_default() {
+        let Some(_pinned) = pin(thread.id) else { continue };
+        let kind = if __cpuid(0).eax >= 0x1A { __cpuid(0x1A).eax >> 24 } else { 0 };
+        found.entry(thread.core).or_insert((kind, vec![])).1.push(thread.id);
     }
     let mut numbers = [0; 2];
     found.into_values().enumerate().map(|(i, (kind, threads))| {
@@ -405,28 +516,6 @@ fn cores() -> Vec<Core> {
         };
         Core { name, threads, limit: 100.0 }
     }).collect()
-}
-
-/// Measured against the clock of Windows, MHz: up to five tries of 25 ms, until one is exact enough.
-fn stamp_frequency() -> f64 {
-    const WINDOW: Duration = Duration::from_millis(25);
-    let (mut best, mut frequency) = (f64::MAX, 0.0);
-    for _ in 0..5 {
-        let at = |moment: Instant| {
-            while Instant::now() < moment {}
-            (unsafe { _rdtsc() }, moment.elapsed().as_secs_f64())
-        };
-        let begin = Instant::now() + WINDOW / 1000;
-        let ((first, late), (last, later)) = (at(begin), at(begin + WINDOW));
-        let error = (late + later) / WINDOW.as_secs_f64();
-        if error < best {
-            (best, frequency) = (error, 1e-6 * last.wrapping_sub(first) as f64 / WINDOW.as_secs_f64());
-        }
-        if best < 1e-4 {
-            break;
-        }
-    }
-    frequency
 }
 
 #[link(name = "ntdll")]
@@ -456,6 +545,14 @@ fn loads(old: &[[i64; 2]], new: &[[i64; 2]]) -> Option<Vec<f32>> {
     Some(idle.iter().map(|idle| percent(1.0 - idle)).chain([percent(total)]).collect())
 }
 
+/// MHz, on average over the time the core worked between two readings.
+fn frequency(old: Option<[u64; 2]>, new: Option<[u64; 2]>, base: f64) -> Option<f32> {
+    let ([old, old_base], [new, new_base]) = (old?, new?);
+    // Both start from 0 again after sleep.
+    let (own, passed) = (new.checked_sub(old)?, new_base.checked_sub(old_base).filter(|&passed| passed > 0)?);
+    Some((own as f64 / passed as f64 * base) as f32)
+}
+
 /// Below the limit by bits 22:16, when bit 31 says the reading is valid.
 fn below_limit(status: u32) -> Option<f32> {
     (status >> 31 != 0).then_some((status >> 16 & 0x7F) as f32)
@@ -463,21 +560,38 @@ fn below_limit(status: u32) -> Option<f32> {
 
 impl<D: Driver> Processor<D> {
     fn new(registers: Registers<D>) -> Option<Self> {
-        let cores = if supported() { cores() } else { vec![] };
-        let times = times();
-        let frequency = { let _pinned = pin(cores.first()?.threads[0]); stamp_frequency() };
+        let vendor = __cpuid(0);
+        let vendor = [vendor.ebx, vendor.edx, vendor.ecx].map(u32::to_le_bytes).concat();
+        let name = cpu_name();
+        Self::with(registers, model(&vendor, __cpuid(1).eax, &name)?, name)
+    }
+
+    fn with(registers: Registers<D>, model: Model, name: String) -> Option<Self> {
+        let (cores, times) = (cores(), times());
+        cores.first()?;
         let loads = vec![0.0; times.len() + 1];
-        let mut cpu = Self { registers, name: cpu_name(), cores, ratio: 0, frequency, stamp: None, joules: 0.0, counters: vec![], times, loads };
-        cpu.ratio = cpu.msr(PLATFORM) >> 8 & 0xFF;
-        cpu.joules = 1.0 / (1u32 << (cpu.msr(ENERGY_UNIT) >> 8 & 0x1F)) as f32;
-        cpu.counters = ENERGY.map(|(_, _, register)| Counter { energy: cpu.msr(register), at: Instant::now(), watts: None }).into();
-        for i in 0..cpu.cores.len() {
+        let mut cpu = Self { registers, model, name, cores, base: 0.0, cycles: vec![], joules: 0.0, counters: vec![], times, loads };
+        let unit = match model {
+            Model::Intel => {
+                cpu.base = (cpu.msr(PLATFORM) >> 8 & 0xFF) as f64 * 100.0; // measured here: 100.01 MHz of the bus
+                ENERGY_UNIT
+            }
+            Model::Ryzen { zen5, .. } => {
+                cpu.base = ryzen_base(cpu.msr(RYZEN_BASE), zen5);
+                RYZEN_ENERGY_UNIT
+            }
+        };
+        cpu.joules = 1.0 / (1u32 << (cpu.msr(unit) >> 8 & 0x1F)) as f32;
+        let visits: Vec<_> = (0..cpu.cores.len()).map(|i| {
             let _pinned = pin(cpu.cores[i].threads[0]);
             // 0 would show a hot processor as a cold one.
-            if let limit @ 1.. = cpu.msr(THERMAL_TARGET) >> 16 & 0xFF {
+            if model == Model::Intel && let limit @ 1.. = cpu.msr(THERMAL_TARGET) >> 16 & 0xFF {
                 cpu.cores[i].limit = limit as f32;
             }
-        }
+            cpu.visit()
+        }).collect();
+        cpu.counters = cpu.energies(&visits).into_iter().map(|(index, name, energy)| Counter { index, name, energy, at: Instant::now(), watts: None }).collect();
+        cpu.cycles = visits.into_iter().map(|v| v.cycles).collect();
         Some(cpu)
     }
 
@@ -486,47 +600,56 @@ impl<D: Driver> Processor<D> {
         self.registers.msr(register).unwrap_or(0) as u32
     }
 
-    fn measure_frequency(&mut self) {
-        let _pinned = pin(self.cores[0].threads[0]);
-        let before = Instant::now();
-        let count = unsafe { _rdtsc() };
-        let now = Instant::now();
-        if (now - before).as_secs_f64() < 0.0001 {
-            if let Some((last, at)) = self.stamp {
-                let passed = (now - at).as_secs_f64();
-                if passed > 0.5 && passed < 2.0 {
-                    self.frequency = count.wrapping_sub(last) as f64 / (1e6 * passed);
-                }
-            }
-            self.stamp = Some((count, now));
+    /// To the core this thread runs on.
+    fn visit(&self) -> Visit {
+        let cycles = |[own, base]: [u32; 2]| Some([self.registers.msr(own)?, self.registers.msr(base)?]);
+        match self.model {
+            Model::Intel => Visit { below: below_limit(self.msr(THERMAL)), state: self.registers.msr(PERFORMANCE).unwrap_or(0), cycles: cycles(CYCLES), energy: 0 },
+            Model::Ryzen { .. } => Visit { below: None, state: self.registers.msr(RYZEN_STATE).unwrap_or(0), cycles: cycles(RYZEN_CYCLES), energy: self.msr(RYZEN_CORE_ENERGY) },
         }
     }
 
+    /// Index of the sensor, name and value of every energy counter.
+    fn energies(&self, visits: &[Visit]) -> Vec<(usize, &'static str, u32)> {
+        match self.model {
+            Model::Intel => ENERGY.map(|(index, name, register)| (index, name, self.msr(register))).into(),
+            // Counters that start again from 0 at 32 bits can be added up the same way.
+            Model::Ryzen { .. } => vec![(0, "CPU Package", self.msr(RYZEN_ENERGY)), (1, "CPU Cores", visits.iter().fold(0, |sum, v| sum.wrapping_add(v.energy)))],
+        }
+    }
+
+    /// Of a Ryzen and of each of its dies. None: another tool has the bus.
+    fn ryzen_temperatures(&self, dies: Option<u32>, above: f32) -> Option<(Option<f32>, Vec<Option<f32>>)> {
+        let _lock = MailboxLock::named(w!(r"Global\Access_PCI"), w!("D:(A;;GA;;;WD)"))?;
+        let whole = self.registers.smn(RYZEN_THERMAL).filter(|&raw| raw != 0 && raw != u32::MAX).map(|raw| ryzen_celsius(raw) - above);
+        let die = |i: u32| self.registers.smn(RYZEN_THERMAL + dies? + i * 4).and_then(die_celsius);
+        Some((whole, (0..8).map(die).collect()))
+    }
+
     fn read(&mut self) -> Vec<Sensor> {
-        self.measure_frequency();
         let times = times();
         if let Some(loads) = loads(&self.times, &times) {
             (self.loads, self.times) = (loads, times);
         }
         // One visit to every core instead of the library's three: each of them can wait for a busy core.
-        let cores: Vec<(Option<f32>, u64)> = self.cores.iter().map(|core| {
+        let cores: Vec<Visit> = self.cores.iter().map(|core| {
             std::thread::sleep(Duration::from_millis(1)); // or the reading itself would raise the clocks
             let _pinned = pin(core.threads[0]);
-            (below_limit(self.msr(THERMAL)), self.registers.msr(PERFORMANCE).unwrap_or(0))
+            self.visit()
         }).collect();
-        let package = { let _pinned = pin(self.cores[0].threads[0]); below_limit(self.msr(PACKAGE_THERMAL)) };
-        for (i, (_, _, register)) in ENERGY.into_iter().enumerate() {
-            let (energy, now) = (self.msr(register), Instant::now());
-            let counter = &mut self.counters[i];
+        let cycles = std::mem::replace(&mut self.cycles, cores.iter().map(|core| core.cycles).collect());
+        for (i, (_, _, energy)) in self.energies(&cores).into_iter().enumerate() {
+            let (counter, now) = (&mut self.counters[i], Instant::now());
             let passed = (now - counter.at).as_secs_f32();
             if passed >= 0.01 {
-                let watts = self.joules * energy.wrapping_sub(counter.energy) as f32 / passed;
-                *counter = Counter { energy, at: now, watts: Some(watts) };
+                counter.watts = Some(self.joules * energy.wrapping_sub(counter.energy) as f32 / passed);
+                (counter.energy, counter.at) = (energy, now);
             }
         }
 
         let mut list = vec![];
-        let mut add = |kind, index, name: &str, value| list.push(sensor("/intelcpu/0", kind, index, name, value));
+        let hardware = if self.model == Model::Intel { "/intelcpu/0" } else { "/amdcpu/0" };
+        let mut add = |kind, index, name: &str, value| list.push(sensor(hardware, kind, index, name, value));
         let load = |thread: usize| self.loads.get(thread).copied();
         for (i, core) in self.cores.iter().enumerate() {
             for (n, &thread) in core.threads.iter().enumerate() {
@@ -537,38 +660,50 @@ impl<D: Driver> Processor<D> {
         add("Load", 0, "CPU Total", self.loads.last().copied());
         add("Load", 1, "CPU Core Max", self.loads.split_last().and_then(|(_, threads)| threads.iter().copied().reduce(f32::max)));
 
-        let count = self.cores.len();
-        let temperatures: Vec<Option<f32>> = self.cores.iter().zip(&cores).map(|(core, read)| read.0.map(|below| core.limit - below)).collect();
-        let valid = || temperatures.iter().flatten().copied();
-        add("Temperature", 0, "Core Max", valid().reduce(f32::max));
-        add("Temperature", 1, "Core Average", valid().reduce(|a, b| a + b).map(|sum| sum / count as f32));
-        for (i, core) in self.cores.iter().enumerate() {
-            add("Temperature", 2 + i, &core.name, temperatures[i]);
-        }
-        add("Temperature", 2 + count, "CPU Package", package.map(|below| self.cores[0].limit - below));
-        for (i, core) in self.cores.iter().enumerate() {
-            add("Temperature", 3 + count + i, &format!("{} Distance to TjMax", core.name), cores[i].0);
-        }
-
-        let bus = (self.ratio > 0).then(|| self.frequency / self.ratio as f64);
-        for (i, core) in self.cores.iter().enumerate() {
-            add("Clock", 1 + i, &core.name, bus.map(|bus| ((cores[i].1 >> 8 & 0xFF) as f64 * bus) as f32));
-        }
-        for ((index, name, _), counter) in ENERGY.into_iter().zip(&self.counters) {
-            add("Power", index, name, counter.watts);
-        }
-        // In 1/8192 V. A voltage that is not there is left out.
-        let volts = |performance: u64| (performance >> 32 & 0xFFFF) as f32 / 8192.0;
-        if cores[0].1 & 0xFFFF != 0 {
-            add("Voltage", 0, "CPU Core", Some(volts(cores[0].1)));
-        }
-        for (i, core) in self.cores.iter().enumerate() {
-            if volts(cores[i].1) > 0.0 {
-                add("Voltage", 1 + i, &core.name, Some(volts(cores[i].1)));
+        match self.model {
+            Model::Intel => {
+                let package = { let _pinned = pin(self.cores[0].threads[0]); below_limit(self.msr(PACKAGE_THERMAL)) };
+                let count = self.cores.len();
+                let temperatures: Vec<Option<f32>> = self.cores.iter().zip(&cores).map(|(core, read)| read.below.map(|below| core.limit - below)).collect();
+                let valid = || temperatures.iter().flatten().copied();
+                add("Temperature", 0, "Core Max", valid().reduce(f32::max));
+                add("Temperature", 1, "Core Average", valid().reduce(|a, b| a + b).map(|sum| sum / count as f32));
+                for (i, core) in self.cores.iter().enumerate() {
+                    add("Temperature", 2 + i, &core.name, temperatures[i]);
+                }
+                add("Temperature", 2 + count, "CPU Package", package.map(|below| self.cores[0].limit - below));
+                for (i, core) in self.cores.iter().enumerate() {
+                    add("Temperature", 3 + count + i, &format!("{} Distance to TjMax", core.name), cores[i].below);
+                }
+            }
+            Model::Ryzen { dies, above, .. } => {
+                let (whole, dies) = self.ryzen_temperatures(dies, above).unwrap_or_default();
+                add("Temperature", 0, "CPU Package", whole);
+                for (i, die) in dies.into_iter().enumerate().filter(|die| die.1.is_some()) {
+                    add("Temperature", 1 + i, &format!("CCD{}", i + 1), die);
+                }
             }
         }
-        if let Some(bus) = bus {
-            add("Clock", 0, "Bus Speed", Some(bus as f32));
+
+        for (i, core) in self.cores.iter().enumerate() {
+            add("Clock", 1 + i, &core.name, frequency(cycles[i], cores[i].cycles, self.base));
+        }
+        for counter in &self.counters {
+            add("Power", counter.index, counter.name, counter.watts);
+        }
+        // A voltage that is not there is left out.
+        let volts = |state: u64| match self.model {
+            Model::Intel => (state >> 32 & 0xFFFF) as f32 / 8192.0,
+            Model::Ryzen { volts: true, .. } if state != 0 => 1.55 - (state >> 14 & 0xFF) as f32 * 0.00625,
+            Model::Ryzen { .. } => 0.0,
+        };
+        if self.model == Model::Intel && cores[0].state & 0xFFFF != 0 {
+            add("Voltage", 0, "CPU Core", Some(volts(cores[0].state)));
+        }
+        for (i, core) in self.cores.iter().enumerate() {
+            if volts(cores[i].state) > 0.0 {
+                add("Voltage", 1 + i, &core.name, Some(volts(cores[i].state)));
+            }
         }
         list
     }
@@ -580,7 +715,23 @@ pub struct Board {
     name: String,
     hardware: Vec<Hardware>, // the board, its chip and the processor, without what is not there
     chip: Option<Chip<Lpc>>,
+    others: Vec<Found<Lpc>>, // the chips of any other board
+    trusted: Option<PathBuf>, // the file with the fans its owner has switched on
     processor: Option<Processor>,
+}
+
+/// None: nothing was switched on, or on another board.
+fn read_trusted(text: &str, board: &str) -> Option<Vec<Trusted>> {
+    let saved: Value = serde_json::from_str(text).ok()?;
+    if saved["board"] == board { serde_json::from_value(saved["fans"].clone()).ok() } else { None }
+}
+
+/// "ASUS ROG STRIX B650-A" from what the BIOS says, MSI as LibreHardwareMonitor names it. "" when the board has no name.
+fn board_name(maker: &str, product: &str) -> String {
+    let low = maker.to_lowercase();
+    let known = [("micro-star international", "MSI"), ("msi", "MSI"), ("asus", "ASUS"), ("gigabyte", "Gigabyte"), ("asrock", "ASRock")];
+    let maker = known.iter().find(|k| low.starts_with(k.0)).map_or(maker, |k| k.1);
+    if product.is_empty() { String::new() } else { format!("{maker} {product}").trim().to_string() }
 }
 
 fn number(control: &str) -> Res<usize> {
@@ -589,33 +740,39 @@ fn number(control: &str) -> Res<usize> {
 }
 
 impl Board {
-    pub fn open() -> Self {
+    /// `memory`: the file that remembers the chips of another board. None: look for them again, and leave all fans to the BIOS.
+    pub fn open(memory: Option<&Path>) -> Self {
         let bios = RegKey::predef(HKEY_LOCAL_MACHINE).open_subkey(r"HARDWARE\DESCRIPTION\System\BIOS");
         let text = |name: &str| bios.as_ref().ok().and_then(|key| key.get_value::<String, _>(name).ok()).unwrap_or_default().trim().to_string();
-        let maker = text("BaseBoardManufacturer").to_lowercase();
-        let msi = maker.starts_with("micro-star international") || maker == "msi";
-        let name = if msi { format!("MSI {}", text("BaseBoardProduct")) } else { String::new() };
-        let chip = if name == BOARD { Lpc::open().and_then(Chip::find) } else { None };
-        let processor = Processor::new(Registers::load_msr());
+        let name = board_name(&text("BaseBoardManufacturer"), &text("BaseBoardProduct"));
+        let (chip, mut others) = if name == BOARD { (Lpc::open().and_then(Chip::find), vec![]) } else { (None, chips::find(Lpc::open, &name, memory)) };
+        let mut processor = Processor::new(Registers::load_msr());
+        let trusted = memory.filter(|_| name != BOARD).map(|file| file.with_file_name("board-fans.json"));
+        // The curves need the temperature of the processor, and an unknown input of the board cannot stand in for it.
+        let measured = processor.as_mut().is_some_and(|p| p.read().iter().any(|s| s.kind == "Temperature" && s.value.is_some()));
+        if let Some(list) = trusted.as_ref().filter(|_| measured).and_then(|file| read_trusted(&std::fs::read_to_string(file).ok()?, &name)) {
+            others.iter_mut().for_each(|chip| chip.trust(&list));
+        }
 
         let mut hardware = vec![Hardware { kind: "Motherboard", name: name.clone(), ..Default::default() }];
         if chip.is_some() {
             let (parent, sensors) = (Some(name.clone()), chip_sensors());
             hardware.push(Hardware { kind: "SuperIO", name: "Nuvoton NCT6687D".into(), parent, sensors, ..Default::default() });
         }
+        // Only what was switched on has controls, the rest cannot be driven by the rules.
+        let names: Vec<String> = others.iter().filter_map(Found::name).collect();
+        if !names.is_empty() {
+            let (parent, sensors) = (Some(name.clone()), chips::sensors(&others, name.starts_with("MSI ")));
+            hardware.push(Hardware { kind: "SuperIO", name: names.join(" + "), parent, sensors, ..Default::default() });
+        }
         if let Some(processor) = &processor {
             hardware.push(Hardware { kind: "Cpu", name: processor.name.clone(), ..Default::default() });
         }
-        let mut board = Self { name, hardware, chip, processor };
+        let mut board = Self { name, hardware, chip, others, trusted, processor };
         // The temperatures worth showing are chosen by the first values: do not leave without them if another tool has the bus.
         let _ = (0..5).any(|_| board.read_chip(100));
         board.update(false);
         board
-    }
-
-    /// "MSI MEG Z790 ACE (MS-7D86)", as LibreHardwareMonitor names it; "" when unknown.
-    pub fn name(&self) -> String {
-        self.name.clone()
     }
 
     fn sensors(&mut self, kind: &str) -> Option<&mut Vec<Sensor>> {
@@ -624,6 +781,13 @@ impl Board {
 
     /// False: the bus is taken, the old values stay.
     fn read_chip(&mut self, timeout: u32) -> bool {
+        if self.chip.is_none() {
+            let Some(values) = chips::values(&self.others, timeout) else { return false };
+            if let Some(sensors) = self.sensors("SuperIO") {
+                sensors.iter_mut().zip(values).for_each(|(sensor, value)| sensor.value = value);
+            }
+            return true;
+        }
         let Some(values) = self.chip.as_ref().and_then(|chip| chip.values(timeout)) else { return false };
         if let Some(sensors) = self.sensors("SuperIO") {
             let count = sensors.len();
@@ -649,21 +813,47 @@ impl Machine for Board {
 
     /// Asked without the lock: it is about those who ignore it.
     fn chip_busy(&mut self) -> bool {
-        self.chip.as_ref().is_some_and(|chip| chip.port_in(PAGE).is_ok_and(|page| page != FREE))
+        self.chip.as_ref().is_some_and(|chip| chip.pages().busy()) || self.others.iter().any(Found::busy)
     }
 
     fn set(&mut self, control: &str, percent: f32) -> Res<()> {
+        if let Some((chip, fan)) = chips::chosen(&mut self.others, control) {
+            return chip.set(fan, percent);
+        }
         let fan = number(control)?;
         self.chip.as_mut().ok_or("чип платы не найден")?.set(fan, percent)
     }
 
     fn release(&mut self, control: &str) -> Res<()> {
+        if let Some((chip, fan)) = chips::chosen(&mut self.others, control) {
+            return chip.release(fan, 10);
+        }
         let fan = number(control)?;
         self.chip.as_mut().map_or(Ok(()), |chip| chip.release(fan, 10))
     }
 
     fn sent(&self, control: &str) -> Option<f32> {
-        self.chip.as_ref()?.taken[number(control).ok()?].as_ref().map(|taken| taken.percent)
+        if let Some(chip) = &self.chip {
+            return chip.taken[number(control).ok()?].as_ref().map(|taken| taken.percent);
+        }
+        self.others.iter().find_map(|chip| chip.sent(control))
+    }
+
+    fn headers(&self) -> Vec<Header> {
+        chips::headers(&self.others)
+    }
+
+    fn trust(&mut self, fans: &[(String, bool)]) -> Res<()> {
+        let file = self.trusted.as_ref().ok_or("этой платой Pulse управляет и так")?;
+        if fans.is_empty() {
+            return match std::fs::remove_file(file) {
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.to_string()),
+                _ => Ok(()),
+            };
+        }
+        let list = fans.iter().map(|(id, pump)| chips::chosen(&mut self.others, id).and_then(|(chip, fan)| chip.proven(fan, *pump)));
+        let list = list.collect::<Option<Vec<Trusted>>>().ok_or("сначала проверь разъёмы")?;
+        std::fs::write(file, json!({ "board": self.name, "fans": list }).to_string()).map_err(|e| e.to_string())
     }
 }
 
@@ -671,7 +861,7 @@ impl Machine for Board {
 /// every start of Pulse does.
 pub fn check() -> Value {
     let start = Instant::now();
-    let mut board = Board::open();
+    let mut board = Board::open(None);
     let opened = start.elapsed().as_millis() as u64;
     board.update(true);
     std::thread::sleep(Duration::from_secs(1));
@@ -684,12 +874,17 @@ pub fn check() -> Value {
         let speeds: Res<Vec<u8>> = (0..FANS.len() as u16).map(|i| chip.read(SPEED + i)).collect();
         Some(json!({ "mode": format!("{:08b}", chip.read(MODE).ok()?), "speeds": speeds.ok()? }))
     });
+    // On this PC too: it shows whether the reader for other boards agrees with the one that drives the fans.
+    let found = chips::find(Lpc::open, &board.name, None);
+    let read = chips::sensors(&found, board.name.starts_with("MSI ")).into_iter().zip(chips::values(&found, 500).unwrap_or_default());
+    let others = json!({ "found": found.iter().map(Found::about).collect::<Vec<_>>(),
+        "values": read.map(|(s, value)| json!({ "id": s.id, "name": s.name, "value": value })).collect::<Vec<_>>() });
     let hardware: Vec<Value> = board.hardware.iter().map(|h| {
         let sensors: Vec<Value> = h.sensors.iter()
             .map(|s| json!({ "id": s.id, "kind": s.kind, "index": s.index, "name": s.name, "value": s.value })).collect();
         json!({ "kind": h.kind, "name": h.name, "parent": h.parent, "sensors": sensors })
     }).collect();
-    json!({ "board": board.name, "chip": board.chip.is_some(), "busy": board.chip_busy(), "openMs": opened,
+    json!({ "board": board.name, "chip": board.chip.is_some(), "otherChips": others, "busy": board.chip_busy(), "openMs": opened,
         "updateMs": updated, "fans": fans, "hardware": hardware })
 }
 
@@ -700,6 +895,14 @@ mod tests {
     use std::cell::RefCell;
 
     const PORT: u16 = 0xA20;
+
+    #[test]
+    fn remembers_the_fans_of_one_board() {
+        let list = vec![Trusted { id: "/lpc/nct6798d/0/control/1".into(), pump: true, mode: 0x40 }];
+        let text = json!({ "board": "ASUS A", "fans": list }).to_string();
+        assert_eq!(read_trusted(&text, "ASUS A"), Some(list));
+        assert!(read_trusted(&text, "ASUS B").is_none() && read_trusted("{", "ASUS A").is_none() && read_trusted("{\"board\":\"A\",\"fans\":3}", "A").is_none());
+    }
 
     /// The chip behind its ports. Any use of it the real one would not understand is a panic.
     struct Fake(RefCell<State>);
@@ -1034,6 +1237,15 @@ mod tests {
     }
 
     #[test]
+    fn names_the_board() {
+        assert_eq!(board_name("Micro-Star International Co., Ltd.", "MEG Z790 ACE (MS-7D86)"), BOARD);
+        assert_eq!(board_name("ASUSTeK COMPUTER INC.", "ROG STRIX B650-A"), "ASUS ROG STRIX B650-A");
+        assert_eq!(board_name("Gigabyte Technology Co., Ltd.", "B650 AORUS"), "Gigabyte B650 AORUS");
+        assert_eq!(board_name("BIOSTAR Group", "B550"), "BIOSTAR Group B550");
+        assert_eq!(board_name("ASRock", ""), "");
+    }
+
+    #[test]
     fn knows_its_controls() {
         assert_eq!(number("/lpc/nct6687d/0/control/7"), Ok(7));
         for other in ["/lpc/nct6687d/0/control/8", "/lpc/nct6687d/0/control/", "/lpc/nct6687d/0/fan/1", "/lpc/nct6687dr/0/control/1", "/lpc/nct6687d/0/control/-1", ""] {
@@ -1046,9 +1258,10 @@ mod tests {
         let mask = || unsafe { let mask = SetThreadAffinityMask(GetCurrentThread(), 1); SetThreadAffinityMask(GetCurrentThread(), mask); mask };
         let before = mask();
         let fake = pawnio::tests::Fake { fixed: vec![(PLATFORM, 34 << 8), (ENERGY_UNIT, 14 << 8), (THERMAL_TARGET, 100 << 16), (THERMAL, 1 << 31 | 58 << 16),
-            (PACKAGE_THERMAL, 1 << 31 | 40 << 16), (PERFORMANCE, 9830 << 32 | 55 << 8 | 1), (0x611, 5)], ..Default::default() };
+            (PACKAGE_THERMAL, 1 << 31 | 40 << 16), (PERFORMANCE, 9830 << 32 | 55 << 8 | 1), (CYCLES[0], 5_498_000), (CYCLES[1], 3_400_000), (0x611, 5)], ..Default::default() };
         let Some(mut cpu) = Processor::new(pawnio::tests::processor(&fake)) else { return }; // another processor
         std::thread::sleep(Duration::from_millis(20));
+        cpu.cycles.fill(Some([0, 0]));
         let sensors = cpu.read();
         assert_eq!(mask(), before);
         assert!(fake.written.borrow().is_empty());
@@ -1058,10 +1271,8 @@ mod tests {
         assert_eq!(value("temperature/2"), Some(("P-Core #1", 42.0)));
         assert_eq!(value("voltage/0"), Some(("CPU Core", 9830.0 / 8192.0)));
         assert_eq!(value("power/0"), Some(("CPU Package", 0.0)));
-        let (bus, clock) = (value("clock/0").unwrap(), value("clock/1").unwrap());
-        assert_eq!((bus.0, clock.0), ("Bus Speed", "P-Core #1"));
-        assert!((clock.1 - bus.1 * 55.0).abs() < 1.0 && (cpu.frequency / 34.0 - bus.1 as f64).abs() < 0.01);
-        assert!(cpu.frequency > 1000.0);
+        assert_eq!(value("clock/1"), Some(("P-Core #1", 5498.0)));
+        assert_eq!(frequency(Some([500, 100]), Some([5, 1]), 3400.0), None, "the counters began again");
         if cpu.cores.len() == 16 {
             assert_eq!(value("temperature/18"), Some(("CPU Package", 60.0)));
             assert_eq!(value("temperature/34"), Some(("E-Core #8 Distance to TjMax", 58.0)));
@@ -1070,6 +1281,52 @@ mod tests {
         ids.sort();
         ids.dedup();
         assert_eq!(ids.len(), sensors.len());
+    }
+
+    #[test]
+    fn knows_the_processors() {
+        let intel = |id| model(b"GenuineIntel", id, "");
+        // i9-10900K, i9-11900K, i5-12400, i7-13700K, Core Ultra 7 155H, Core Ultra 9 285K.
+        for id in [0xA0655, 0xA0671, 0x90672, 0xB0671, 0xA06A4, 0xC0662] {
+            assert_eq!(intel(id), Some(Model::Intel), "{id:X}");
+        }
+        assert_eq!(intel(0x306C3), None); // 4th generation
+        let ryzen = |id, name| match model(b"AuthenticAMD", id, name) {
+            Some(Model::Ryzen { zen5, volts, dies, above }) => (zen5, volts, dies, above),
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(ryzen(0x800F82, "AMD Ryzen 7 2700X Eight-Core Processor"), (false, true, Some(0x154), 10.0));
+        assert_eq!(ryzen(0x870F10, "AMD Ryzen 5 3600 6-Core Processor"), (false, true, Some(0x154), 0.0));
+        assert_eq!(ryzen(0xA20F12, "AMD Ryzen 7 5800X3D 8-Core Processor"), (false, true, Some(0x154), 0.0));
+        assert_eq!(ryzen(0xA60F12, "AMD Ryzen 7 7800X3D 8-Core Processor"), (false, false, Some(0x308), 0.0));
+        assert_eq!(ryzen(0xB40F40, "AMD Ryzen 7 9800X3D 8-Core Processor"), (true, false, Some(0x308), 0.0));
+        assert_eq!(model(b"AuthenticAMD", 0x600F20, "AMD FX-8350"), None);
+        assert_eq!(model(b"GenuineIntel", 0xA20F12, ""), None);
+    }
+
+    #[test]
+    fn reads_a_ryzen() {
+        let fake = pawnio::tests::Fake { fixed: vec![(RYZEN_BASE, 8 << 8 | 0x88), (RYZEN_ENERGY_UNIT, 16 << 8), (RYZEN_STATE, 40 << 14 | 8 << 8 | 0x88),
+            (RYZEN_CYCLES[0], 4_500_000), (RYZEN_CYCLES[1], 3_400_000), (0x59800, (49 + 61) * 8 << 21 | 1 << 19),
+            (0x59954, 1 << 11 | (49 + 55) * 8), (0x59958, (49 + 90) * 8), (0x5995C, 0xFFFF_FFFF)], ..Default::default() };
+        let read = |model| {
+            let Some(mut cpu) = Processor::with(pawnio::tests::processor(&fake), model, "Ryzen".into()) else { return None };
+            std::thread::sleep(Duration::from_millis(20));
+            cpu.cycles.fill(Some([0, 0]));
+            Some((cpu.base, cpu.read()))
+        };
+        let Some((base, sensors)) = read(Model::Ryzen { zen5: false, volts: true, dies: Some(0x154), above: 0.0 }) else { return };
+        assert_eq!(base, 3400.0);
+        let value = |id: &str| sensors.iter().find(|s| s.id == format!("/amdcpu/0/{id}")).and_then(|s| s.value);
+        assert_eq!((value("temperature/0"), value("clock/1"), value("voltage/1"), value("power/0")), (Some(61.0), Some(4500.0), Some(1.3), Some(0.0)));
+        // The second die is not marked as there, the third did not answer.
+        let dies: Vec<_> = sensors.iter().filter(|s| s.name.starts_with("CCD")).map(|s| (s.name.as_str(), s.value)).collect();
+        assert_eq!(dies, [("CCD1", Some(55.0))]);
+        let (_, sensors) = read(Model::Ryzen { zen5: true, volts: false, dies: None, above: 10.0 }).unwrap();
+        assert_eq!(sensors.iter().filter(|s| s.kind == "Temperature").map(|s| s.value).collect::<Vec<_>>(), [Some(51.0)]);
+        assert!(!sensors.iter().any(|s| s.kind == "Voltage"));
+        assert!(fake.written.borrow().is_empty());
+        assert_eq!((ryzen_base(0x2D0, true), ryzen_base(0x88, false)), (3600.0, 0.0));
     }
 
     #[test]

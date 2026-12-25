@@ -354,7 +354,7 @@ fn sun_minute(answer: &Value, name: &str) -> Option<i32> {
     Some(hour.parse::<i32>().ok()? * 60 + minute.parse::<i32>().ok()?).filter(|m| (0..1440).contains(m))
 }
 
-fn escape(text: &str) -> String {
+pub(crate) fn escape(text: &str) -> String {
     text.bytes().map(|b| match b {
         b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => (b as char).to_string(),
         _ => format!("%{b:02X}"),
@@ -378,30 +378,43 @@ impl Drop for Internet {
 fn download(url: &str, stopped: impl Fn() -> bool) -> Result<Vec<u8>, u32> {
     const TIMEOUT: Duration = Duration::from_secs(10);
     const LIMIT: usize = 1 << 20;
-    let start = Instant::now();
+    let (start, mut body) = (Instant::now(), vec![]);
+    get(url, "", TIMEOUT, |part, _| {
+        body.extend_from_slice(part);
+        body.len() <= LIMIT && start.elapsed() <= TIMEOUT && !stopped()
+    })?;
+    Ok(body)
+}
+
+/// GET over https. `take` gets every part of the answer with the length the server has named (0: none) and ends it with false.
+/// The error is the status of the server, 0 for any other.
+pub(crate) fn get(url: &str, referrer: &str, timeout: Duration, mut take: impl FnMut(&[u8], u64) -> bool) -> Result<(), u32> {
     let (host, path) = url.strip_prefix("https://").and_then(|rest| rest.split_at_checked(rest.find('/')?)).ok_or(0u32)?;
-    let request = || unsafe {
+    let mut request = || unsafe {
         let session = Internet::new(WinHttpOpen(w!("Pulse"), WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, PCWSTR::null(), PCWSTR::null(), 0))?;
-        let ms = TIMEOUT.as_millis() as i32;
+        let ms = timeout.as_millis() as i32;
         WinHttpSetTimeouts(session.0, ms, ms, ms, ms)?;
         let connection = Internet::new(WinHttpConnect(session.0, &HSTRING::from(host), INTERNET_DEFAULT_HTTPS_PORT, 0))?;
-        let request = Internet::new(WinHttpOpenRequest(connection.0, w!("GET"), &HSTRING::from(path), PCWSTR::null(), PCWSTR::null(),
+        let request = Internet::new(WinHttpOpenRequest(connection.0, w!("GET"), &HSTRING::from(path), PCWSTR::null(), &HSTRING::from(referrer),
             std::ptr::null(), WINHTTP_FLAG_SECURE))?;
         WinHttpSendRequest(request.0, None, None, 0, 0, 0)?;
         WinHttpReceiveResponse(request.0, std::ptr::null_mut())?;
         let (mut status, mut size) = (0u32, 4);
         WinHttpQueryHeaders(request.0, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER, PCWSTR::null(),
             Some(&mut status as *mut _ as _), &mut size, std::ptr::null_mut())?;
-        let mut body = vec![];
-        let mut part = [0u8; 8192];
+        let mut digits = [0u16; 32];
+        let mut size = size_of_val(&digits) as u32;
+        let named = WinHttpQueryHeaders(request.0, WINHTTP_QUERY_CONTENT_LENGTH, PCWSTR::null(), Some(digits.as_mut_ptr() as _), &mut size, std::ptr::null_mut());
+        let length = named.ok().and_then(|_| String::from_utf16_lossy(&digits[..size as usize / 2]).parse::<u64>().ok()).unwrap_or(0);
+        let (mut part, mut total) = (vec![0u8; 65536], 0);
         while (200..300).contains(&status) {
-            let mut length = 0;
-            WinHttpReadData(request.0, part.as_mut_ptr() as _, part.len() as u32, &mut length)?;
-            if length == 0 {
-                return Ok(Ok(body));
+            let mut read = 0;
+            WinHttpReadData(request.0, part.as_mut_ptr() as _, part.len() as u32, &mut read)?;
+            if read == 0 {
+                return Ok(if length == 0 || total == length { Ok(()) } else { Err(0) }); // the line broke in the middle
             }
-            body.extend_from_slice(&part[..length as usize]);
-            if body.len() > LIMIT || start.elapsed() > TIMEOUT || stopped() {
+            total += read as u64;
+            if !take(&part[..read as usize], length) {
                 return Ok(Err(0));
             }
         }

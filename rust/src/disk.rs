@@ -1,5 +1,6 @@
-//! Folder sizes and duplicate files. Folders are walked and files are compared on all processor threads. Reading the whole
-//! Master File Table instead was tried and dropped: 15-19 s for drive C: against 1-4 s of walking.
+//! Folder sizes and duplicate files. A whole NTFS drive is read from its Master File Table (mft.rs), anything else is walked folder by
+//! folder. Folders are walked and files are compared on all processor threads.
+use crate::mft::{self, Tree};
 use rayon::prelude::*;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -21,11 +22,11 @@ const SYSTEM: u32 = 0x4;
 const REPARSE_POINT: u32 = 0x400;
 const OFFLINE: u32 = 0x1000;
 const RECALL: u32 = 0x40_0000; // a cloud file: reading it would download it
-const MAX_DEPTH: usize = 256;
-const CANCELLED: &str = "cancelled";
+pub(crate) const MAX_DEPTH: usize = 256;
+pub const CANCELLED: &str = "cancelled";
 
 // shortcut: reads in parallel, which suits SSDs; a spinning disk would be faster with one thread, ask it for its seek penalty if one appears.
-static POOL: LazyLock<rayon::ThreadPool> = LazyLock::new(|| {
+pub(crate) static POOL: LazyLock<rayon::ThreadPool> = LazyLock::new(|| {
     // Stolen folders nest on top of each other, hence the large stack (only the touched part takes up memory).
     rayon::ThreadPoolBuilder::new().stack_size(64 << 20).thread_name(|i| format!("disk-{i}")).build().expect("потоки")
 });
@@ -89,20 +90,26 @@ pub(crate) fn run<T: Send>(report: &mut dyn FnMut(&Value) -> bool, work: impl Fn
     })
 }
 
-struct Node {
-    bytes: u64,
-    name: u32, // where it starts in DiskIndex::names
-    length: u32,
-    parent: i32,
-    files: i32, // -1: a file
-    end: u32,   // the first node after this subtree
+pub(crate) struct Node {
+    pub(crate) bytes: u64,
+    pub(crate) name: u32, // where it starts in DiskIndex::names
+    pub(crate) length: u32,
+    pub(crate) parent: i32,
+    pub(crate) files: i32, // -1: a file
+    pub(crate) end: u32,   // the first node after this subtree
+    pub(crate) changed: u32, // seconds since 1970; of a folder: its newest file
+}
+
+/// Windows counts 100 ns since 1601.
+pub(crate) fn unix(time: u64) -> u32 {
+    (time / 10_000_000).saturating_sub(11_644_473_600).try_into().unwrap_or(0)
 }
 
 /// One string holds the names of all its files, one after another: an allocation for each would take longer than everything else done here.
 struct Folder {
     name: Box<str>,
     names: String,
-    files: Vec<(u32, u64)>, // length of the name, size
+    files: Vec<(u32, u64, u32)>, // length of the name, size, time of the last change
     folders: Vec<Folder>,
 }
 
@@ -110,9 +117,9 @@ impl Folder {
     fn new(name: Box<str>) -> Folder {
         Folder { name, names: String::new(), files: vec![], folders: vec![] }
     }
-    fn push(&mut self, name: &str, size: u64) {
+    fn push(&mut self, name: &str, size: u64, changed: u32) {
         self.names.push_str(name);
-        self.files.push((name.len() as u32, size));
+        self.files.push((name.len() as u32, size, changed));
     }
 }
 
@@ -129,7 +136,7 @@ fn list(path: &Path, name: Box<str>, depth: usize, progress: &Progress) -> io::R
         if meta.file_attributes() & REPARSE_POINT != 0 {
             progress.skip();
         } else if meta.file_attributes() & DIRECTORY == 0 {
-            folder.push(&name.to_string_lossy(), meta.file_size());
+            folder.push(&name.to_string_lossy(), meta.file_size(), unix(meta.last_write_time()));
         } else if depth >= MAX_DEPTH {
             progress.skip();
         } else {
@@ -166,25 +173,27 @@ pub struct DiskIndex {
 
 fn flatten(folder: Folder, parent: i32, nodes: &mut Vec<Node>, names: &mut String) {
     let id = nodes.len();
-    nodes.push(Node { bytes: 0, name: names.len() as u32, length: folder.name.len() as u32, parent, files: 0, end: 0 });
+    nodes.push(Node { bytes: 0, name: names.len() as u32, length: folder.name.len() as u32, parent, files: 0, end: 0, changed: 0 });
     names.push_str(&folder.name);
-    let (mut bytes, mut files) = (0, folder.files.len() as i32);
+    let (mut bytes, mut files, mut changed) = (0, folder.files.len() as i32, 0);
     let mut name = names.len() as u32;
     names.push_str(&folder.names);
-    for (length, size) in folder.files {
+    for (length, size, time) in folder.files {
         let end = nodes.len() as u32 + 1;
-        nodes.push(Node { bytes: size, name, length, parent: id as i32, files: -1, end });
+        nodes.push(Node { bytes: size, name, length, parent: id as i32, files: -1, end, changed: time });
         name += length;
         bytes += size;
+        changed = changed.max(time);
     }
     for sub in folder.folders {
         let at = nodes.len();
         flatten(sub, id as i32, nodes, names);
         bytes += nodes[at].bytes;
         files += nodes[at].files;
+        changed = changed.max(nodes[at].changed);
     }
     let end = nodes.len() as u32;
-    nodes[id] = Node { bytes, files, end, ..nodes[id] };
+    nodes[id] = Node { bytes, files, end, changed, ..nodes[id] };
 }
 
 /// The extension with its dot, empty when there is none.
@@ -193,6 +202,10 @@ fn extension(name: &str) -> &str {
         Some(dot) if dot + 1 < name.len() => &name[dot..],
         _ => "",
     }
+}
+
+fn type_name(extension: &str) -> &str {
+    if extension.is_empty() { "Без расширения" } else { extension }
 }
 
 fn contains(name: &str, lowered: &str) -> bool {
@@ -310,6 +323,14 @@ impl DiskIndex {
         run(report, |progress| {
             // The prefix also keeps names with a dot or a space at the end apart from those without.
             let path = std::path::absolute(root).map_err(|e| e.to_string())?;
+            if let [drive, b':', b'\\'] = path.as_os_str().as_encoded_bytes() {
+                match mft::read(*drive as char, root, progress) {
+                    Ok(Tree { nodes, names, folders, skipped }) => return Ok(DiskIndex { nodes, names, removed: HashSet::new(), copies: vec![], skipped, folders }),
+                    Err(e) if e == CANCELLED => return Err(e),
+                    // No administrator rights or not NTFS.
+                    Err(_) => [&progress.files, &progress.bytes].into_iter().for_each(|count| count.store(0, Relaxed)),
+                }
+            }
             let tree = walk(Path::new(&long_path(&path.to_string_lossy())), root.into(), 0, progress)?;
             let folders = progress.folders.load(Relaxed);
             let count = progress.files.load(Relaxed) + folders;
@@ -439,12 +460,58 @@ impl DiskIndex {
 
     fn row(&self, id: usize) -> Res<Value> {
         let n = &self.nodes[id];
-        Ok(json!({ "id": id, "name": self.name(id), "bytes": n.bytes, "files": n.files, "path": self.full_path(id)?, "extension": null }))
+        Ok(json!({ "id": id, "name": self.name(id), "bytes": n.bytes, "files": n.files, "changed": n.changed, "path": self.full_path(id)?, "extension": null }))
+    }
+
+    /// What lies directly in a folder.
+    fn children(&self, folder: usize) -> Vec<usize> {
+        let (mut ids, mut i) = (vec![], folder + 1);
+        while i < self.nodes[folder].end as usize {
+            if !self.removed.contains(&i) {
+                ids.push(i);
+            }
+            i = self.nodes[i].end as usize;
+        }
+        ids
+    }
+
+    /// The map of a folder: everything of at least `least` bytes, the largest first, the content of a folder inside it.
+    fn map(&self, folder: usize, least: u64, levels: usize) -> Vec<Value> {
+        let mut ids = self.children(folder);
+        ids.retain(|&id| self.nodes[id].bytes >= least);
+        ids.sort_by_key(|&id| Reverse(self.nodes[id].bytes));
+        ids.into_iter().map(|id| {
+            let n = &self.nodes[id];
+            let inside = if levels > 0 && n.files >= 0 { self.map(id, least, levels - 1) } else { vec![] };
+            json!({ "id": id, "name": self.name(id), "bytes": n.bytes, "files": n.files, "inside": inside })
+        }).collect()
+    }
+
+    /// Extension in lower case, bytes, number of files.
+    fn types(&self, files: &[usize]) -> Vec<(String, u64, i64)> {
+        let count = |part: &[usize]| {
+            let mut groups: HashMap<&str, (u64, i64)> = HashMap::new();
+            for &id in part {
+                let group = groups.entry(extension(self.name(id))).or_default();
+                *group = (group.0 + self.nodes[id].bytes, group.1 + 1);
+            }
+            groups
+        };
+        let parts: Vec<_> = POOL.install(|| files.par_chunks(1 << 14).map(count).collect());
+        let mut groups: HashMap<String, (u64, i64)> = HashMap::new();
+        for (ext, (bytes, count)) in parts.into_iter().flatten() {
+            let group = groups.entry(ext.to_lowercase()).or_default();
+            *group = (group.0 + bytes, group.1 + count);
+        }
+        groups.into_iter().map(|(ext, (bytes, count))| (ext, bytes, count)).collect()
     }
 
     pub fn query(&self, folder: usize, mode: &str, text: &str, wanted: Option<&str>, sort: &str, page: usize) -> Res<Value> {
         const PAGE: usize = 80;
         const TILES: usize = 36;
+        const TYPES: usize = 12;
+        const LEVELS: usize = 12;
+        const SMALLEST: u64 = 1500; // of the map: about 15 x 15 pixels
         let root = &self.nodes[folder];
         if root.files < 0 {
             return Err("Выберите папку.".into());
@@ -458,52 +525,29 @@ impl DiskIndex {
         trail.reverse();
 
         let (text, wanted) = (text.to_lowercase(), wanted.map(str::to_lowercase));
-        let mut ids = vec![];
-        if mode == "tree" {
-            let mut i = folder + 1;
-            while i < root.end as usize {
-                if !self.removed.contains(&i) {
-                    ids.push(i);
-                }
-                i = self.nodes[i].end as usize;
-            }
-        } else {
+        let files = || -> Vec<usize> {
             let kept = self.kept(folder + 1..root.end as usize);
-            ids = POOL.install(|| kept.into_par_iter().flat_map(|range| range.into_par_iter().with_min_len(1 << 14)).filter(|&id| self.nodes[id].files < 0).collect());
-        }
+            POOL.install(|| kept.into_par_iter().flat_map(|range| range.into_par_iter().with_min_len(1 << 14)).filter(|&id| self.nodes[id].files < 0).collect())
+        };
+        let ids = if mode == "tree" { self.children(folder) } else { files() };
+        let type_row = |t: &(String, u64, i64)| json!({ "id": -1, "name": type_name(&t.0), "bytes": t.1, "files": t.2, "path": null, "extension": t.0 });
 
         if mode == "types" {
-            let count = |part: &[usize]| {
-                let mut groups: HashMap<&str, (u64, i64)> = HashMap::new();
-                for &id in part {
-                    let group = groups.entry(extension(self.name(id))).or_default();
-                    *group = (group.0 + self.nodes[id].bytes, group.1 + 1);
-                }
-                groups
-            };
-            let parts: Vec<_> = POOL.install(|| ids.par_chunks(1 << 14).map(count).collect());
-            let mut groups: HashMap<String, (u64, i64)> = HashMap::new();
-            for (ext, (bytes, count)) in parts.into_iter().flatten() {
-                let group = groups.entry(ext.to_lowercase()).or_default();
-                *group = (group.0 + bytes, group.1 + count);
-            }
-            let mut types: Vec<(String, String, u64, i64)> = groups.into_iter()
-                .map(|(ext, (bytes, count))| (if ext.is_empty() { "Без расширения".into() } else { ext.clone() }, ext, bytes, count))
-                .filter(|t| contains(&t.0, &text)).collect();
-            types.sort_by(|a, b| a.0.cmp(&b.0));
-            let total: u64 = types.iter().map(|t| t.2).sum();
-            let row = |t: &(String, String, u64, i64)| json!({ "id": -1, "name": t.0, "bytes": t.2, "files": t.3, "path": null, "extension": t.1 });
+            let mut types = self.types(&ids);
+            types.retain(|t| contains(type_name(&t.0), &text));
+            types.sort_by(|a, b| type_name(&a.0).cmp(type_name(&b.0)));
+            let total: u64 = types.iter().map(|t| t.1).sum();
             let mut largest = types.clone();
-            largest.sort_by_key(|t| Reverse(t.2));
+            largest.sort_by_key(|t| Reverse(t.1));
             match sort {
                 "name" => {}
-                "small" => types.sort_by_key(|t| t.2),
+                "small" => types.sort_by_key(|t| t.1),
                 _ => types.clone_from(&largest),
             }
             let pages = types.len().div_ceil(PAGE).max(1);
             let page = page.min(pages - 1);
-            return Ok(json!({ "rows": types.iter().skip(page * PAGE).take(PAGE).map(row).collect::<Vec<_>>(),
-                "tiles": largest.iter().take(TILES).map(row).collect::<Vec<_>>(),
+            return Ok(json!({ "rows": types.iter().skip(page * PAGE).take(PAGE).map(type_row).collect::<Vec<_>>(),
+                "tiles": largest.iter().take(TILES).map(type_row).collect::<Vec<_>>(),
                 "trail": trail, "total": total, "count": types.len(), "page": page, "pages": pages }));
         }
 
@@ -518,7 +562,14 @@ impl DiskIndex {
         let count = ids.len();
         let pages = count.div_ceil(PAGE).max(1);
         let page = page.min(pages - 1);
-        let tiles = first(&ids, TILES, bytes, |a, b| b.cmp(a)).into_iter().map(|id| self.row(id)).collect::<Res<Vec<_>>>()?;
+        // The page shows the map and the types next to a folder; a search narrows only the table.
+        let plain = mode == "tree" && text.is_empty();
+        let tiles = if plain { self.map(folder, (root.bytes / SMALLEST).max(1), LEVELS) } else {
+            first(&ids, TILES, bytes, |a, b| b.cmp(a)).into_iter().map(|id| self.row(id)).collect::<Res<Vec<_>>>()?
+        };
+        let mut types = if plain { self.types(&files()) } else { vec![] };
+        types.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+        let types: Vec<_> = types.iter().take(TYPES).map(type_row).collect();
         let last = (page + 1) * PAGE;
         let shown = match sort {
             "name" => first(&ids, last, |id| self.name(id).encode_utf16().collect::<Vec<u16>>(), |a, b| compare_names(a, b)),
@@ -526,7 +577,7 @@ impl DiskIndex {
             _ => first(&ids, last, bytes, |a, b| b.cmp(a)),
         };
         let rows = shown.into_iter().skip(page * PAGE).map(|id| self.row(id)).collect::<Res<Vec<_>>>()?;
-        Ok(json!({ "rows": rows, "tiles": tiles, "trail": trail, "total": total, "count": count, "page": page, "pages": pages }))
+        Ok(json!({ "rows": rows, "tiles": tiles, "types": types, "trail": trail, "total": total, "count": count, "page": page, "pages": pages }))
     }
 
     /// Returns how many files could not be compared.
@@ -677,7 +728,12 @@ mod tests {
         assert_eq!(names(&index, "files", "ёл", "small"), ["Ёлка.txt"]);
         assert_eq!(names(&index, "types", "", "name"), [".i\u{307}", ".txt", "Без расширения"]);
         let deep = id(&index, "Deep.TXT");
+        let map = |index: &DiskIndex| index.query(0, "tree", "", None, "size", 0).unwrap();
+        assert_eq!(map(&index)["tiles"][0]["inside"][0]["inside"][0]["name"], "Deep.TXT", "the map shows what lies inside the folders");
+        assert_eq!((map(&index)["types"][0]["name"].clone(), map(&index)["types"][0]["bytes"].clone()), (json!(".txt"), json!(10)));
+        assert!(map(&index)["rows"][0]["changed"].as_u64().unwrap() > 1_700_000_000);
         index.remove(deep).unwrap();
+        assert_eq!(map(&index)["tiles"][1]["inside"][1]["inside"][0]["name"], "other", "without what was removed");
         assert_eq!(names(&index, "tree", "", "size"), ["z.İ", "a", "Ёлка.txt"], "a file deeper down is gone, the folders stay whole");
         let (a, c) = (id(&index, r"\a"), id(&index, "c.txt"));
         index.rename(c, &index.full_path(c).unwrap(), "новое имя.txt").unwrap();

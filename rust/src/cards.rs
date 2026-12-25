@@ -1,7 +1,8 @@
 //! The graphics card and the memory modules, only for «Мониторинг». Kinds, names, indexes and rules are those of
 //! LibreHardwareMonitorLib 0.9.6 and RAMSPDToolkit-NDD 1.4.2 (both MPL-2.0), from which this is ported; readings nobody shows are left out.
-//! Only NVIDIA cards and DDR5 modules: this PC has no others, and finding DDR4 needs writes to the bus.
+//! NVIDIA cards and DDR5 modules: finding DDR4 needs writes to the bus. The cards of AMD are in radeon.rs.
 use crate::pawnio::{self, Driver, MailboxLock, Module};
+use crate::radeon::Radeon;
 use crate::shared::{Hardware, Sensor};
 use serde_json::{Value, json};
 use std::ffi::{CStr, CString, c_char, c_void};
@@ -15,6 +16,8 @@ use windows::core::{PCSTR, PCWSTR, s, w};
 pub struct Cards {
     nvidia: Option<Nvidia>, // None: no driver
     opened: Option<Instant>, // the last attempt
+    radeon: Option<Radeon>,
+    radeon_opened: Option<Instant>,
     memory: Option<Memory>,
 }
 
@@ -37,6 +40,13 @@ impl Cards {
             if let Some(nvidia) = &mut self.nvidia {
                 nvidia.read(&mut list);
             }
+            if self.radeon.as_ref().is_none_or(|r| !r.answers) && self.radeon_opened.is_none_or(|at| at.elapsed() >= RETRY) {
+                self.radeon = None; // its log has to be stopped before it starts anew
+                (self.radeon, self.radeon_opened) = (Radeon::open(), Some(Instant::now()));
+            }
+            if let Some(radeon) = &mut self.radeon {
+                radeon.read(&mut list);
+            }
         }
         if memory {
             self.memory.get_or_insert_default().read(dimms, &mut list);
@@ -46,7 +56,7 @@ impl Cards {
 }
 
 /// The sensor appears with its first value and keeps the last one when a read fails, as in the library.
-fn set(h: &mut Hardware, id: &str, kind: &'static str, name: &str, index: i32, value: f32) {
+pub(crate) fn set(h: &mut Hardware, id: &str, kind: &'static str, name: &str, index: i32, value: f32) {
     let at = h.sensors.iter().position(|s| s.kind == kind && s.index == index).unwrap_or_else(|| {
         let id = format!("{id}/{}/{index}", kind.to_ascii_lowercase());
         h.sensors.push(Sensor { kind, name: name.into(), index, id, value: None });
@@ -58,7 +68,7 @@ fn set(h: &mut Hardware, id: &str, kind: &'static str, name: &str, index: i32, v
 // ---------- NVIDIA: NvAPI and NVML, both from System32 ----------
 
 /// Loaded until the process ends: the driver has threads of its own in there.
-fn library(name: PCWSTR) -> Option<HMODULE> {
+pub(crate) fn library(name: PCWSTR) -> Option<HMODULE> {
     unsafe { LoadLibraryExW(name, None, LOAD_LIBRARY_SEARCH_SYSTEM32) }.ok()
 }
 
@@ -369,6 +379,8 @@ const THERMOMETER_OFF: u8 = 0x1A;
 const TEMPERATURE: u8 = 0x31;
 /// Set voltages in the power chip of a module, see `decode_rails` in monitor.rs.
 const RAILS: [u8; 4] = [0x21, 0x25, 0x27, 0x2B];
+/// What the same chip measures at its outputs and in which units, see `decode_power`. It measures all the time, nothing has to be switched on.
+const METERS: [u8; 5] = [0x0C, 0x0E, 0x0F, 0x1A, 0x1B];
 
 const HUBS: u8 = 0x50; // slot 0
 const POWER_CHIPS: u8 = 0x48;
@@ -387,7 +399,7 @@ fn allowed(address: u8, command: u8, what: Transfer) -> bool {
         (0x50..=0x57, DEVICE_TYPE | 0x01 | CAPABILITY | THERMOMETER_OFF) => what == Transfer::ReadByte,
         (0x50..=0x57, PAGE) => matches!(what, Transfer::ReadByte | Transfer::WriteByte(0)),
         (0x50..=0x57, TEMPERATURE) => what == Transfer::ReadWord,
-        (0x48..=0x4F, 0x21 | 0x25 | 0x27 | 0x2B) => what == Transfer::ReadByte,
+        (0x48..=0x4F, command) if RAILS.contains(&command) || METERS.contains(&command) => what == Transfer::ReadByte,
         _ => false,
     }
 }
@@ -449,12 +461,12 @@ impl<D: Driver> Bus<D> {
         Some(Dimm { slot, measures, hardware: Hardware { kind: "Memory", name, slot: Some(slot as i32), sensors: vec![sensor], ..Default::default() } })
     }
 
-    fn rails(&self, slot: u8) -> Option<[i32; 4]> {
-        let mut rails = [0; 4];
-        for (value, command) in rails.iter_mut().zip(RAILS) {
+    fn power_chip<const N: usize>(&self, slot: u8, commands: [u8; N]) -> Option<[i32; N]> {
+        let mut values = [0; N];
+        for (value, command) in values.iter_mut().zip(commands) {
             *value = self.transfer(POWER_CHIPS + slot, command, Transfer::ReadByte)? as u8 as i32;
         }
-        Some(rails)
+        Some(values)
     }
 
     /// One pass. While `searching`, looks for modules not found yet and reads the rails of those that are.
@@ -466,8 +478,9 @@ impl<D: Driver> Bus<D> {
         }
         for dimm in dimms {
             if searching && dimm.hardware.rails.is_none() {
-                dimm.hardware.rails = self.rails(dimm.slot);
+                dimm.hardware.rails = self.power_chip(dimm.slot, RAILS);
             }
+            dimm.hardware.meters = self.power_chip(dimm.slot, METERS);
             if dimm.measures {
                 self.select_first_page(dimm.slot);
                 if let Some(raw) = self.transfer(HUBS + dimm.slot, TEMPERATURE, Transfer::ReadWord) {
@@ -536,7 +549,7 @@ pub fn check() -> Value {
         let hardware = cards.read(true, true, true);
         let ms = start.elapsed().as_secs_f64() * 1000.0;
         json!({ "ms": ms, "hardware": hardware.iter().map(|h| json!({
-            "kind": h.kind, "name": h.name, "slot": h.slot, "rails": h.rails,
+            "kind": h.kind, "name": h.name, "slot": h.slot, "rails": h.rails, "meters": h.meters,
             "sensors": h.sensors.iter().map(|s| json!({ "id": s.id, "kind": s.kind, "name": s.name, "index": s.index, "value": s.value })).collect::<Vec<_>>(),
         })).collect::<Vec<_>>() })
     }).collect();
@@ -545,7 +558,7 @@ pub fn check() -> Value {
         let _lock = bus_lock()?;
         Some((0..8).map(|slot| {
             let hub = [DEVICE_TYPE, DEVICE_TYPE + 1, CAPABILITY, PAGE, THERMOMETER_OFF].map(|command| bus.hub(slot, command));
-            json!({ "slot": slot, "registers 0, 1, 5, 11, 26": hub, "temperature": bus.transfer(HUBS + slot, TEMPERATURE, Transfer::ReadWord), "rails": bus.rails(slot) })
+            json!({ "slot": slot, "registers 0, 1, 5, 11, 26": hub, "temperature": bus.transfer(HUBS + slot, TEMPERATURE, Transfer::ReadWord), "rails": bus.power_chip(slot, RAILS), "meters": bus.power_chip(slot, METERS) })
         }).collect::<Vec<_>>())
     });
     json!({ "passes": passes, "smbus": { "open": bus.is_some(), "writeProtected": bus.map(|b| b.write_protected), "slots": slots } })
@@ -571,6 +584,7 @@ mod tests {
                 let hub = [(DEVICE_TYPE, 0x51), (1, 0x18), (CAPABILITY, 3), (PAGE, 0), (THERMOMETER_OFF, 0), (TEMPERATURE, 0x02A4)];
                 fake.registers.borrow_mut().extend(hub.map(|(command, value)| (0x50 + slot, command, value)));
                 fake.registers.borrow_mut().extend([(0x21, 0x82), (0x25, 0xFC), (0x27, 0x78), (0x2B, 0x62)].map(|(c, v)| (0x48 + slot, c, v)));
+                fake.registers.borrow_mut().extend([(0x0C, 8), (0x0E, 2), (0x0F, 1), (0x1A, 0), (0x1B, 5)].map(|(c, v)| (0x48 + slot, c, v)));
             }
             fake
         }
@@ -635,7 +649,7 @@ mod tests {
         bus.read(&mut dimms, true);
         assert_eq!(dimms.iter().map(|d| d.hardware.slot).collect::<Vec<_>>(), [Some(1), Some(3)]);
         let h = &dimms[1].hardware;
-        assert_eq!((h.name.as_str(), h.rails), ("DIMM #3", Some([0x82, 0xFC, 0x78, 0x62])));
+        assert_eq!((h.name.as_str(), h.rails, h.meters), ("DIMM #3", Some([0x82, 0xFC, 0x78, 0x62]), Some([8, 2, 1, 0, 5])));
         assert_eq!((h.sensors[0].id.as_str(), h.sensors[0].value), ("/memory/dimm/3/temperature/0", Some(42.25)));
 
         // A module that does not answer keeps its last temperature.
@@ -696,7 +710,9 @@ mod tests {
         assert_eq!(thermal_mask(|mask| mask < 1 << 10), 0x3FF);
         assert_eq!((thermal_mask(|_| false), thermal_mask(|_| true)), (0, u32::MAX));
         assert_eq!(thermal_channels("NVIDIA GeForce RTX 5070 Ti"), [Some(1), None, Some(2)]);
-        assert_eq!(thermal_channels("NVIDIA GeForce RTX 4080"), [None, Some(1), Some(7)]);
+        for name in ["NVIDIA GeForce RTX 4080", "NVIDIA GeForce RTX 4060 Laptop GPU"] {
+            assert_eq!(thermal_channels(name), [None, Some(1), Some(7)]);
+        }
         assert_eq!(thermal_channels("NVIDIA GeForce RTX 3080"), [None, Some(1), Some(9)]);
         assert_eq!([full_name("GeForce RTX 3080"), full_name("NVIDIA GeForce RTX 3080"), full_name("")], ["NVIDIA GeForce RTX 3080", "NVIDIA GeForce RTX 3080", "NVIDIA"]);
     }

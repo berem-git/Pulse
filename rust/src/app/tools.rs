@@ -2,7 +2,7 @@
 //! a thread of its own, step by step, and goes to the thread of the window for the state, the dialogs and the page.
 use super::page::{App, flag, int, text};
 use super::window::{self, Pick, app, ask, attempt, confirm, guard, lock, post, visible, with};
-use super::{core, exe, folder, folders, known, startup_folders, user, web};
+use super::{core, exe, folder, folders, known, startup_folders, updates, user, web};
 use crate::cards::Cards;
 use crate::cleanup;
 use crate::disk::DiskIndex;
@@ -20,13 +20,13 @@ use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
 use std::sync::{Arc, Mutex, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
-use windows::Win32::Storage::FileSystem::{GetDiskFreeSpaceExW, GetDriveTypeW, GetLogicalDrives};
+use windows::Win32::Storage::FileSystem::{GetDiskFreeSpaceExW, GetDriveTypeW, GetLogicalDrives, GetVolumeInformationW};
 use windows::Win32::UI::Shell::*;
 use windows::Win32::UI::WindowsAndMessaging::{MB_ICONQUESTION, MB_ICONWARNING};
 use windows::core::{HSTRING, w};
 
 /// Set to stop the work.
-type Stop = Arc<AtomicBool>;
+pub type Stop = Arc<AtomicBool>;
 type Index = Arc<Mutex<DiskIndex>>;
 
 #[derive(Default)]
@@ -48,6 +48,7 @@ pub struct Tools {
     catalog: Value,
     icons: HashSet<String>, // asked for by this page already
     removal: Removal,
+    pub updates: updates::Updates,
 }
 
 #[derive(Default)]
@@ -125,7 +126,7 @@ fn stop(work: &mut Option<Stop>) {
     }
 }
 
-const CANCELLED: &str = "cancelled"; // the error of disk.rs, cleanup.rs and removal.rs after a stop
+pub const CANCELLED: &str = "cancelled"; // the error of disk.rs, cleanup.rs and removal.rs after a stop
 
 impl Tools {
     pub fn load() -> Res<Self> {
@@ -581,7 +582,6 @@ pub fn on_message(a: &mut App, kind: &str, m: &Value) -> Res<()> {
                 Ok(())
             });
         },
-        "diskClear" => a.tools.release_disk(),
         "diskScan" => {
             let drive = m["drive"].as_str().unwrap_or_default().to_string();
             if a.tools.disk_roots.contains(&drive) || a.tools.picked_folder.as_ref() == Some(&drive) {
@@ -656,13 +656,14 @@ pub fn on_message(a: &mut App, kind: &str, m: &Value) -> Res<()> {
             }).unwrap_or(Ok(()))
         }),
         "launchProgram" => a.launch_program(),
+        _ if kind.starts_with("update") => updates::on_message(a, kind, m)?,
         _ => {}
     }
     Ok(())
 }
 
 /// Runs on a thread of its own, an error is shown.
-fn background(work: impl FnOnce() -> Res<()> + Send + 'static) {
+pub fn background(work: impl FnOnce() -> Res<()> + Send + 'static) {
     thread::spawn(move || if let Err(e) = attempt(work) {
         post(move || web::toast(&e, true));
     });
@@ -674,14 +675,16 @@ fn send_volumes() {
     let present = unsafe { GetLogicalDrives() };
     let drives: Vec<Value> = ('A'..='Z').enumerate().filter(|(i, _)| present >> i & 1 != 0).filter_map(|(_, letter)| {
         let path = format!(r"{letter}:\");
-        let (mut size, mut free) = (0, 0);
+        let (mut size, mut free, mut label) = (0, 0, [0u16; 261]);
         unsafe {
             if ![REMOVABLE, FIXED].contains(&GetDriveTypeW(&HSTRING::from(&path))) {
                 return None;
             }
             GetDiskFreeSpaceExW(&HSTRING::from(&path), None, Some(&mut size), Some(&mut free)).ok()?;
+            let _ = GetVolumeInformationW(&HSTRING::from(&path), Some(&mut label), None, None, None, None); // stays empty then
         }
-        Some(json!({ "path": path, "size": size, "free": free }))
+        let label = String::from_utf16_lossy(label.split(|&c| c == 0).next().unwrap_or_default());
+        Some(json!({ "path": path, "label": label, "size": size, "free": free }))
     }).collect();
     with(move |a| {
         a.tools.disk_roots = drives.iter().filter_map(|drive| Some(drive["path"].as_str()?.to_string())).collect();
