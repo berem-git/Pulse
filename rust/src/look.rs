@@ -161,6 +161,7 @@ pub fn call(op: &str, m: &Value) -> Option<Res<Value>> {
         "lookReset" => reset(&run).map(Value::from),
         "lookWindhawk" => install_windhawk(&programs, &path("folder")).map(Value::from),
         "lookCursor" => find("cursors", id).and_then(|entry| cursors::set(&user, entry, &path("folder"))).map(Value::from),
+        "lookCursorSize" => cursors::resize(&user, &m["size"]).map(Value::from),
         "lookCursorBack" => cursors::restore(&user).map(Value::from),
         _ => return None,
     })

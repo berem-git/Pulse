@@ -8,7 +8,7 @@ use std::os::windows::process::CommandExt;
 use std::path::Path;
 use std::process::Command;
 use std::{fs, io};
-use windows::Win32::UI::WindowsAndMessaging::{SPI_SETCURSORS, SPIF_SENDCHANGE, SystemParametersInfoW};
+use windows::Win32::UI::WindowsAndMessaging::{SPI_SETCURSORS, SPIF_SENDCHANGE, SPIF_UPDATEINIFILE, SYSTEM_PARAMETERS_INFO_ACTION, SystemParametersInfoW};
 use winreg::enums::{KEY_READ, KEY_WRITE, REG_EXPAND_SZ};
 use winreg::types::ToRegValue;
 use winreg::{RegKey, RegValue};
@@ -18,6 +18,9 @@ const KEY: &str = r"Control Panel\Cursors";
 const JOURNAL: (&str, &str) = (r"Software\Pulse", "CursorsBefore");
 /// The default value of the key names the scheme; with this in front it is one of Pulse.
 const OURS: &str = "Pulse: ";
+/// The size from before the first change, in pixels.
+const SIZE_JOURNAL: &str = "CursorSizeBefore";
+const SIZE: &str = "CursorBaseSize";
 const SOURCE: &str = "Scheme Source"; // 1: a scheme of the user
 
 /// The pointers of Windows and what the packs call their files.
@@ -58,12 +61,38 @@ fn saved(user: &RegKey) -> Option<Map<String, Value>> {
     serde_json::from_str(&text).ok()
 }
 
-/// The title of the pack that is on, "" for any other pointers, and the name of what comes back.
+/// 1 to 15 like in the settings of Windows: 32 pixels and 16 more for every step.
+fn size(user: &RegKey) -> u32 {
+    let pixels: u32 = user.open_subkey(KEY).and_then(|key| key.get_value(SIZE)).unwrap_or(32);
+    (pixels / 16).saturating_sub(1).clamp(1, 15)
+}
+
+fn saved_size(user: &RegKey) -> Option<u32> {
+    user.open_subkey(JOURNAL.0).and_then(|key| key.get_value(SIZE_JOURNAL)).ok()
+}
+
+/// Both values that Windows itself writes.
+fn write_size(user: &RegKey, size: u32) -> Res<()> {
+    key(user)?.set_value(SIZE, &(16 * (size + 1))).map_err(text)?;
+    user.create_subkey(r"Software\Microsoft\Accessibility").and_then(|(key, _)| key.set_value("CursorSize", &size)).map_err(text)
+}
+
+fn enter_size(user: &RegKey, new: u32) -> Res<()> {
+    if !(1..=15).contains(&new) {
+        return Err("Недопустимое значение.".into());
+    }
+    if saved_size(user).is_none() {
+        user.create_subkey(JOURNAL.0).and_then(|(journal, _)| journal.set_value(SIZE_JOURNAL, &size(user))).map_err(text)?;
+    }
+    write_size(user, new)
+}
+
+/// The title of the pack that is on, "" for any other pointers, the size, and the name of what comes back: "" when only the size does.
 pub fn state(user: &RegKey) -> Value {
     let now = scheme(user);
     let on = now.strip_prefix(OURS).unwrap_or_default();
     let before = saved(user).filter(|_| !on.is_empty()).map(|before| before[""].as_str().unwrap_or_default().to_string());
-    json!({ "on": on, "before": before })
+    json!({ "on": on, "size": size(user), "before": before.or_else(|| saved_size(user).map(|_| String::new())) })
 }
 
 fn write(key: &RegKey, name: &str, value: &Value) -> Res<()> {
@@ -101,15 +130,32 @@ fn enter(user: &RegKey, title: &str, folder: &Path) -> Res<()> {
 }
 
 fn back(user: &RegKey) -> Res<()> {
-    let before = saved(user).filter(|_| scheme(user).starts_with(OURS)).ok_or("Прежние курсоры не сохранены.")?;
-    let key = key(user)?;
-    before.iter().try_for_each(|(name, value)| write(&key, name, value))?;
-    user.open_subkey_with_flags(JOURNAL.0, KEY_WRITE).and_then(|key| key.delete_value(JOURNAL.1)).map_err(text)
+    let (before, size) = (saved(user).filter(|_| scheme(user).starts_with(OURS)), saved_size(user));
+    if before.is_none() && size.is_none() {
+        return Err("Прежние курсоры не сохранены.".into());
+    }
+    let forget = |name| user.open_subkey_with_flags(JOURNAL.0, KEY_WRITE).and_then(|key| key.delete_value(name)).map_err(text);
+    if let Some(before) = before {
+        let key = key(user)?;
+        before.iter().try_for_each(|(name, value)| write(&key, name, value))?;
+        forget(JOURNAL.1)?;
+    }
+    if let Some(size) = size {
+        write_size(user, size)?;
+        forget(SIZE_JOURNAL)?;
+    }
+    Ok(())
 }
 
-/// Windows reads the pointers again.
-fn show() -> Res<()> {
-    unsafe { SystemParametersInfoW(SPI_SETCURSORS, 0, None, SPIF_SENDCHANGE) }.map_err(|e| e.message())
+/// Windows reads the pointers and their size again.
+fn show(user: &RegKey) -> Res<()> {
+    /// Not in the documentation; the settings of Windows use it. The size goes in place of the pointer.
+    const SET_BASE_SIZE: SYSTEM_PARAMETERS_INFO_ACTION = SYSTEM_PARAMETERS_INFO_ACTION(0x2029);
+    let pixels = 16 * (size(user) + 1);
+    unsafe {
+        SystemParametersInfoW(SPI_SETCURSORS, 0, None, SPIF_SENDCHANGE)
+            .and_then(|()| SystemParametersInfoW(SET_BASE_SIZE, 0, Some(pixels as usize as _), SPIF_UPDATEINIFILE | SPIF_SENDCHANGE))
+    }.map_err(|e| e.message())
 }
 
 /// The pack in its own folder, downloaded once.
@@ -139,12 +185,17 @@ fn unpacked(entry: &Value, folder: &Path) -> Res<std::path::PathBuf> {
 pub fn set(user: &RegKey, entry: &Value, folder: &Path) -> Res<()> {
     let home = unpacked(entry, folder)?;
     enter(user, entry["title"].as_str().unwrap_or_default(), &home)?;
-    show()
+    show(user)
+}
+
+pub fn resize(user: &RegKey, size: &Value) -> Res<()> {
+    enter_size(user, size.as_u64().and_then(|size| size.try_into().ok()).unwrap_or_default())?;
+    show(user)
 }
 
 pub fn restore(user: &RegKey) -> Res<()> {
     back(user)?;
-    show()
+    show(user)
 }
 
 #[cfg(test)]
@@ -164,16 +215,17 @@ mod tests {
         }
         write(&key, "", &json!("Мои")).unwrap();
         write(&key, SOURCE, &json!(2)).unwrap();
+        write(&key, SIZE, &json!(48)).unwrap();
         let folder = std::env::temp_dir().join(format!("pulse-cursors-{}", std::process::id()));
         fs::create_dir_all(&folder).unwrap();
         assert!(enter(&user, "macOS", &folder).is_err() && saved(&user).is_none(), "an incomplete pack changes nothing");
         for (_, names) in &ROLES[..15] {
             fs::write(folder.join(format!("{}.cur", names[names.len() - 1])), "").unwrap();
         }
-        assert_eq!(state(&user), json!({ "on": "", "before": null }));
+        assert_eq!(state(&user), json!({ "on": "", "size": 2, "before": null }));
         for title in ["macOS", "Bibata"] {
             enter(&user, title, &folder).unwrap();
-            assert_eq!(state(&user), json!({ "on": title, "before": "Мои" }));
+            assert_eq!(state(&user), json!({ "on": title, "size": 2, "before": "Мои" }));
             assert!(key.get_value::<String, _>("Arrow").unwrap().ends_with("normal-select.cur") && key.get_value::<String, _>("Pin").is_err());
         }
         back(&user).unwrap();
@@ -182,8 +234,17 @@ mod tests {
             assert_eq!(key.get_raw_value(role).unwrap().vtype, REG_EXPAND_SZ);
         }
         assert!(key.get_value::<String, _>("Person").is_err() && key.get_value::<u32, _>(SOURCE).unwrap() == 2);
-        assert_eq!(state(&user), json!({ "on": "", "before": null }));
+        assert_eq!(state(&user), json!({ "on": "", "size": 2, "before": null }));
         assert!(back(&user).is_err(), "nothing to bring back twice");
+        assert!(enter_size(&user, 0).is_err() && enter_size(&user, 16).is_err());
+        for size in [15, 5] {
+            enter_size(&user, size).unwrap();
+            assert_eq!(state(&user), json!({ "on": "", "size": size, "before": "" }));
+        }
+        enter(&user, "macOS", &folder).unwrap();
+        back(&user).unwrap();
+        assert_eq!((state(&user), key.get_value::<u32, _>(SIZE).unwrap()), (json!({ "on": "", "size": 2, "before": null }), 48));
+        assert_eq!(key.get_value::<String, _>("Arrow").unwrap(), own("Arrow"));
         fs::remove_dir_all(&folder).unwrap();
         hive.delete_subkey_all(&root).unwrap();
     }

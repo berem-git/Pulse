@@ -105,12 +105,12 @@ fn agreed(text: String) -> bool {
 fn act(kind: &str, m: &Value) -> Res<&'static str> {
     let id = m["id"].as_str().unwrap_or_default();
     // Pointers need no Windhawk, and the way back is one press away.
-    if matches!(kind, "lookCursor" | "lookCursorBack") {
+    if matches!(kind, "lookCursor" | "lookCursorSize" | "lookCursorBack") {
         if kind == "lookCursor" {
             post(|| web::toast("Меняю курсор…", false));
         }
         core(kind, m.clone())?;
-        return Ok(if kind == "lookCursor" { "Курсор изменён" } else { "Прежний курсор возвращён" });
+        return Ok(match kind { "lookCursor" => "Курсор изменён", "lookCursorSize" => "Размер изменён", _ => "Прежний курсор возвращён" });
     }
     let state = core("lookState", m.clone())?;
     if matches!(kind, "lookApply" | "lookSet" | "lookWindhawk") && state["windhawk"] != "ready" {
