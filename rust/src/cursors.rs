@@ -25,22 +25,22 @@ const SOURCE: &str = "Scheme Source"; // 1: a scheme of the user
 
 /// The pointers of Windows and what the packs call their files.
 const ROLES: [(&str, &[&str]); 17] = [
-    ("Arrow", &["pointer", "default", "normal-select"]),
+    ("Arrow", &["arrow", "normal", "pointer", "default", "normal-select"]),
     ("Help", &["help", "help-select"]),
-    ("AppStarting", &["work", "working-in-background"]),
-    ("Wait", &["busy"]),
-    ("Crosshair", &["cross", "precision-select"]),
+    ("AppStarting", &["appstarting", "working", "work", "working-in-background"]),
+    ("Wait", &["wait", "busy"]),
+    ("Crosshair", &["crosshair", "precision", "cross", "precision-select"]),
     ("IBeam", &["text", "ibeam", "text-select"]),
-    ("NWPen", &["handwriting"]),
-    ("No", &["unavailable", "unavailiable"]), // sic
-    ("SizeNS", &["vert", "vertical", "vertical-resize"]),
-    ("SizeWE", &["horz", "horizontal", "horizontal-resize"]),
-    ("SizeNWSE", &["dgn1", "dng1", "diagonal_1", "diagonal-resize-1"]),
-    ("SizeNESW", &["dgn2", "dng2", "diagonal_2", "diagonal-resize-2"]),
-    ("SizeAll", &["move"]),
-    ("UpArrow", &["alternate", "alt-select"]),
-    ("Hand", &["link", "link-select"]),
-    ("Pin", &["pin"]),
+    ("NWPen", &["nwpen", "handwriting"]),
+    ("No", &["no", "unavailable", "unavailiable"]), // sic
+    ("SizeNS", &["sizens", "vert", "vertical", "vertical-resize"]),
+    ("SizeWE", &["sizewe", "horz", "horizontal", "horizontal-resize"]),
+    ("SizeNWSE", &["sizenwse", "diagonal1", "dgn1", "dng1", "diagonal_1", "diagonal-resize-1"]),
+    ("SizeNESW", &["sizenesw", "diagonal2", "dgn2", "dng2", "diagonal_2", "diagonal-resize-2"]),
+    ("SizeAll", &["sizeall", "move"]),
+    ("UpArrow", &["uparrow", "alternative", "alternate", "alt-select"]),
+    ("Hand", &["hand", "link", "link-select"]),
+    ("Pin", &["location", "pin"]),
     ("Person", &["person"]),
 ];
 
@@ -159,6 +159,7 @@ fn show(user: &RegKey) -> Res<()> {
 }
 
 /// The pack in its own folder, downloaded once.
+/// shortcut: codeload.github.com packs a repository on demand; if GitHub ever packs it differently the checksum stops the pack, take a new one then.
 fn unpacked(entry: &Value, folder: &Path) -> Res<std::path::PathBuf> {
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
     let word = |name: &str| entry[name].as_str().unwrap_or_default();
@@ -172,7 +173,8 @@ fn unpacked(entry: &Value, folder: &Path) -> Res<std::path::PathBuf> {
         fs::create_dir_all(&new).map_err(text)?;
         archive.rewind().map_err(text)?;
         // As a file, not through a pipe: from a pipe tar.exe loses some of the files without an error.
-        let done = Command::new(format!(r"{}\tar.exe", system_directory())).args(["-xf", "-", "--strip-components", "1", &format!("{}/*", word("folder"))])
+        let depth = word("folder").split('/').count().to_string();
+        let done = Command::new(format!(r"{}\tar.exe", system_directory())).args(["-xf", "-", "--strip-components", &depth, &format!("{}/*", word("folder"))])
             .stdin(archive).current_dir(&new).creation_flags(CREATE_NO_WINDOW).output().map_err(text)?;
         if !done.status.success() {
             return Err("Набор курсоров не распаковался.".into());

@@ -97,7 +97,7 @@
     if(before!=null)head.append(button(before&&before!=="Windows"?"Вернуть «"+before+"»":"Вернуть прежний",()=>send("lookCursorBack")));
     for(const pack of state.catalog.cursors){
       const b=tile(pack.title,"cursors/"+pack.id+".png",pack.title===on,()=>send("lookCursor",{id:pack.id}));
-      b.append(node("small","Автор "+pack.author+(pack.small?". Чёткий только в размере 1":"")));grid.append(b);
+      b.append(node("small","Автор "+pack.author));grid.append(b);
     }
     box.append(head,range({title:"Размер курсора",min:1,max:15,normal:1},size,next=>send("lookCursorSize",{size:next})),grid);return box;
   }
@@ -147,7 +147,7 @@
   });
   // A plain browser: the design can be checked from a server started in the folder of the project.
   if(!window.chrome?.webview)fetch("../rust/src/look.json").then(r=>r.json()).then(catalog=>{
-    state={catalog,windhawk:"",cursor:{on:"macOS",size:2,before:"Мой курсор"},error:"",mods:{"windows-11-taskbar-styler":{on:true,values:{theme:"DockLike"}},"taskbar-icon-size":{on:true,values:{TaskbarHeight:56,IconSize:32,TaskbarButtonWidth:48}}}};
+    state={catalog,windhawk:"",cursor:{on:"macOS, чёрный",size:2,before:"Мой курсор"},error:"",mods:{"windows-11-taskbar-styler":{on:true,values:{theme:"DockLike"}},"taskbar-icon-size":{on:true,values:{TaskbarHeight:56,IconSize:32,TaskbarButtonWidth:48}}}};
     programs={updates:[{id:"Git.Git",name:"Git",version:"2.55.0",available:"2.56.1.2"},{id:"Microsoft.VisualStudioCode",name:"Microsoft Visual Studio Code (User)",version:"1.129.1",available:"1.151.1"},{id:"OpenJS.NodeJS.24",name:"Node.js",version:"24.18.0",available:"24.22.3"}]};
     render();
   }).catch(()=>{});

@@ -24,6 +24,6 @@ Remove-Item "$out\wwwroot\weather\*.jpg", "$out\wwwroot\scenes\*-day.png" # the 
 $loader = Get-ChildItem "$release\build\webview2-com-sys*" -Recurse -Filter WebView2Loader.dll | Where-Object { $_.Directory.Name -eq 'x64' } |
     Sort-Object LastWriteTime | Select-Object -Last 1
 Copy-Item $loader.FullName $out
-& "$release\examples\resources.exe" "$out\Pulse.exe" "$project\app.ico" "$project\app.manifest" '2.2.1'
+& "$release\examples\resources.exe" "$out\Pulse.exe" "$project\app.ico" "$project\app.manifest" '2.2.2'
 if ($LASTEXITCODE) { throw 'resources' }
 Write-Output $out
