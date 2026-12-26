@@ -291,7 +291,8 @@ body.mini {grid-template-columns:72px 1fr}
 .mini .pill.bad::before {margin:0;font-size:12px}
 #updates .diskTools b {color:var(--text);user-select:text}
 #updates .diskTools .ghost,#updates td .ghost,#updateStop {padding:8px 14px;font-size:13px;white-space:nowrap}
-#updateLoad {margin-bottom:16px}
+#updateLoad,#updateTabs {margin-bottom:16px}
+#updateTabs .fresh::after {content:"";display:inline-block;width:7px;height:7px;margin-left:7px;border-radius:50%;background:var(--ok);vertical-align:middle}
 #updates .diskTools {justify-content:flex-start}
 #updateBar {display:block;width:100%;height:6px;margin-top:10px;appearance:none;border:0;border-radius:3px;overflow:hidden;background:var(--panel-2)}
 #updateBar::-webkit-progress-bar {background:var(--panel-2)}
@@ -302,6 +303,8 @@ body.mini {grid-template-columns:72px 1fr}
 #updateParts p {color:var(--muted);font-size:13px;line-height:1.5;margin-top:4px}
 #updateParts p.new {color:var(--ok)}
 #updateParts .studioLine {margin-top:12px}
+#updateParts h3+.studioLine {margin-top:0;flex-wrap:wrap}
+#updateParts h3+.studioLine .ghost {padding:8px 14px;font-size:13px}
 #updateParts table {width:100%;border-collapse:collapse;font-size:13px;margin-top:12px;font-variant-numeric:tabular-nums}
 #updateParts :is(td,th) {padding:8px 12px 8px 0;border-top:1px solid var(--line);text-align:left}
 #updateParts th {font-size:12px;color:var(--muted);font-weight:500}

@@ -1,5 +1,6 @@
 (() => {
   const host=$("#updateParts"),bar=$("#updateBar");
+  let view="bios"; // the tab
   let all=new Set(), state; // names of the parts whose whole list is open
   const SHORT=5;
   function node(tag,text,cls){
@@ -30,13 +31,20 @@
     tr.append(name,node("td",release.date),node("td",release.size),actions);
     return tr;
   }
+  const latestOf=part=>part.releases.find(r=>r.note!=="бета");
+  const outdated=part=>{const latest=latestOf(part);return !!latest&&!!part.version&&newer(latest.version,part.version)};
   function card(part,p){
     const box=node("div","","card");
     box.append(node("h3",(part.bios?"BIOS · ":"Видеокарта · ")+(part.name||"модель неизвестна")));
-    if(part.version)box.append(node("p","Установлено: "+part.version+(part.date?" от "+part.date:"")));
-    const latest=part.releases.find(r=>r.note!=="бета");
+    if(part.version){
+      const line=node("div","","studioLine");
+      line.append(node("p","Установлено: "+part.version+(part.date?" от "+part.date:"")));
+      if(!part.bios)line.append(button("Удалить текущий драйвер через DDU…",()=>post({type:"updateRemove",part:p}),"Открыть Display Driver Uninstaller и полностью удалить драйвер видеокарты"));
+      box.append(line);
+    }
+    const latest=latestOf(part);
     if(latest&&part.version){
-      const update=newer(latest.version,part.version);
+      const update=outdated(part);
       box.append(node("p",update?"Есть новая версия: "+latest.version+" от "+latest.date:"Новее установленной версии нет.",update?"new":""));
     }
     if(part.note)box.append(node("p",part.note));
@@ -56,6 +64,13 @@
     return box;
   }
   function render(){
+    if(!state)return;
+    const shown=(part,tab)=>part.bios===(tab==="bios");
+    for(const b of $("#updateTabs").children){
+      b.classList.toggle("on",b.dataset.view===view);b.setAttribute("aria-pressed",String(b.dataset.view===view));
+      const fresh=state.parts.some(part=>shown(part,b.dataset.view)&&outdated(part));
+      b.classList.toggle("fresh",fresh);b.title=fresh?"Есть новая версия":"";
+    }
     $("#updateFolder").textContent=state.folder||"не выбрана, файлы с сайтов попадут в «Загрузки» Windows";
     $("#updatePick").textContent=state.folder?"Изменить…":"Выбрать папку…";
     $("#updateOpen").hidden=!state.folder;
@@ -65,12 +80,13 @@
       $("#updateFile").dataset.name=$("#updateFile").textContent=state.loading;bar.removeAttribute("value");
     }
     if(!state.loading)delete $("#updateFile").dataset.name;
-    if(state.parts.length)host.replaceChildren(...state.parts.map(card));
+    if(state.parts.length)host.replaceChildren(...state.parts.map((part,p)=>shown(part,view)&&card(part,p)).filter(Boolean)); // the numbers are those of the whole list
     else host.textContent=state.checking?"Проверяю сайты производителей…":"Проверка не удалась. Нажмите «Проверить снова».";
   }
   const ask=again=>post({type:"updates",again});
   $('nav [data-page="updates"]').addEventListener("click",()=>ask(false));
   $("#updateCheck").onclick=()=>ask(true);
+  $("#updateTabs").onclick=e=>{if(e.target.dataset.view){view=e.target.dataset.view;render()}};
   $("#updatePick").onclick=()=>post({type:"updateFolder"});
   $("#updateOpen").onclick=()=>post({type:"updateOpen"});
   $("#updateStop").onclick=()=>post({type:"updateStop"});

@@ -54,6 +54,10 @@ pub fn on_message(a: &mut App, kind: &str, m: &Value) -> Res<()> {
             let (part, index, clean) = (int(m, "part")? as usize, int(m, "index")? as usize, m["clean"] == true);
             background(move || alone(|| install(part, index, clean)));
         }
+        "updateRemove" => {
+            let part = int(m, "part")? as usize;
+            background(move || alone(|| remove(part)));
+        }
         "updatePawnio" => background(|| alone(pawnio)),
         _ => {}
     }
@@ -148,7 +152,7 @@ fn load(part: usize, index: usize) -> Res<()> {
 
 fn install(part: usize, index: usize, clean: bool) -> Res<()> {
     let folder = chosen().ok_or("Сначала выберите папку.")?;
-    let part = with(move |a| a.tools.updates.parts.as_ref()?.get(part).filter(|part| !part.bios).cloned()).flatten().ok_or("Список изменился. Обновите его.")?;
+    let part = card(part)?;
     let release = part.releases.get(index).ok_or("Список изменился. Обновите его.")?;
     let file = folder.join(&release.file);
     if !clean {
@@ -156,23 +160,43 @@ fn install(part: usize, index: usize, clean: bool) -> Res<()> {
         return updates::trusted(&file, part.maker, || updates::run(&file));
     }
     updates::trusted(&file, part.maker, || Ok(()))?; // before anything is removed
-    let card = if part.maker == NVIDIA { "NVIDIA" } else { "AMD" };
-    let question = format!("Откроется Display Driver Uninstaller (DDU). Если его нет, Pulse скачает его с сайта автора и установит.\n\n\
-        1. Если DDU спросит режим запуска, выберите безопасный режим: компьютер перезагрузится.\n\
-        2. В DDU выберите GPU и {card}, затем «Очистить и перезагрузить».\n\
-        3. После перезагрузки Pulse предложит установить драйвер {}.\n\n\
-        До начала:\n\
-        • сохраните открытые файлы;\n\
-        • отключите интернет перед шагом 2, иначе Windows может поставить свой драйвер;\n\
-        • в безопасном режиме PIN-код может не работать: нужен пароль от учётной записи;\n\
-        • если диск зашифрован BitLocker, приготовьте ключ восстановления.\n\nОткрыть DDU?", release.version);
-    if !confirm(question, "Чистая установка драйвера", MB_ICONWARNING) {
+    let last = format!("После перезагрузки Pulse предложит установить драйвер {}.", release.version);
+    if !confirm(ddu_question(part.maker, &last), "Чистая установка драйвера", MB_ICONWARNING) {
         return Ok(());
     }
     post(|| web::toast("Открываю DDU…", false));
     let plan = json!({ "file": file, "version": release.version, "before": part.version, "maker": part.maker, "time": now() });
     fs::write(plan_file(), plan.to_string()).map_err(|e| e.to_string())?;
     updates::open_ddu(Path::new(&known(&FOLDERID_ProgramFiles)), folder.as_path()).inspect_err(|_| { let _ = fs::remove_file(plan_file()); })
+}
+
+/// Only removes the driver of a card.
+fn remove(part: usize) -> Res<()> {
+    let part = card(part)?;
+    let last = format!("После перезагрузки драйвера {} не будет: экран заработает в простом режиме, игры не запустятся. Новый драйвер лучше скачать заранее.", part.version);
+    if !confirm(ddu_question(part.maker, &last), "Удаление драйвера видеокарты", MB_ICONWARNING) {
+        return Ok(());
+    }
+    post(|| web::toast("Открываю DDU…", false));
+    updates::open_ddu(Path::new(&known(&FOLDERID_ProgramFiles)), folder())
+}
+
+fn card(part: usize) -> Res<Part> {
+    with(move |a| a.tools.updates.parts.as_ref()?.get(part).filter(|part| !part.bios).cloned()).flatten().ok_or("Список изменился. Обновите его.".into())
+}
+
+/// `last`: what comes after the restart.
+fn ddu_question(maker: &str, last: &str) -> String {
+    let card = if maker == NVIDIA { "NVIDIA" } else { "AMD" };
+    format!("Откроется Display Driver Uninstaller (DDU). Если его нет, Pulse скачает его с сайта автора и установит.\n\n\
+        1. Если DDU спросит режим запуска, выберите безопасный режим: компьютер перезагрузится.\n\
+        2. В DDU выберите GPU и {card}, затем «Очистить и перезагрузить».\n\
+        3. {last}\n\n\
+        До начала:\n\
+        • сохраните открытые файлы;\n\
+        • отключите интернет перед шагом 2, иначе Windows может поставить свой драйвер;\n\
+        • в безопасном режиме PIN-код может не работать: нужен пароль от учётной записи;\n\
+        • если диск зашифрован BitLocker, приготовьте ключ восстановления.\n\nОткрыть DDU?")
 }
 
 fn plan_file() -> PathBuf {
