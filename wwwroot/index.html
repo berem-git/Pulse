@@ -188,12 +188,12 @@
 
   /* inputs */
   .inp {
-    padding: 9px 12px; border-radius: 11px; background: rgba(0, 0, 0, .35); border: 1px solid var(--line); outline: none;
+    padding: 9px 12px; border-radius: 11px; background-color: rgba(0, 0, 0, .35); /* not `background`: a select has its arrow there */ border: 1px solid var(--line); outline: none;
     color: var(--text); font: inherit; font-weight: 600; color-scheme: dark; user-select: text;
   }
   .inp:focus { border-color: #a64dff; }
   .num-in { width: 70px; text-align: center; }
-  select.inp { min-width: 220px; cursor: pointer; }
+  select.inp { min-width: 220px; padding-right: 32px; cursor: pointer; }
   .lock-card { padding:18px 22px; margin-top:16px }
   .lock-card button { flex:none }
   /* temperature color */
@@ -330,6 +330,7 @@
     background-image: linear-gradient(45deg, transparent 50%, var(--muted) 50%), linear-gradient(135deg, var(--muted) 50%, transparent 50%);
     background-position: calc(100% - 17px) 55%, calc(100% - 12px) 55%; background-size: 5px 5px; background-repeat: no-repeat;
   }
+  select:hover { border-color: rgba(255, 255, 255, .22); --muted: var(--text); }
   select option { background: #151726; }
   .curve { width: 100%; height: 180px; display: block; border-radius: 12px; background: rgba(0, 0, 0, .25); touch-action: none; }
   .curve.dis { opacity: .3; }
@@ -387,6 +388,7 @@
     <div class="navGroup">
       <button data-page="systemInfo"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><rect x="2" y="4" width="20" height="14" rx="2"/><path d="M12 18v3m-5 0h10"/></svg>Система</button>
       <button data-page="tweaks"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M3 6h4m5 0h9M3 12h10m5 0h3M3 18h3m5 0h10"/><circle cx="9.5" cy="6" r="2.5"/><circle cx="15.5" cy="12" r="2.5"/><circle cx="8.5" cy="18" r="2.5"/></svg>Твики</button>
+      <button data-page="look"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3a9 9 0 1 0 0 18c1.7 0 2-1.200 1.400-2.300-.8-1.500.1-2.700 1.700-2.700H18a3 3 0 0 0 3-3c0-5.500-4-10-9-10z"/><path d="M7.500 12h.01M9.500 7.800h.01M14.500 7.800h.01"/></svg>Персонализация</button>
       <button data-page="updates"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v11m-4-4 4 4 4-4M4 16v3a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-3"/></svg>Драйвера</button>
     </div>
   </nav>
@@ -563,7 +565,7 @@
     <p class="diskNote">Записи Run и ярлыки в папках автозагрузки. Изменения вступят в силу при следующем входе. Запуск Pulse настраивается в боковом меню.</p>
   </section>
   <section id="tweaks" class="utility">
-    <header class="page"><div><h1>Твики</h1><p>Настройки Windows для вашего профиля. Pulse запоминает исходные значения.</p></div>
+    <header class="page"><div><h1>Твики</h1><p>Настройки Windows. Pulse запоминает исходные значения.</p></div>
       <button id="tweakReload" class="ghost">Обновить</button></header>
     <div class="diskTools">
       <input id="tweakFilter" type="search" class="inp" placeholder="Поиск по настройкам" aria-label="Поиск по настройкам">
@@ -575,6 +577,14 @@
     <div id="windowsPages" class="card entries" hidden>
       <p class="diskNote">Открывает системные настройки. Изменения в этих окнах Pulse не сохраняет и не отменяет.</p>
     </div>
+  </section>
+  <section id="look" class="utility">
+    <header class="page"><div><h1>Персонализация</h1><p>Панель задач, «Пуск», папки, курсор, окна и эффекты. Всё можно вернуть одной кнопкой.</p></div>
+      <button id="lookReset" class="ghost" disabled>Вернуть вид Windows</button></header>
+    <div class="seg" id="lookTabs"></div>
+    <div class="card entries" id="lookSetup" hidden><p><b>Нужна программа Windhawk</b><br>Она бесплатная и меняет вид Windows без правки системных файлов. Pulse установит её и сам включит то, что вы выберете.</p><button id="lookInstall" class="primary"></button></div>
+    <p id="lookStatus" role="status"></p>
+    <div id="lookBody"></div>
   </section>
   <section id="updates" class="utility">
     <header class="page"><div><h1>Драйвера</h1><p>BIOS платы и драйвера видеокарты с сайтов производителей.</p></div><button class="ghost" id="updateCheck">Проверить снова</button></header>
@@ -1454,6 +1464,7 @@ if (!window.chrome?.webview) {
 <script src="disks.js"></script>
 <script src="tools.js"></script>
 <script src="tweaks.js"></script>
+<script src="look.js"></script>
 <script src="updates.js"></script>
 <script>post({ type: "ready" });</script>
 </body>

@@ -1,4 +1,4 @@
-//! «Твики»: known per-user DWORD settings, their journal, and the pages where Windows itself shows them. The page supplies only an id.
+//! «Твики»: known DWORD settings of the user and one of the whole PC, their journal, and the pages where Windows itself shows them. The page supplies only an id.
 use crate::disk::Res;
 use crate::programs::on_com_thread;
 use crate::removal::system_directory;
@@ -19,6 +19,10 @@ const NOT_SET: u32 = 4;
 const EXPLORER: &str = r"Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced";
 const CONTENT: &str = r"Software\Microsoft\Windows\CurrentVersion\ContentDeliveryManager";
 const POLICY: &str = r"Software\Policies\Microsoft\Windows\DataCollection";
+
+/// The one key of the whole PC (HKLM): Windows has no switch of the user for it.
+const SYSTEM: &str = r"Software\Policies\Microsoft\Windows\System";
+const INK: &str = r"Software\Microsoft\InputPersonalization";
 
 const ADS: &str = "Реклама и рекомендации";
 const PRIVATE: &str = "Конфиденциальность";
@@ -43,7 +47,7 @@ const fn option(id: &'static str, group: &'static str, title: &'static str, hint
     Setting { id, group, title, hint, path, name, target }
 }
 
-static OPTIONS: [Setting; 56] = [
+static OPTIONS: [Setting; 60] = [
     option("diagnostics", PRIVATE, "Только обязательные данные диагностики",
         "Windows отправляет в Microsoft только минимум, нужный для обновлений и безопасности, без сведений о сайтах и приложениях. Переключатель дополнительных данных в «Параметрах» станет недоступен до отката.",
         POLICY, "AllowTelemetry", 1),
@@ -188,6 +192,18 @@ static OPTIONS: [Setting; 56] = [
     option("speech", PRIVATE, "Отключить распознавание речи в облаке",
         "Голос не отправляется в Microsoft. Диктовка Win + H и голосовой ввод в приложениях, которым нужен этот сервис, перестанут работать.",
         r"Software\Microsoft\Speech_OneCore\Settings\OnlineSpeechPrivacy", "HasAccepted", 0),
+    option("activity", PRIVATE, "Отключить журнал действий",
+        "Windows перестанет записывать, какие приложения, файлы и сайты вы открывали, и отправлять этот список в Microsoft. Действует для всех пользователей ПК. Переключатель в «Параметрах» может стать недоступен до отката.",
+        SYSTEM, "EnableActivityFeed", 0),
+    option("inkWords", PRIVATE, "Не изучать рукописный ввод",
+        "Windows не будет собирать образцы почерка для личного словаря. Рукописный ввод продолжит работать, но распознавание перестанет подстраиваться под вас.",
+        INK, "RestrictImplicitInkCollection", 1),
+    option("typeWords", PRIVATE, "Не изучать набранный текст",
+        "Windows не будет запоминать слова, которые вы печатаете, для личного словаря. Подсказки при вводе станут менее точными.",
+        INK, "RestrictImplicitTextCollection", 1),
+    option("inkSend", PRIVATE, "Не отправлять данные о вводе в Microsoft",
+        "Образцы рукописного ввода и набранного текста не уходят в Microsoft для улучшения распознавания.",
+        r"Software\Microsoft\Input\TIPC", "Enabled", 0),
     option("startLeft", DESKTOP, "Кнопка «Пуск» слева",
         "Значки панели задач выравниваются по левому краю, как в Windows 10.",
         EXPLORER, "TaskbarAl", 0),
@@ -240,8 +256,12 @@ fn read(hive: &RegKey, path: &str, name: &str) -> Res<Option<u32>> {
     }
 }
 
+fn hive<'a>(user: &'a RegKey, machine: &'a RegKey, o: &Setting) -> &'a RegKey {
+    if o.path == SYSTEM { machine } else { user }
+}
+
 fn inspect(user: &RegKey, machine: &RegKey, o: &Setting) -> Res<(&'static str, &'static str)> {
-    let (current, saved) = (read(user, o.path, o.name)?, read(user, JOURNAL, o.id)?);
+    let (current, saved) = (read(hive(user, machine, o), o.path, o.name)?, read(user, JOURNAL, o.id)?);
     if let Some(saved) = saved {
         return Ok(if current == Some(o.target) {
             ("undo", "Применено через Pulse")
@@ -253,6 +273,9 @@ fn inspect(user: &RegKey, machine: &RegKey, o: &Setting) -> Res<(&'static str, &
     }
     let word = |path: &str, name: &str| machine.open_subkey(path).and_then(|key| key.get_value::<String, _>(name)).unwrap_or_default();
     const WINDOWS: &str = r"SOFTWARE\Microsoft\Windows NT\CurrentVersion";
+    if o.path == SYSTEM && current.is_some() {
+        return Ok(("locked", "Уже задано политикой"));
+    }
     if o.path == POLICY {
         if current.is_some() || read(machine, o.path, o.name)?.is_some() {
             return Ok(("locked", "Уже задано политикой"));
@@ -289,8 +312,9 @@ fn original(saved: u32) -> Option<u32> {
 fn rows(user: &RegKey, machine: &RegKey) -> Vec<Row> {
     OPTIONS.iter().map(|o| {
         let (state, detail, setting) = inspect(user, machine, o).and_then(|(state, detail)| {
-            let current = read(user, o.path, o.name)?.map_or("не задано".into(), text);
-            Ok((state, detail.into(), format!(r"HKCU\{}\{}  ·  {current} → {}", o.path, o.name, o.target)))
+            let current = read(hive(user, machine, o), o.path, o.name)?.map_or("не задано".into(), text);
+            let root = if o.path == SYSTEM { "HKLM" } else { "HKCU" };
+            Ok((state, detail.into(), format!(r"{root}\{}\{}  ·  {current} → {}", o.path, o.name, o.target)))
         }).unwrap_or_else(|e| ("locked", e, String::new()));
         Row { id: o.id, group: o.group, title: o.title, hint: o.hint, state, detail, setting }
     }).collect()
@@ -298,18 +322,19 @@ fn rows(user: &RegKey, machine: &RegKey) -> Vec<Row> {
 
 fn change(user: &RegKey, machine: &RegKey, id: &str, undo: bool) -> Res<()> {
     let o = OPTIONS.iter().find(|o| o.id == id).ok_or("Неизвестная настройка.")?;
-    let current = read(user, o.path, o.name)?;
+    let hive = hive(user, machine, o);
+    let current = read(hive, o.path, o.name)?;
     if inspect(user, machine, o)?.0 != if undo { "undo" } else { "apply" } {
         return Err("Состояние изменилось. Проверьте настройку.".into());
     }
-    let create = |path| user.create_subkey_with_flags(path, KEY_READ | KEY_WRITE).map(|(key, _)| key).map_err(text);
-    let (journal, key) = (create(JOURNAL)?, create(o.path)?);
-    write(user, &journal, &key, o, current, undo)
+    let create = |hive: &RegKey, path| hive.create_subkey_with_flags(path, KEY_READ | KEY_WRITE).map(|(key, _)| key).map_err(text);
+    let (journal, key) = (create(user, JOURNAL)?, create(hive, o.path)?);
+    write(hive, &journal, &key, o, current, undo)
 }
 
-fn write(user: &RegKey, journal: &RegKey, key: &RegKey, o: &Setting, current: Option<u32>, undo: bool) -> Res<()> {
-    let next = if undo { original(read(user, JOURNAL, o.id)?.ok_or("Нет копии")?) } else { Some(o.target) };
-    if read(user, o.path, o.name)? != current {
+fn write(hive: &RegKey, journal: &RegKey, key: &RegKey, o: &Setting, current: Option<u32>, undo: bool) -> Res<()> {
+    let next = if undo { original(read(journal, "", o.id)?.ok_or("Нет копии")?) } else { Some(o.target) };
+    if read(hive, o.path, o.name)? != current {
         return Err("Настройка изменилась во время записи.".into());
     }
     if !undo {
@@ -321,12 +346,12 @@ fn write(user: &RegKey, journal: &RegKey, key: &RegKey, o: &Setting, current: Op
         None => key.delete_value(o.name).or_else(|e| if e.kind() == ErrorKind::NotFound { Ok(()) } else { Err(e) }),
     };
     if let Err(e) = written {
-        if !undo && read(user, o.path, o.name) == Ok(current) {
+        if !undo && read(hive, o.path, o.name) == Ok(current) {
             let _ = journal.delete_value(o.id);
         }
         return Err(text(e));
     }
-    if read(user, o.path, o.name)? != next {
+    if read(hive, o.path, o.name)? != next {
         return Err("Проверьте политику Windows.".into());
     }
     if undo { journal.delete_value(o.id).map_err(text) } else { Ok(()) }
@@ -347,8 +372,10 @@ fn page(id: &str) -> Res<(String, String)> {
             return Ok((edge.trim_matches('"').into(), "edge://settings/system".into()));
         }
         "adId" | "settings" | "launches" | "languages" => ("ms-settings:privacy-general", ""),
-        "diagnostics" | "personal" | "privacy" | "feedback" | "errorReports" => ("ms-settings:privacy-feedback", ""),
+        "diagnostics" | "personal" | "privacy" | "feedback" | "errorReports" | "inkSend" => ("ms-settings:privacy-feedback", ""),
         "speech" => ("ms-settings:privacy-speech", ""),
+        "activity" => ("ms-settings:privacy-activityhistory", ""),
+        "inkWords" | "typeWords" => ("ms-settings:privacy-speechtyping", ""),
         "start" | "recentDocs" => ("ms-settings:personalization-start", ""),
         "webSearch" | "searchArt" => ("ms-settings:search-permissions", ""),
         "record" | "capture" => ("ms-settings:gaming-gamedvr", ""),
@@ -505,6 +532,19 @@ mod tests {
         is("diagnostics", "apply", "По умолчанию");
         machine.create_subkey(POLICY).unwrap().0.set_value("AllowTelemetry", &3u32).unwrap();
         is("diagnostics", "locked", "Уже задано политикой");
+
+        // A setting of the whole PC: the value goes to HKLM, the journal stays with the user, the rest of the key is left alone.
+        let (system, _) = machine.create_subkey(SYSTEM).unwrap();
+        system.set_value("EnableSmartScreen", &0u32).unwrap();
+        let feed = |hive: &RegKey| read(hive, SYSTEM, "EnableActivityFeed").unwrap();
+        change(&user, &machine, "activity", false).unwrap();
+        is("activity", "undo", "Применено через Pulse");
+        assert_eq!((feed(&machine), feed(&user), saved("activity")), (Some(0), None, Some(NOT_SET)));
+        assert!(rows(&user, &machine).iter().any(|r| r.id == "activity" && r.setting.starts_with(r"HKLM\")));
+        change(&user, &machine, "activity", true).unwrap();
+        assert_eq!((feed(&machine), saved("activity"), read(&machine, SYSTEM, "EnableSmartScreen").unwrap()), (None, None, Some(0)));
+        system.set_value("EnableActivityFeed", &1u32).unwrap();
+        is("activity", "locked", "Уже задано политикой");
 
         current_user.delete_subkey_all(format!(r"{parent}\tweaks")).unwrap();
         let _ = current_user.delete_subkey(&parent); // stays while another test has a key there

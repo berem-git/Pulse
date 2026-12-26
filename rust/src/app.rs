@@ -1,7 +1,7 @@
 //! The program itself: command line, start and end. The window is in window.rs, its page in web.rs and page.rs, the settings in settings.rs,
 //! what the sections «Мониторинг», «Диски», «Программы» and the like do for the page in tools.rs.
 use crate::disk::Res;
-use crate::{board, cards, cleanup, launcher, monitor, pcinfo, programs, removal, screen, startup, tweaks};
+use crate::{board, cards, cleanup, launcher, look, monitor, pcinfo, programs, removal, screen, startup, tweaks, winget};
 use page::App;
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
@@ -16,6 +16,7 @@ use windows::Win32::UI::Shell::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{GUID, HSTRING, Owned, PWSTR, w};
 
+mod persona;
 mod page;
 mod settings;
 mod tools;
@@ -54,7 +55,7 @@ fn user() -> String {
 
 /// One command of a section.
 fn core(op: &str, m: Value) -> Res<Value> {
-    [removal::call, startup::call, tweaks::call, programs::call, launcher::call, pcinfo::call, monitor::call].iter().find_map(|call| call(op, &m))
+    [removal::call, startup::call, tweaks::call, look::call, winget::call, programs::call, launcher::call, pcinfo::call, monitor::call].iter().find_map(|call| call(op, &m))
         .unwrap_or(Err("Неизвестная команда.".into()))
 }
 
@@ -116,7 +117,7 @@ fn exit_code(result: Res<Value>) -> i32 {
 
 /// Parts of the program answer and its files are in place. The logic is checked by `cargo test`.
 fn selftest() -> Res<String> {
-    for file in ["index.html", "programs.css", "studio.css", "programs.js", "studio.js", "disks.js", "tools.js", "tweaks.js", "icon.png", "scenes/0.png", "weather/landscapes.png", "weather/banks.png",
+    for file in ["index.html", "programs.css", "studio.css", "programs.js", "studio.js", "disks.js", "tools.js", "tweaks.js", "look.js", "icon.png", "scenes/0.png", "weather/landscapes.png", "weather/banks.png",
         "weather/winter.png"] {
         if !folder().join("wwwroot").join(file).is_file() {
             return Err(format!("selftest: нет файла wwwroot/{file}"));

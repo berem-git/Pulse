@@ -2,7 +2,7 @@
 //! a thread of its own, step by step, and goes to the thread of the window for the state, the dialogs and the page.
 use super::page::{App, flag, int, text};
 use super::window::{self, Pick, app, ask, attempt, confirm, guard, lock, post, visible, with};
-use super::{core, exe, folder, folders, known, startup_folders, updates, user, web};
+use super::{core, exe, folder, folders, known, persona, startup_folders, updates, user, web};
 use crate::cards::Cards;
 use crate::cleanup;
 use crate::disk::DiskIndex;
@@ -657,6 +657,7 @@ pub fn on_message(a: &mut App, kind: &str, m: &Value) -> Res<()> {
         }),
         "launchProgram" => a.launch_program(),
         _ if kind.starts_with("update") => updates::on_message(a, kind, m)?,
+        _ if kind.starts_with("look") => persona::on_message(kind, m),
         _ => {}
     }
     Ok(())

@@ -446,9 +446,16 @@ pub fn install_pawnio(folder: &Path) -> Res<bool> {
 }
 
 /// Downloads an installer, compares its checksum and runs it to the end. Returns its exit code.
-fn install(name: &str, url: &str, sha256: &str, arguments: &str, folder: &Path) -> Res<i32> {
+pub fn install(name: &str, url: &str, sha256: &str, arguments: &str, folder: &Path) -> Res<i32> {
+    fetched(name, url, sha256, folder, |setup, _held| {
+        Command::new(setup).raw_arg(arguments).status().map(|status| status.code().unwrap_or(-1)).map_err(|e| e.to_string())
+    })
+}
+
+/// Downloads a file, compares its checksum and gives it to `work`, held so that nobody can change it. It is deleted afterwards.
+pub fn fetched<T>(name: &str, url: &str, sha256: &str, folder: &Path, work: impl FnOnce(&Path, fs::File) -> Res<T>) -> Res<T> {
     let setup = folder.join("pulse-download.exe");
-    let work = || {
+    let check = || {
         let mut body = vec![];
         get(url, "", TIMEOUT, |part, _| {
             body.extend_from_slice(part);
@@ -461,9 +468,9 @@ fn install(name: &str, url: &str, sha256: &str, arguments: &str, folder: &Path) 
         if hex(Sha256::new_with_prefix(&body)) != sha256 {
             return Err(format!("{name}: контрольная сумма не совпала, установка отменена."));
         }
-        Command::new(&setup).raw_arg(arguments).status().map(|status| status.code().unwrap_or(-1)).map_err(|e| e.to_string())
+        work(&setup, file)
     };
-    let result = work();
+    let result = check();
     let _ = fs::remove_file(&setup);
     result
 }
