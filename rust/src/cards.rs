@@ -80,7 +80,7 @@ type DisplayCards = unsafe extern "C" fn(usize, *mut [usize; 64], *mut u32) -> i
 type Fill = unsafe extern "C" fn(usize, *mut u32) -> i32;
 type FillTarget = unsafe extern "C" fn(usize, i32, *mut u32) -> i32;
 
-// Every function of NvAPI that is called. All of them only read: never add one that sets anything, the card is left to MSI Afterburner.
+// Every function of NvAPI that is called here. All of them only read: what sets something is in geforce.rs, never add it here.
 const INITIALIZE: u32 = 0x0150_E828;
 const ENUM_CARDS: u32 = 0xE5AC_921F;
 const ENUM_DISPLAYS: u32 = 0x9ABD_D40D;
@@ -99,12 +99,12 @@ const MEMORY_INFO: u32 = 0x774A_A982;
 
 /// Some of the structures hold 64-bit fields.
 #[repr(C, align(8))]
-struct Block<const N: usize>([u32; N]);
+pub(crate) struct Block<const N: usize>(pub [u32; N]);
 
-struct NvApi(Query);
+pub(crate) struct NvApi(Query);
 
 impl NvApi {
-    fn open() -> Option<Self> {
+    pub(crate) fn open() -> Option<Self> {
         let query = unsafe { GetProcAddress(library(w!("nvapi64.dll"))?, s!("nvapi_QueryInterface")) }?;
         let api = Self(unsafe { std::mem::transmute::<unsafe extern "system" fn() -> isize, Query>(query) });
         let initialize = unsafe { api.function::<Initialize>(INITIALIZE) }?;
@@ -119,7 +119,7 @@ impl NvApi {
     }
 
     /// Handles of the cards, each with its first display (0 when it has none).
-    fn cards(&self) -> Vec<(usize, usize)> {
+    pub(crate) fn cards(&self) -> Vec<(usize, usize)> {
         let (mut cards, mut count) = ([0; 64], 0);
         if unsafe { self.function::<Cards64>(ENUM_CARDS) }.is_none_or(|f| unsafe { f(&mut cards, &mut count) } != 0) {
             return vec![];
@@ -146,7 +146,7 @@ impl NvApi {
     }
 
     /// Fills a structure of `N` words: its first word is the size and the version (a wrong one is refused), `second` goes into the next.
-    fn ask<const N: usize>(&self, id: u32, handle: usize, version: u32, second: u32) -> Option<[u32; N]> {
+    pub(crate) fn ask<const N: usize>(&self, id: u32, handle: usize, version: u32, second: u32) -> Option<[u32; N]> {
         let mut data = Block([0; N]);
         data.0[0] = size_of::<[u32; N]>() as u32 | version << 16;
         if N > 1 {
@@ -162,7 +162,17 @@ impl NvApi {
         (status == 0).then_some(data.0)
     }
 
-    fn name(&self, card: usize) -> String {
+    /// The same with a structure of the caller. Returns the status, 0 is success.
+    pub(crate) fn fill<const N: usize>(&self, id: u32, handle: usize, data: &mut Block<N>) -> i32 {
+        const NO_FUNCTION: i32 = -3;
+        unsafe { self.function::<Fill>(id) }.map_or(NO_FUNCTION, |f| unsafe { f(handle, data.0.as_mut_ptr()) })
+    }
+
+    pub(crate) fn bus(&self, card: usize) -> Option<u32> {
+        self.ask::<1>(BUS_ID, card, 0, 0).map(|bus| bus[0])
+    }
+
+    pub(crate) fn name(&self, card: usize) -> String {
         const ROOM: usize = 64; // NvAPI_ShortString
         let text = self.ask::<{ ROOM / 4 }>(FULL_NAME, card, 0, 0).unwrap_or([0; ROOM / 4]);
         let bytes: Vec<u8> = text.iter().flat_map(|v| v.to_le_bytes()).chain([0]).collect();
@@ -262,7 +272,7 @@ impl Nvidia {
         let cards = handles.into_iter().enumerate().map(|(i, (handle, display))| Card {
             handle,
             display,
-            device: nvml.as_ref().and_then(|n| n.device(api.ask::<1>(BUS_ID, handle, 0, 0).map(|bus| bus[0]), i as u32)),
+            device: nvml.as_ref().and_then(|n| n.device(api.bus(handle), i as u32)),
             thermal_mask: thermal_mask(|mask| api.ask::<42>(THERMAL_SENSORS, handle, 2, mask).is_some()),
             clock_version: (1..=3).find(|&v| api.ask::<66>(CLOCKS, handle, v, 0).is_some()).unwrap_or(3),
             id: format!("/gpu-nvidia/{i}"),

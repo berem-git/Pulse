@@ -1,5 +1,5 @@
 (() => {
-  const host=$("#updateParts"),bar=$("#updateBar");
+  const host=$("#updateParts");
   let view="bios"; // the tab
   let all=new Set(), state; // names of the parts whose whole list is open
   const SHORT=5;
@@ -75,11 +75,6 @@
     $("#updatePick").textContent=state.folder?"Изменить…":"Выбрать папку…";
     $("#updateOpen").hidden=!state.folder;
     $("#updateCheck").disabled=state.checking;
-    $("#updateLoad").hidden=!state.loading;
-    if(state.loading&&$("#updateFile").dataset.name!==state.loading){
-      $("#updateFile").dataset.name=$("#updateFile").textContent=state.loading;bar.removeAttribute("value");
-    }
-    if(!state.loading)delete $("#updateFile").dataset.name;
     if(state.parts.length)host.replaceChildren(...state.parts.map((part,p)=>shown(part,view)&&card(part,p)).filter(Boolean)); // the numbers are those of the whole list
     else host.textContent=state.checking?"Проверяю сайты производителей…":"Проверка не удалась. Нажмите «Проверить снова».";
   }
@@ -89,16 +84,18 @@
   $("#updateTabs").onclick=e=>{if(e.target.dataset.view){view=e.target.dataset.view;render()}};
   $("#updatePick").onclick=()=>post({type:"updateFolder"});
   $("#updateOpen").onclick=()=>post({type:"updateOpen"});
-  $("#updateStop").onclick=()=>post({type:"updateStop"});
+  let page="";
+  $("#releaseCheck").onclick=()=>post({type:"updateSelfCheck"});
+  $("#releaseInstall").onclick=()=>post({type:"updateSelf"});
+  $("#releasePage").onclick=()=>window.open(page,"_blank","noopener,popup,width=1200,height=850");
   $("#pawnioInstall").onclick=()=>post({type:"updatePawnio"});
   // The files may have been moved or installed meanwhile.
   document.addEventListener("visibilitychange",()=>{if(!document.hidden&&$("#updates.on"))ask(false)});
   window.chrome?.webview?.addEventListener("message",({data:m})=>{
     if(m.type==="updates"){state=m;render()}
-    if(m.type==="updateProgress"&&state?.loading){
-      const mb=n=>Math.round(n/1048576).toLocaleString("ru-RU");
-      if(m.total){bar.max=m.total;bar.value=m.done}
-      $("#updateFile").textContent=state.loading+" · "+mb(m.done)+(m.total?" из "+mb(m.total):"")+" МБ";
+    if(m.type==="release"){
+      page=m.page;$("#version").textContent="Версия "+m.version;
+      $("#release").hidden=!m.newer;$("#release span").textContent="Вышла версия "+m.newer;
     }
   });
 })();

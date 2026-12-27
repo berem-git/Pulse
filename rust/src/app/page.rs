@@ -160,6 +160,7 @@ impl App {
     /// OnFormClosed: the fans go first, whatever happens to the rest.
     pub fn close(mut self) {
         let _ = attempt(|| { self.fans.stop(None); Ok(()) });
+        super::gpu::stop();
         let _ = unsafe { KillTimer(handle(), TICK) };
         let _ = attempt(|| { self.tools.stop(); self.stop_design(); Ok(()) });
         if self.accent.is_some() && !self.rgb_dark {
@@ -221,6 +222,7 @@ impl App {
         self.player.set_match_weather(self.config.weather_rgb);
         let rules = self.config.fans.clone();
         self.fans.apply_rules(&rules, true);
+        super::gpu::set(&self.config.gpu);
         self.config.lcd_media.clone().filter(|id| self.config.lcd_items.iter().any(|item| item.id == *id))
     }
 
@@ -668,6 +670,8 @@ impl App {
                 web::started();
                 self.send_init();
                 self.send_readings();
+                web::send_work();
+                super::updates::look_for_release(false);
                 if let Some(notice) = self.notice.take() {
                     web::toast(&notice, true);
                 }

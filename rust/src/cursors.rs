@@ -1,12 +1,8 @@
 //! Mouse pointers of the user: a pack of look.json is unpacked next to Pulse and entered in HKCU. What was there before is kept for the way back.
 use crate::disk::Res;
-use crate::removal::system_directory;
-use crate::updates::fetched;
+use crate::updates::{fetched, unpack};
 use serde_json::{Map, Value, json};
-use std::io::Seek;
-use std::os::windows::process::CommandExt;
 use std::path::Path;
-use std::process::Command;
 use std::{fs, io};
 use windows::Win32::UI::WindowsAndMessaging::{SPI_SETCURSORS, SPIF_SENDCHANGE, SPIF_UPDATEINIFILE, SYSTEM_PARAMETERS_INFO_ACTION, SystemParametersInfoW};
 use winreg::enums::{KEY_READ, KEY_WRITE, REG_EXPAND_SZ};
@@ -161,24 +157,15 @@ fn show(user: &RegKey) -> Res<()> {
 /// The pack in its own folder, downloaded once.
 /// shortcut: codeload.github.com packs a repository on demand; if GitHub ever packs it differently the checksum stops the pack, take a new one then.
 fn unpacked(entry: &Value, folder: &Path) -> Res<std::path::PathBuf> {
-    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
     let word = |name: &str| entry[name].as_str().unwrap_or_default();
     let home = folder.join("cursors").join(word("id"));
     if home.is_dir() {
         return Ok(home);
     }
     let new = home.with_extension("new"); // the folder gets its name when everything is in it
-    fetched(word("title"), word("url"), word("sha256"), folder, |_, mut archive| {
-        let _ = fs::remove_dir_all(&new);
-        fs::create_dir_all(&new).map_err(text)?;
-        archive.rewind().map_err(text)?;
-        // As a file, not through a pipe: from a pipe tar.exe loses some of the files without an error.
+    fetched(word("title"), word("url"), word("sha256"), folder, |_, archive| {
         let depth = word("folder").split('/').count().to_string();
-        let done = Command::new(format!(r"{}\tar.exe", system_directory())).args(["-xf", "-", "--strip-components", &depth, &format!("{}/*", word("folder"))])
-            .stdin(archive).current_dir(&new).creation_flags(CREATE_NO_WINDOW).output().map_err(text)?;
-        if !done.status.success() {
-            return Err("Набор курсоров не распаковался.".into());
-        }
+        unpack(archive, &new, &["--strip-components", &depth, &format!("{}/*", word("folder"))])?;
         fs::rename(&new, &home).map_err(text)
     })?;
     Ok(home)

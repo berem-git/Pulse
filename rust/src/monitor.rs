@@ -3,7 +3,7 @@
 use crate::disk::Res;
 use crate::number::decimal;
 use crate::pawnio::{Driver, Get, MailboxLock, Registers};
-use crate::shared::{Hardware, Sensor};
+use crate::shared::{Hardware, Sensor, running};
 use crate::snapshot::MAP;
 use crate::whea::Errors;
 use crate::{drives, pcinfo};
@@ -13,7 +13,6 @@ use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::sync::{Mutex, MutexGuard, TryLockError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use windows::Win32::Foundation::{ERROR_ACCESS_DENIED, HANDLE, INVALID_HANDLE_VALUE};
-use windows::Win32::System::Diagnostics::ToolHelp::{CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS};
 use windows::Win32::System::Memory::*;
 use windows::Win32::System::SystemInformation::GetTickCount;
 use windows::Win32::System::Threading::{MUTEX_MODIFY_STATE, OpenMutexW, SYNCHRONIZATION_ACCESS_RIGHTS, SYNCHRONIZATION_SYNCHRONIZE};
@@ -649,18 +648,7 @@ fn hwinfo_runs() -> bool {
         Err(e) if e.code() == ERROR_ACCESS_DENIED.to_hresult() => return true, // it is there, only closed to us
         Err(_) => {}
     }
-    let Ok(processes) = (unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) }) else { return false };
-    let _owner = unsafe { OwnedHandle::from_raw_handle(processes.0) };
-    let mut entry = PROCESSENTRY32W { dwSize: size_of::<PROCESSENTRY32W>() as u32, ..Default::default() };
-    let mut more = unsafe { Process32FirstW(processes, &mut entry) }.is_ok();
-    while more {
-        let name = String::from_utf16_lossy(entry.szExeFile.split(|&c| c == 0).next().unwrap_or_default());
-        if ["HWiNFO64.exe", "HWiNFO32.exe"].iter().any(|hwinfo| name.eq_ignore_ascii_case(hwinfo)) {
-            return true;
-        }
-        more = unsafe { Process32NextW(processes, &mut entry) }.is_ok();
-    }
-    false
+    running(|name| ["HWiNFO64.exe", "HWiNFO32.exe"].iter().any(|hwinfo| name.eq_ignore_ascii_case(hwinfo)))
 }
 
 /// Created or opened: RivaTuner may still hold the memory of the last game, or of HWiNFO that was closed.

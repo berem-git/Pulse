@@ -2,14 +2,18 @@
 //! The page supplies ids and values; only what is in look.json gets through, and that file is part of the program.
 use crate::cursors;
 use crate::disk::Res;
+use crate::feeds::get;
+use crate::icons;
+use crate::shared::{tell, tell_loading};
 use crate::updates::install;
 use serde_json::{Value, json};
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::LazyLock;
+use std::time::{Duration, Instant};
 use winreg::RegKey;
-use winreg::enums::HKEY_CURRENT_USER;
+use winreg::enums::{HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ, KEY_WRITE};
 
 static CATALOG: LazyLock<Value> = LazyLock::new(|| serde_json::from_str(include_str!("look.json")).expect("checked by a test"));
 
@@ -54,7 +58,12 @@ fn defaults(entry: &Value) -> Value {
 fn apply(run: Run, id: &str, values: &Value) -> Res<()> {
     let entry = find("mods", id)?;
     let mut arguments = pairs(entry, values)?;
-    if !installed(run)?.iter().any(|own| own["id"] == id) {
+    let own = installed(run)?.into_iter().find(|own| own["id"] == id);
+    if entry["icons"] == true && own.as_ref().is_some_and(|own| own["enabled"] == true) {
+        run(&["mod", "disable", id])?; // or the mod asks in English whether to do what icons.rs does
+    }
+    if own.is_none() {
+        tell(&format!("Скачиваю мод «{}»…", entry["title"].as_str().unwrap_or_default()), 0, 0);
         run(&["mod", "install", id, "--disabled"])?;
         let mut first = defaults(entry);
         for (key, value) in values.as_object().into_iter().flatten() {
@@ -63,6 +72,7 @@ fn apply(run: Run, id: &str, values: &Value) -> Res<()> {
         arguments = pairs(entry, &first)?;
         arguments.extend(entry["fixed"].as_object().into_iter().flatten().map(|(key, value)| format!("{key}={}", value.as_str().unwrap_or_default())));
     }
+    tell("Включаю…", 0, 0);
     if !arguments.is_empty() {
         let mut command = vec!["mod", "settings", "set", id];
         command.extend(arguments.iter().map(String::as_str));
@@ -98,6 +108,68 @@ fn state(run: Run) -> Res<Value> {
         mods.insert(id.into(), json!({ "on": own["enabled"], "values": values }));
     }
     Ok(mods.into())
+}
+
+// ---- Icons of folders
+
+const JOURNAL: &str = r"SOFTWARE\Windhawk\Engine\ModsWritable\icon-resource-redirect\LocalStorage";
+const FAILED: &str = "lastErrorThemeName";
+
+/// The mod downloads the theme itself, after it is switched on: Explorer has to open again when the theme is there.
+/// `value` reads what the mod has written down, `size` asks for the length of a file, `patience`: how long nothing may happen.
+/// shortcut: on a line that needs over 30 s for a theme the copies of the mod get in each other's way; download it here if that is ever seen.
+fn wait_theme(theme: &str, store: &Path, value: &dyn Fn(&str) -> Option<String>, size: &dyn Fn(&str) -> u64, patience: Duration) -> Res<()> {
+    let Some((name, path)) = theme.split_once('|') else { return Ok(()) };
+    let there = || value(&format!("themeFolder_{name}")).is_some_and(|folder| !folder.is_empty() && store.join(folder).is_dir());
+    if there() {
+        return Ok(());
+    }
+    tell("Скачиваю тему значков…", 0, 0);
+    let total = size(&format!("https://ramensoftware.github.io/resource-redirect-themes/{path}"));
+    let (mut done, mut moved) = (0, Instant::now());
+    while !there() {
+        let now = std::fs::metadata(store.join("_temp.zip")).map_or(0, |file| file.len());
+        if now != done {
+            (done, moved) = (now, Instant::now());
+            tell_loading("тему значков", done, total);
+        }
+        // One copy of the mod may give up while another still downloads.
+        let failed = value(FAILED).as_deref() == Some(name);
+        if moved.elapsed() > if failed { patience / 10 } else { patience } {
+            return Err("Тема значков не скачалась. Проверьте интернет и нажмите на неё ещё раз.".into());
+        }
+        std::thread::sleep(Duration::from_millis(250).min(patience / 10));
+    }
+    Ok(())
+}
+
+/// Length of a file on a site, 0 when it is not told.
+fn size(url: &str) -> u64 {
+    let mut length = 0;
+    let _ = get(url, "", Duration::from_secs(10), |_, total| { length = total; false });
+    length
+}
+
+fn is_icons(id: &str) -> bool {
+    find("mods", id).is_ok_and(|entry| entry["icons"] == true)
+}
+
+fn refresh_icons(m: &Value) -> Res<()> {
+    tell("Обновляю значки, Проводник перезапустится…", 0, 0);
+    let folder = |name: &str| PathBuf::from(m["folders"][name].as_str().unwrap_or_default());
+    icons::refresh(&folder("local"), &folder("windows"))
+}
+
+fn apply_icons(run: Run, id: &str, m: &Value) -> Res<()> {
+    let machine = RegKey::predef(HKEY_LOCAL_MACHINE);
+    // After one failure the mod does not try this theme again for four hours.
+    let _ = machine.open_subkey_with_flags(JOURNAL, KEY_WRITE).and_then(|key| key.delete_value(FAILED));
+    apply(run, id, &m["values"])?;
+    let settings = run(&["mod", "settings", "get", id])?;
+    let store = PathBuf::from(m["folders"]["programData"].as_str().unwrap_or_default()).join(r"Windhawk\Engine\ModsWritable\mod-storage").join(id);
+    let value = |name: &str| machine.open_subkey_with_flags(JOURNAL, KEY_READ).and_then(|key| key.get_value(name)).ok();
+    wait_theme(settings["settings"]["iconTheme"].as_str().unwrap_or_default(), &store, &value, &size, Duration::from_secs(60))?;
+    refresh_icons(m)
 }
 
 // ---- Windhawk
@@ -155,10 +227,15 @@ pub fn call(op: &str, m: &Value) -> Option<Res<Value>> {
             let (mods, error) = if ready { state(&run).map_or_else(|e| (json!({}), e), |mods| (mods, String::new())) } else { (json!({}), String::new()) };
             Ok(json!({ "catalog": *CATALOG, "mods": mods, "error": error, "windhawk": windhawk, "cursor": cursors::state(&user) }))
         }
+        "lookApply" if is_icons(id) => apply_icons(&run, id, m).map(Value::from),
         "lookApply" => apply(&run, id, &m["values"]).map(Value::from),
         "lookSet" => apply_set(&run, id).map(Value::from),
-        "lookOff" => off(&run, id).map(Value::from),
-        "lookReset" => reset(&run).map(Value::from),
+        "lookOff" => off(&run, id).and_then(|()| if is_icons(id) { refresh_icons(m) } else { Ok(()) }).map(Value::from),
+        "lookReset" => installed(&run).and_then(|own| {
+            let icons = own.iter().any(|own| own["enabled"] == true && is_icons(own["id"].as_str().unwrap_or_default()));
+            let done = reset(&run);
+            if icons { done.and(refresh_icons(m)) } else { done }
+        }).map(Value::from),
         "lookWindhawk" => install_windhawk(&programs, &path("folder")).map(Value::from),
         "lookCursor" => find("cursors", id).and_then(|entry| cursors::set(&user, entry, &path("folder"))).map(Value::from),
         "lookCursorSize" => cursors::resize(&user, &m["size"]).map(Value::from),
@@ -223,6 +300,33 @@ mod tests {
     }
 
     #[test]
+    fn an_icon_theme_is_waited_for() {
+        const THEME: &str = "Night Sky|themes/Night%20Sky.zip";
+        let store = std::env::temp_dir().join(format!("pulse-theme-{}", std::process::id()));
+        std::fs::create_dir_all(&store).unwrap();
+        let wait = |value: &dyn Fn(&str) -> Option<String>| wait_theme(THEME, &store, value, &|_| 0, Duration::from_millis(500));
+        let stored = |name: &str| (name == "themeFolder_Night Sky").then(|| "Night Sky_2".to_string());
+        assert!(wait(&|_| None).is_err(), "nobody downloads");
+        assert!(wait(&stored).is_err(), "written down, but the folder is gone");
+        let start = Instant::now();
+        assert!(wait(&|name| (name == FAILED).then(|| "Night Sky".into())).is_err() && start.elapsed() < Duration::from_millis(400));
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                std::thread::sleep(Duration::from_millis(150));
+                std::fs::create_dir(store.join("Night Sky_2")).unwrap();
+            });
+            assert_eq!(wait(&stored), Ok(()));
+        });
+        assert_eq!(wait_theme("", &store, &|_| None, &|_| 0, Duration::ZERO), Ok(()), "no theme is chosen");
+        std::fs::remove_dir_all(&store).unwrap();
+        // The mod is off while its theme changes: it asks nothing.
+        let log = RefCell::default();
+        apply(&fake(&[("icon-resource-redirect", true)], &log), "icon-resource-redirect", &json!({ "disableThumbnails": 0 })).unwrap();
+        assert_eq!(log.take(), ["disable icon-resource-redirect", "settings set icon-resource-redirect disableThumbnails=0", "enable icon-resource-redirect"]);
+        assert_eq!(list("mods").iter().filter(|entry| entry["icons"] == true).count(), 1);
+    }
+
+    #[test]
     fn nothing_foreign_gets_through() {
         let log = RefCell::default();
         let run = fake(&[], &log);
@@ -266,7 +370,6 @@ mod tests {
     #[test]
     #[ignore = "asks GitHub and the site of Windhawk"]
     fn mods_themes_and_pictures_are_still_there() {
-        use crate::feeds::get;
         use rayon::prelude::*;
         let load = |url: String| {
             let mut body = vec![];

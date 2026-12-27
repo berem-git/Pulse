@@ -4,13 +4,15 @@ use super::page::{App, int, restart};
 use super::tools::{CANCELLED, Stop, background};
 use super::window::{self, Pick, ask, attempt, confirm, post, with};
 use super::{folder, known, web};
-use crate::shared::Res;
+use crate::release::{self, Release};
+use crate::shared::{Res, loading_text};
 use crate::updates::{self, NVIDIA, Part};
 use serde_json::{Value, json};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering::SeqCst;
 use std::thread;
+use std::time::{Duration, Instant};
 use windows::Win32::UI::Shell::{FOLDERID_ProgramFiles, FOLDERID_Windows};
 use windows::Win32::UI::WindowsAndMessaging::{IDYES, MB_ICONQUESTION, MB_ICONWARNING, MB_YESNO};
 use windows::core::w;
@@ -21,6 +23,8 @@ pub struct Updates {
     checking: bool,
     loading: Option<(Stop, String)>, // the file that is being downloaded
     busy: bool,                      // something is being installed
+    release: Option<Release>,        // of Pulse, newer than this one
+    asked: Option<Instant>,          // when GitHub was asked for it
 }
 
 pub fn on_message(a: &mut App, kind: &str, m: &Value) -> Res<()> {
@@ -58,6 +62,8 @@ pub fn on_message(a: &mut App, kind: &str, m: &Value) -> Res<()> {
             let part = int(m, "part")? as usize;
             background(move || alone(|| remove(part)));
         }
+        "updateSelfCheck" => look_for_release(true),
+        "updateSelf" => background(|| alone(update_self)),
         "updatePawnio" => background(|| alone(pawnio)),
         _ => {}
     }
@@ -69,6 +75,7 @@ fn alone(work: impl FnOnce() -> Res<()>) -> Res<()> {
     if with(|a| std::mem::replace(&mut a.tools.updates.busy, true)) != Some(false) {
         return Err("Установка уже идёт.".into());
     }
+    let _working = web::Working; // the line of what `work` tells goes with it
     let done = attempt(work);
     with(|a| a.tools.updates.busy = false);
     done
@@ -134,9 +141,11 @@ fn load(part: usize, index: usize) -> Res<()> {
         Ok(release)
     }).unwrap_or(Err("Pulse закрывается."))?;
     let done = attempt(|| {
+        let _working = web::Working;
+        let tell = |done: u64, total: u64| web::working(&loading_text(&release.file, done, total), done, total, true);
+        tell(0, 0);
         show()?;
-        updates::save(&release, &folder, &|done, total| post(move || web::send(json!({ "type": "updateProgress", "done": done, "total": total }))),
-            &|| stop.load(SeqCst))
+        updates::save(&release, &folder, &tell, &|| stop.load(SeqCst))
     });
     with(|a| a.tools.updates.loading = None);
     show()?;
@@ -156,7 +165,7 @@ fn install(part: usize, index: usize, clean: bool) -> Res<()> {
     let release = part.releases.get(index).ok_or("Список изменился. Обновите его.")?;
     let file = folder.join(&release.file);
     if !clean {
-        post(|| web::toast("Проверяю подпись файла…", false));
+        web::working("Проверяю подпись файла…", 0, 0, false);
         return updates::trusted(&file, part.maker, || updates::run(&file));
     }
     updates::trusted(&file, part.maker, || Ok(()))?; // before anything is removed
@@ -164,7 +173,7 @@ fn install(part: usize, index: usize, clean: bool) -> Res<()> {
     if !confirm(ddu_question(part.maker, &last), "Чистая установка драйвера", MB_ICONWARNING) {
         return Ok(());
     }
-    post(|| web::toast("Открываю DDU…", false));
+    web::working("Открываю DDU…", 0, 0, false);
     let plan = json!({ "file": file, "version": release.version, "before": part.version, "maker": part.maker, "time": now() });
     fs::write(plan_file(), plan.to_string()).map_err(|e| e.to_string())?;
     updates::open_ddu(Path::new(&known(&FOLDERID_ProgramFiles)), folder.as_path()).inspect_err(|_| { let _ = fs::remove_file(plan_file()); })
@@ -177,7 +186,7 @@ fn remove(part: usize) -> Res<()> {
     if !confirm(ddu_question(part.maker, &last), "Удаление драйвера видеокарты", MB_ICONWARNING) {
         return Ok(());
     }
-    post(|| web::toast("Открываю DDU…", false));
+    web::working("Открываю DDU…", 0, 0, false);
     updates::open_ddu(Path::new(&known(&FOLDERID_ProgramFiles)), folder())
 }
 
@@ -252,11 +261,63 @@ pub fn resume() {
     });
 }
 
+// ---- Pulse itself
+
+/// `now`: the user has pressed the button. Otherwise GitHub is asked at most every six hours, and only when the window is open.
+pub fn look_for_release(now: bool) {
+    const PAUSE: Duration = Duration::from_secs(6 * 3600);
+    background(move || {
+        let recent = with(|a| a.tools.updates.asked.is_some_and(|asked| asked.elapsed() < PAUSE)).unwrap_or(true);
+        let mut answer = Ok(());
+        if now || !recent {
+            let _working = now.then(|| web::Working::start("Ищу новую версию Pulse…"));
+            match attempt(release::latest) {
+                Ok(found) => {
+                    if now && found.is_none() {
+                        post(|| web::toast("У вас последняя версия", false));
+                    }
+                    with(move |a| (a.tools.updates.release, a.tools.updates.asked) = (found, Some(Instant::now())));
+                }
+                Err(e) => answer = Err(e),
+            }
+        }
+        let release = with(|a| a.tools.updates.release.clone()).flatten();
+        post(move || web::send(json!({ "type": "release", "version": release::VERSION, "newer": release.as_ref().map(|r| &r.version), "page": release.as_ref().map(|r| &r.page) })));
+        if now { answer } else { Ok(()) } // nobody has asked: the next time will do
+    });
+}
+
+fn update_self() -> Res<()> {
+    let release = with(|a| a.tools.updates.release.clone()).flatten().ok_or("Сначала проверьте обновление.")?;
+    let alone = || if web::others_work() { Err("Дождитесь конца других загрузок и установок, затем повторите.".to_string()) } else { Ok(()) };
+    alone()?;
+    release::prepare(&release, folder())?;
+    alone()?; // the end of Pulse would end them
+    web::working("Ставлю новую версию, Pulse перезапустится…", 0, 0, false);
+    ask(web::unload);
+    // The browser lets go of the files of the page some moments after its end.
+    let start = Instant::now();
+    let mut done = release::replace(folder());
+    while done.is_err() && start.elapsed() < Duration::from_secs(15) {
+        thread::sleep(Duration::from_millis(500));
+        done = release::replace(folder());
+    }
+    post(move || {
+        match done {
+            Ok(()) => restart(),
+            Err(e) => { window::message(&format!("Файлы Pulse заняты, осталась прежняя версия. Повторите позже.\n\n{e}"), "Обновление Pulse", MB_ICONWARNING); }
+        }
+        if window::visible() { // still here
+            web::load();
+        }
+    });
+    Ok(())
+}
+
 // ---- PawnIO
 
 /// The page asks for it with its own button.
 fn pawnio() -> Res<()> {
-    post(|| web::toast("Скачиваю и устанавливаю PawnIO…", false));
     if updates::install_pawnio(folder())? {
         post(|| web::toast("PawnIO установлен. Перезагрузите компьютер.", false));
     } else {

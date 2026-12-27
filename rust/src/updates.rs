@@ -2,13 +2,14 @@
 use crate::disk::{CANCELLED, Res};
 use crate::feeds::{escape, get};
 use crate::pcinfo::{CIMV2, date, finish, query};
-use crate::removal::wide;
+use crate::removal::{system_directory, wide};
+use crate::shared::{tell, tell_loading};
 use rayon::prelude::*;
 use serde::Serialize;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::fs::{self, File, OpenOptions};
-use std::io::{Read, Write};
+use std::io::{Read, Seek, Write};
 use std::os::windows::fs::OpenOptionsExt;
 use std::os::windows::process::CommandExt;
 use std::path::Path;
@@ -448,6 +449,7 @@ pub fn install_pawnio(folder: &Path) -> Res<bool> {
 /// Downloads an installer, compares its checksum and runs it to the end. Returns its exit code.
 pub fn install(name: &str, url: &str, sha256: &str, arguments: &str, folder: &Path) -> Res<i32> {
     fetched(name, url, sha256, folder, |setup, _held| {
+        tell(&format!("Устанавливаю {name}…"), 0, 0);
         Command::new(setup).raw_arg(arguments).status().map(|status| status.code().unwrap_or(-1)).map_err(|e| e.to_string())
     })
 }
@@ -456,9 +458,14 @@ pub fn install(name: &str, url: &str, sha256: &str, arguments: &str, folder: &Pa
 pub fn fetched<T>(name: &str, url: &str, sha256: &str, folder: &Path, work: impl FnOnce(&Path, fs::File) -> Res<T>) -> Res<T> {
     let setup = folder.join("pulse-download.exe");
     let check = || {
-        let mut body = vec![];
-        get(url, "", TIMEOUT, |part, _| {
+        let (mut body, mut shown) = (vec![], Instant::now());
+        tell_loading(name, 0, 0);
+        get(url, "", TIMEOUT, |part, total| {
             body.extend_from_slice(part);
+            if shown.elapsed() > Duration::from_millis(250) {
+                shown = Instant::now();
+                tell_loading(name, body.len() as u64, total);
+            }
             body.len() <= 32 << 20
         }).map_err(|_| format!("Не удалось скачать {name}. Проверьте интернет."))?;
         fs::write(&setup, body).map_err(|e| e.to_string())?;
@@ -473,6 +480,18 @@ pub fn fetched<T>(name: &str, url: &str, sha256: &str, folder: &Path, work: impl
     let result = check();
     let _ = fs::remove_file(&setup);
     result
+}
+
+/// Unpacks an archive into an empty folder. `more`: what tar.exe has to know besides.
+pub fn unpack(mut archive: File, into: &Path, more: &[&str]) -> Res<()> {
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let _ = fs::remove_dir_all(into);
+    fs::create_dir_all(into).map_err(|e| e.to_string())?;
+    archive.rewind().map_err(|e| e.to_string())?;
+    // As a file, not through a pipe: from a pipe tar.exe loses some of the files without an error.
+    let done = Command::new(format!(r"{}\tar.exe", system_directory())).args(["-xf", "-"]).args(more)
+        .stdin(archive).current_dir(into).creation_flags(CREATE_NO_WINDOW).output().map_err(|e| e.to_string())?;
+    if done.status.success() { Ok(()) } else { Err("Архив не распаковался.".into()) }
 }
 
 #[cfg(test)]

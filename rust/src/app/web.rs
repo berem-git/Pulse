@@ -1,11 +1,12 @@
 //! The page of wwwroot in WebView2. Loaded only while the window is open: in the tray it is unloaded (~400 MB of browser processes).
 use super::folder;
-use super::window::{WEB, app, attempt, handle, message, post, visible};
+use super::window::{WEB, app, attempt, handle, lock, message, post, visible};
 use crate::shared::{Res, ticks};
 use serde::Serialize;
-use serde_json::json;
+use serde_json::{Value, json};
 use std::cell::{Cell, RefCell};
-use std::sync::Once;
+use std::sync::{Mutex, Once};
+use std::thread::{self, ThreadId};
 use std::time::Duration;
 use webview2_com::Microsoft::Web::WebView2::Win32::*;
 use webview2_com::{CreateCoreWebView2ControllerCompletedHandler, CreateCoreWebView2EnvironmentCompletedHandler, ProcessFailedEventHandler,
@@ -50,6 +51,49 @@ pub fn ready() -> bool {
 
 pub fn toast(text: &str, error: bool) {
     send(json!({ "type": "toast", "text": text, "error": error }));
+}
+
+/// What slow work does now, one line for each thread. Kept here: the page may be loaded in the middle of it.
+static WORK: Mutex<Vec<(ThreadId, Value)>> = Mutex::new(vec![]);
+
+/// The work of this thread, shown with a bar in every section of the page until it is dropped.
+pub struct Working;
+
+impl Working {
+    pub fn start(text: &str) -> Self {
+        working(text, 0, 0, false);
+        Self
+    }
+}
+
+impl Drop for Working {
+    fn drop(&mut self) {
+        lock(&WORK).retain(|(id, _)| *id != thread::current().id());
+        post(send_work);
+    }
+}
+
+/// Only while a `Working` of this thread is alive. `total` 0: not known. `stop`: the page offers to stop it.
+pub fn working(text: &str, done: u64, total: u64, stop: bool) {
+    let own = thread::current().id();
+    let row = json!({ "id": format!("{own:?}"), "text": text, "done": done, "total": total, "stop": stop });
+    let mut work = lock(&WORK);
+    match work.iter_mut().find(|(id, _)| *id == own) {
+        Some((_, old)) => *old = row,
+        None => work.push((own, row)),
+    }
+    drop(work);
+    post(send_work);
+}
+
+/// Another thread is in the middle of slow work.
+pub fn others_work() -> bool {
+    lock(&WORK).iter().any(|(id, _)| *id != thread::current().id())
+}
+
+pub fn send_work() {
+    let rows: Vec<Value> = lock(&WORK).iter().map(|(_, row)| row.clone()).collect();
+    send(json!({ "type": "work", "rows": rows }));
 }
 
 /// The page has started or is no longer wanted: no second try.

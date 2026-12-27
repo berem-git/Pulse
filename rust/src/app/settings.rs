@@ -3,6 +3,7 @@ use crate::fans::FanRule;
 use crate::removal::system_directory;
 use crate::screen::Layout;
 use crate::shared::{Moment, Res, date, day_ms};
+use crate::tuning;
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -45,6 +46,8 @@ pub struct Config {
     #[serde(default = "yes")]
     pub rtss_feed: bool, // share the readings with RivaTuner
     pub updates_folder: Option<String>, // where BIOS files and drivers are downloaded to
+    #[serde(default, deserialize_with = "or_default")]
+    pub gpu: tuning::Settings,
 }
 
 #[derive(Clone, Serialize, Deserialize)]

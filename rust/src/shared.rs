@@ -1,11 +1,36 @@
 //! Types and small helpers that several modules use.
 use serde::{Deserialize, Serialize};
-use std::sync::Arc;
+use std::os::windows::io::{FromRawHandle, OwnedHandle};
+use std::sync::{Arc, OnceLock};
 use windows::Win32::Foundation::FILETIME;
+use windows::Win32::System::Diagnostics::ToolHelp::{CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS};
 use windows::Win32::System::SystemInformation::{GetSystemTimePreciseAsFileTime, GetTickCount64};
 use windows::Win32::System::Time::{FileTimeToSystemTime, SystemTimeToFileTime, SystemTimeToTzSpecificLocalTime};
 
 pub type Res<T> = Result<T, String>;
+
+/// Where slow work says what it does now: the text, then how much of how much is done (0 of 0: not known). Set by the window; without it nobody listens.
+pub static LISTENER: OnceLock<fn(&str, u64, u64)> = OnceLock::new();
+
+pub fn tell(text: &str, done: u64, total: u64) {
+    if let Some(listener) = LISTENER.get() {
+        listener(text, done, total);
+    }
+}
+
+/// "Скачиваю Windhawk · 3 из 19 МБ"
+pub fn loading_text(name: &str, done: u64, total: u64) -> String {
+    const MB: u64 = 1 << 20;
+    match (done, total) {
+        (0, 0) => format!("Скачиваю {name}…"),
+        (_, 0) => format!("Скачиваю {name} · {} МБ", done.div_ceil(MB)),
+        _ => format!("Скачиваю {name} · {} из {} МБ", done.div_ceil(MB), total.div_ceil(MB)),
+    }
+}
+
+pub fn tell_loading(name: &str, done: u64, total: u64) {
+    tell(&loading_text(name, done, total), done, total);
+}
 
 /// One reading. `kind`, `name`, `index` and `id` are those of LibreHardwareMonitorLib 0.9.6: settings and `monitor.rs` know them.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -83,6 +108,21 @@ pub struct PanelData {
     pub playing_since: i64,
     pub weather: Option<String>, // "−3° · Ясно|Бишкек"
     pub sky: Option<Sky>,
+}
+
+/// Is there a process whose file name is accepted?
+pub fn running(mut accepted: impl FnMut(&str) -> bool) -> bool {
+    let Ok(processes) = (unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) }) else { return false };
+    let _owner = unsafe { OwnedHandle::from_raw_handle(processes.0) };
+    let mut entry = PROCESSENTRY32W { dwSize: size_of::<PROCESSENTRY32W>() as u32, ..Default::default() };
+    let mut more = unsafe { Process32FirstW(processes, &mut entry) }.is_ok();
+    while more {
+        if accepted(&String::from_utf16_lossy(entry.szExeFile.split(|&c| c == 0).next().unwrap_or_default())) {
+            return true;
+        }
+        more = unsafe { Process32NextW(processes, &mut entry) }.is_ok();
+    }
+    false
 }
 
 /// Milliseconds since Windows started.
@@ -163,6 +203,14 @@ pub fn clock(ms: i64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_text_of_a_download() {
+        const MB: u64 = 1 << 20;
+        assert_eq!(loading_text("X", 0, 0), "Скачиваю X…");
+        assert_eq!(loading_text("X", 3 * MB, 0), "Скачиваю X · 3 МБ");
+        assert_eq!(loading_text("X", 3 * MB, 18 * MB + 1), "Скачиваю X · 3 из 19 МБ");
+    }
 
     #[test]
     fn the_calendar() {

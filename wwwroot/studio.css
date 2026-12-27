@@ -289,14 +289,14 @@ body.mini {grid-template-columns:72px 1fr}
 .mini nav button.on::before {left:0}
 .mini .pill.bad {padding:5px 8px;font-size:0}
 .mini .pill.bad::before {margin:0;font-size:12px}
+.mini #release {padding:0;border:0}
+.mini #release>:not(.ghost) {display:none}
+.mini #release .ghost {padding:8px 0;font-size:10px}
 #updates .diskTools b {color:var(--text);user-select:text}
-#updates .diskTools .ghost,#updates td .ghost,#updateStop {padding:8px 14px;font-size:13px;white-space:nowrap}
-#updateLoad,#updateTabs {margin-bottom:16px}
+#updates .diskTools .ghost,#updates td .ghost {padding:8px 14px;font-size:13px;white-space:nowrap}
+#updateTabs {margin-bottom:16px}
 #updateTabs .fresh::after {content:"";display:inline-block;width:7px;height:7px;margin-left:7px;border-radius:50%;background:var(--ok);vertical-align:middle}
 #updates .diskTools {justify-content:flex-start}
-#updateBar {display:block;width:100%;height:6px;margin-top:10px;appearance:none;border:0;border-radius:3px;overflow:hidden;background:var(--panel-2)}
-#updateBar::-webkit-progress-bar {background:var(--panel-2)}
-#updateBar::-webkit-progress-value {background:#ab63ed}
 #updateParts {display:grid;gap:16px}
 #updateParts>.card {padding:18px 22px;min-width:0}
 #updateParts h3 {font-size:16px;color:#d3b3fc;margin-bottom:4px}
@@ -359,3 +359,42 @@ body.mini {grid-template-columns:72px 1fr}
 #look label.toolRow{cursor:pointer}
 #lookStatus:empty{min-height:0;margin:0}
 #lookBody>.studioLine{margin-bottom:14px}
+.gpuMain{display:flex;align-items:center;gap:12px;color:var(--muted);font-weight:600;flex:none}
+#gpu .card{margin-bottom:16px}
+#gpu h3{font-size:16px;margin:6px 0 10px}
+#gpuTop h3{color:#d3b3fc;margin:0 0 4px}
+#gpuWho,#gpuTrial p{color:var(--muted);line-height:1.5}
+#gpuWho.bad{color:var(--warn)}
+#gpuTrial{display:flex;align-items:center;gap:12px;border-color:#a64dff;position:sticky;top:0;z-index:3;background:#241a38}
+#gpuTrial[hidden]{display:none}
+#gpuTrial p{flex:1;color:var(--text);font-variant-numeric:tabular-nums}
+#gpuLive{padding-top:10px;display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:14px;padding-bottom:14px}
+#gpuLive small,.gpuTile small{display:block;color:var(--muted);font-size:12px}
+#gpuLive b{font-size:18px;font-variant-numeric:tabular-nums}
+#gpu .toolRow .seg{flex:none}
+.gpuGrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(210px,1fr));gap:12px;margin-bottom:18px}
+.gpuTile{display:flex;flex-direction:column;justify-content:flex-start;text-align:left;padding:14px 16px;border-radius:14px;border:1px solid var(--line);background:var(--panel);transition:border-color .2s}
+.gpuTile:hover{border-color:#a64dff}
+.gpuTile:focus-visible{outline:2px solid #c497ff;outline-offset:2px}
+.gpuTile.picked{border-color:rgba(196,151,255,.45)}
+.gpuTile.on{border-color:#c497ff;box-shadow:0 0 0 1px #c497ff}
+.gpuTile b{display:block;font-size:14px;margin-bottom:3px}
+.gpuTile em{display:block;font-style:normal;font-size:12px;color:#c5a0fa;margin-top:6px}
+#gpuGraph{height:260px;cursor:crosshair}
+#gpuGraph polyline{fill:none;stroke-linejoin:round;stroke-linecap:round}
+#gpuGraph .stock{stroke:#8d8aa3;stroke-width:2;stroke-dasharray:4 5}
+#gpuGraph .now{stroke:#2fd4ff;stroke-width:2.5}
+#gpuGraph .wish{stroke:#b36bff;stroke-width:3}
+.gpuLegend{display:flex;flex-wrap:wrap;gap:6px 18px;margin:8px 0 6px;font-size:12px;color:var(--muted)}
+.gpuLegend span::before{content:"";display:inline-block;width:16px;height:3px;border-radius:3px;margin-right:7px;vertical-align:middle;background:#b36bff}
+.gpuLegend .stock::before{background:#8d8aa3}
+.gpuLegend .now::before{background:#2fd4ff}
+.gpuLegend small{margin-left:auto}
+.gpuLine{display:grid;grid-template-columns:130px minmax(80px,1fr) 92px 170px;align-items:center;gap:14px;padding:9px 0;color:#b5b2cb;font-size:13px}
+.gpuLine input[type=range]{width:100%}
+.gpuLine output{color:var(--muted);font-variant-numeric:tabular-nums}
+#gpuFanText{display:block;margin-top:6px;color:var(--muted)}
+.gpuSave{margin-top:16px;flex-wrap:wrap}
+.gpuSave .inp{flex:1;min-width:160px}
+@media(prefers-reduced-motion:reduce){.gpuTile{transition:none}}
+#gpuGraphBox{padding-top:12px}

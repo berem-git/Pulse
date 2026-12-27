@@ -57,7 +57,7 @@ fn guarded<T>(work: impl FnOnce() -> Res<T>) -> Res<T> {
 // ---------------------------------------------------------------- curves
 
 /// "temp:percent" points, temps strictly rising, percent 0..100. One point = fixed speed.
-type Curve = Vec<[f32; 2]>;
+pub type Curve = Vec<[f32; 2]>;
 
 /// The numbers .NET took: spaces around, thousands as 1,000, Infinity and NaN.
 fn number(text: &str) -> Option<f32> {
@@ -73,7 +73,7 @@ fn number(text: &str) -> Option<f32> {
     Some(if text.trim().starts_with('-') { -special } else { special })
 }
 
-fn parse(text: &str) -> Res<Curve> {
+pub fn parse(text: &str) -> Res<Curve> {
     let curve = text.split(' ').filter(|point| !point.is_empty()).map(|point| {
         let pair = point.split_once(':').and_then(|(t, percent)| Some([number(t)?, number(percent)?]));
         let pair = pair.ok_or_else(|| format!("«{point}» — нужно температура:процент, например 50:40"))?;
@@ -112,7 +112,7 @@ fn format(curve: &Curve) -> String {
     curve.iter().map(|[t, percent]| format!("{}:{}", short(*t), short(*percent))).collect::<Vec<_>>().join(" ")
 }
 
-fn interp(curve: &Curve, t: f32) -> f32 {
+pub fn interp(curve: &Curve, t: f32) -> f32 {
     if t <= curve[0][0] {
         return curve[0][1];
     }

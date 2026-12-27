@@ -375,7 +375,7 @@ impl Drop for Internet {
     }
 }
 
-fn download(url: &str, stopped: impl Fn() -> bool) -> Result<Vec<u8>, u32> {
+pub(crate) fn download(url: &str, stopped: impl Fn() -> bool) -> Result<Vec<u8>, u32> {
     const TIMEOUT: Duration = Duration::from_secs(10);
     const LIMIT: usize = 1 << 20;
     let (start, mut body) = (Instant::now(), vec![]);

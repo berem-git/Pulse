@@ -230,6 +230,7 @@
   header.page .pill { margin: 0; }
   .pawnio { display: grid; gap: 10px; padding: 12px; border: 1px solid var(--line); border-radius: 12px; font-size: 12px; line-height: 1.4; color: var(--muted); }
   .pawnio[hidden] { display: none; }
+  .pawnio .link { font-size: 12px; font-weight: 600; }
   .pawnio .ghost { padding: 8px 10px; font-size: 12px; color: var(--text); }
   .lcd-top { display: grid; grid-template-columns: 1.4fr 1fr; gap: 14px; }
   .lcd-now { display: flex; gap: 26px; align-items: center; padding: 24px; }
@@ -354,6 +355,20 @@
   #toast.error { border-color: rgba(255, 84, 112, .5); }
   #toast::before { content: "✓"; margin-right: 10px; color: var(--ok); }
   #toast.error::before { content: "!"; color: var(--bad); }
+  /* Slow work, in every section. It moves up while a toast is shown. */
+  #work { position: fixed; right: 28px; bottom: 28px; z-index: 5; width: 380px; display: grid; gap: 10px; transition: bottom .3s; }
+  #work:has(+ #toast.show) { bottom: 96px; }
+  #work > div {
+    padding: 13px 18px 15px; border-radius: 14px; background: rgba(24, 26, 40, .95); border: 1px solid var(--line);
+    box-shadow: 0 16px 40px rgba(0, 0, 0, .5); font-weight: 600; overflow-wrap: anywhere;
+  }
+  #work p { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin: 0; }
+  #work .ghost { flex: none; padding: 6px 12px; font-size: 13px; }
+  #work progress { display: block; width: 100%; height: 6px; margin-top: 10px; appearance: none; border: 0; border-radius: 3px; overflow: hidden; background: var(--panel-2); }
+  #work progress::-webkit-progress-bar { background: none; }
+  #work progress::-webkit-progress-value { background: #ab63ed; transition: width .25s; }
+  #work progress:indeterminate { background: linear-gradient(90deg, transparent, #ab63ed, transparent) 0 0 / 40% 100% no-repeat var(--panel-2); animation: working 1.4s linear infinite; }
+  @keyframes working { from { background-position: -67% 0; } to { background-position: 167% 0; } }
   .banner { padding: 14px 18px; border-radius: 14px; margin-bottom: 18px; background: rgba(255, 84, 112, .08); border: 1px solid rgba(255, 84, 112, .3); }
 </style>
 <link rel="stylesheet" href="programs.css">
@@ -376,6 +391,7 @@
       Кулеры</button>
     </div>
     <div class="navGroup">
+      <button data-page="gpu"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"><path d="M3 4v16M3 7h16a2 2 0 0 1 2 2v6a2 2 0 0 1-2 2H3M7 17v3h7v-3"/><circle cx="9" cy="12" r="2.2"/><circle cx="16" cy="12" r="2.2"/></svg>Видеокарта</button>
       <button data-page="programs">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><rect x="2" y="4" width="20" height="16" rx="3"/><path d="M2 8h20M10 11v6l5-3z"/></svg>
       Программы</button>
@@ -394,10 +410,13 @@
   </nav>
   <div class="gauge">
     <div class="pawnio" id="pawnio" hidden><span>Нет драйвера PawnIO: кулеры и датчики процессора недоступны</span><button class="ghost" id="pawnioInstall">Установить PawnIO</button></div>
+    <div class="pawnio" id="release" hidden><span></span><button class="ghost" id="releaseInstall" title="Pulse скачает новую версию и перезапустится. Настройки сохранятся">Обновить</button><button class="link" id="releasePage">Что нового ↗</button></div>
     <div class="pill" id="adminPill">…</div>
     <label class="autorun" title="Стартует свёрнутой в трей при входе в Windows"><span>Запуск с Windows</span><button class="switch" id="autorun"></button></label>
     <div class="backup" title="Профили, кривые, подсветка и картинки экрана — в один файл"><span>Копия настроек</span>
       <span><button id="bkSave">Сохранить</button> · <button id="bkLoad">Восстановить</button></span></div>
+    <div class="backup"><span id="version">Версия Pulse</span>
+      <span><button id="releaseCheck">Проверить обновление</button></span></div>
   </div>
 </aside>
 
@@ -452,6 +471,31 @@
     <p class="hint" style="margin-top:14px" data-fans>Тяни точки мышкой · двойной клик по графику — новая точка · двойной клик по точке — удалить.</p>
   </section>
 
+  <section id="gpu" class="utility">
+    <header class="page"><div><h1>Видеокарта</h1><p>Напряжение, частоты, мощность и кулеры карты.</p></div>
+      <label class="gpuMain">Управлять из Pulse<button type="button" id="gpuSwitch" class="switch" role="switch" aria-checked="false"></button></label></header>
+    <div class="card entries" id="gpuTop">
+      <h3 id="gpuCard">Видеокарта</h3><p id="gpuWho" role="status">Читаю карту…</p>
+    </div>
+    <div id="gpuRest" hidden>
+      <div class="card entries" id="gpuTrial" hidden><p id="gpuTrialText" role="status"></p><button class="primary" id="gpuKeep">Оставить</button><button class="ghost" id="gpuBack">Вернуть</button></div>
+      <div class="card entries"><div id="gpuLive"></div>
+        <div class="toolRow"><div><b>Кому отдать приоритет</b><small>Кто управляет картой, если вместе с Pulse открыт MSI Afterburner, NV-UV или AMD Adrenalin.</small></div>
+          <div class="seg" id="gpuFirst"><button id="gpuOther" data-v="other">Другая программа</button><button data-v="pulse">Pulse</button></div></div></div>
+      <div id="gpuProfiles"></div>
+      <h3>Своя настройка</h3>
+      <div class="card entries" id="gpuEditor">
+        <div id="gpuGraphBox"><svg id="gpuGraph" class="curve" role="img" aria-label="График: напряжение в мВ и частота в МГц"></svg>
+          <div class="gpuLegend"><span class="stock">заводская</span><span class="now">сейчас на карте</span><span class="wish">этот профиль</span><small id="gpuGraphHint"></small></div></div>
+        <div id="gpuLines"></div>
+        <div id="gpuFans"><div class="toolRow"><div><b>Кулеры видеокарты</b><small>Точки можно двигать. Двойной щелчок добавляет или убирает точку.</small></div>
+          <div class="seg" id="gpuFanMode"><button data-v="driver">Драйвер</button><button data-v="curve">Кривая</button></div></div>
+          <svg id="gpuFanCurve" class="curve" viewBox="0 0 400 180" preserveAspectRatio="none"></svg><small id="gpuFanText"></small></div>
+        <div class="studioLine gpuSave"><input class="inp" id="gpuName" maxlength="40" aria-label="Имя профиля" placeholder="Имя профиля"><button class="primary" id="gpuTry"></button><button class="ghost" id="gpuCopy" title="Сохранить профилем то, что сейчас стоит на карте">Запомнить с карты</button><button class="ghost" id="gpuDelete" hidden>Удалить</button></div>
+        <p class="diskNote">Каждый чип держит своё напряжение. Если игра вылетает или мигает экран, возьмите профиль помягче. Выше заводского напряжения Pulse не поднимает.</p>
+      </div>
+    </div>
+  </section>
   <section id="lcd">
     <header class="page"><div><h1>Экран AIO</h1><p id="lcdStatus">Thermalright · Медиатека</p></div><div class="pill" id="lcdPill">…</div></header>
     <div class="card" id="weatherPanel">
@@ -590,7 +634,6 @@
     <header class="page"><div><h1>Драйвера</h1><p>BIOS платы и драйвера видеокарты с сайтов производителей.</p></div><button class="ghost" id="updateCheck">Проверить снова</button></header>
     <div class="diskTools"><span>Папка для загрузок: <b id="updateFolder">не выбрана</b></span><button class="ghost" id="updatePick">Выбрать папку…</button><button class="ghost" id="updateOpen" hidden>Открыть</button></div>
     <div class="seg" id="updateTabs"><button class="on" data-view="bios" aria-pressed="true">Материнка</button><button data-view="card" aria-pressed="false">Видеокарта</button></div>
-    <div class="card entries" id="updateLoad" hidden><div class="studioLine"><span id="updateFile"></span><button class="ghost" id="updateStop">Остановить</button></div><progress id="updateBar" aria-labelledby="updateFile"></progress></div>
     <div id="updateParts" role="status">Проверяю…</div>
   </section>
   <section id="cleanup" class="utility">
@@ -650,6 +693,7 @@
     <p class="diskNote">Размеры файлов логические. Ссылки и недоступные папки пропускаются. При сворачивании в трей результаты освобождаются.</p>
   </section>
 </main>
+<div id="work"></div>
 <div id="toast"></div>
 
 <script>
@@ -980,34 +1024,10 @@ function pumpCard(f) {
   return card;
 }
 
-function fanCard(f) {
-  if (f.pump) return pumpCard(f);
-  const card = el("div", "card fan"); card.dataset.id = f.id;
-  card.innerHTML = `
-    <div class="fan-head">${ROTOR}<div><div class="name">${f.name}</div><div class="sub" data-k="duty">—</div></div>
-      <div class="rpm"><b data-k="rpm">—</b><small>ОБ/МИН</small></div></div>
-    <div class="fan-ctl"><div class="seg" data-k="mode"><button data-v="bios">BIOS</button><button data-v="curve">Кривая</button><button data-v="pct">Процент</button></div></div>
-    <svg class="curve" viewBox="0 0 400 180" preserveAspectRatio="none"></svg>
-    <div class="fan-foot"><span data-k="curve"></span><span class="err" data-k="err"></span></div>`;
-  let pts = parseCurve(f.curve);
-  // "Процент" is a one-point curve for the app: fixed speed at any temperature.
-  let ui_mode = f.mode === "curve" && pts.length === 1 ? "pct" : f.mode;
-  const pct = percentCtl(10, pts.length === 1 ? pts[0][1] : 50, "постоянная скорость", () => send());
-  card.querySelector(".curve").after(pct);
-  const send = () => post({ type: "fan", id: f.id, mode: f.mode, curve: ui_mode === "pct" ? `0:${pct.get()}` : fmtCurve(pts) });
-  const setMode = m => {
-    if (m === "curve" && pts.length === 1) { pts = parseCurve("35:35 55:50 70:75 80:100"); paint(); }
-    ui_mode = m; f.mode = m === "bios" ? "bios" : "curve";
-    card.querySelectorAll("[data-k=mode] button").forEach(b => b.classList.toggle("on", b.dataset.v === m));
-    card.querySelector(".curve").style.display = m === "pct" ? "none" : "";
-    card.querySelector(".curve").classList.toggle("dis", m !== "curve");
-    pct.style.display = m === "pct" ? "" : "none";
-    card.querySelector("[data-k=curve]").style.visibility = m === "pct" ? "hidden" : "";
-  };
-  card.querySelectorAll("[data-k=mode] button").forEach(b => b.onclick = () => { setMode(b.dataset.v); send(); });
-
+// `on`: paint(pts) after every change, send() when one is finished, now() the temperature and speed to show or null.
+function curveEditor(svg, pts, on) {
   // curve editor: x = 20..100 °C, y = 0..100 %
-  const svg = card.querySelector(".curve"), W = 400, H = 180, L = 30, R = 10, T = 12, B = 22;
+  const W = 400, H = 180, L = 30, R = 10, T = 12, B = 22;
   const X = t => L + (Math.min(Math.max(t, 20), 100) - 20) / 80 * (W - L - R), Y = p => T + (1 - p / 100) * (H - T - B);
   const fromX = x => 20 + (x - L) / (W - L - R) * 80, fromY = y => (1 - (y - T) / (H - T - B)) * 100;
   const local = e => { const r = svg.getBoundingClientRect(); return [(e.clientX - r.left) / r.width * W, (e.clientY - r.top) / r.height * H]; };
@@ -1024,17 +1044,16 @@ function fanCard(f) {
       <g data-k="now"></g>`;
     pts.forEach(([t, p], i) => g += `<circle class="pt" data-i="${i}" cx="${X(t)}" cy="${Y(p)}" r="6"/>`);
     svg.innerHTML = g;
-    card.querySelector("[data-k=curve]").textContent = fmtCurve(pts);
+    on.paint(pts);
     paintNow();
   }
   function paintNow() {
-    const lv = live.fans[f.id], g = svg.querySelector("[data-k=now]");
-    if (!g || !lv || lv.temp == null || f.mode !== "curve") { if (g) g.innerHTML = ""; return; }
-    const x = X(lv.temp), y = Y(lv.duty ?? 0);
+    const at = on.now(), g = svg.querySelector("[data-k=now]");
+    if (!at) { g.innerHTML = ""; return; }
+    const x = X(at[0]), y = Y(at[1] ?? 0);
     g.innerHTML = `<line x1="${x}" x2="${x}" y1="${T}" y2="${H - B}" stroke="#fff" stroke-opacity=".35" stroke-dasharray="3 4"/>
       <circle cx="${x}" cy="${y}" r="9" fill="#fff" fill-opacity=".12"/><circle cx="${x}" cy="${y}" r="4" fill="#fff"/>`;
   }
-  card.paintNow = paintNow;
 
   // Point under the cursor by distance, not e.target: a repaint between the two clicks of a double click swaps the circles,
   // and the dblclick then lands on the svg itself. Measured in screen pixels because the svg is stretched.
@@ -1059,7 +1078,7 @@ function fanCard(f) {
     paint();
   });
   // A plain click is not a change: sending makes the app save and re-read all sensors.
-  svg.addEventListener("pointerup", () => { if (drag >= 0) { drag = -1; dragging = false; if (moved) send(); } });
+  svg.addEventListener("pointerup", () => { if (drag >= 0) { drag = -1; dragging = false; if (moved) on.send(); } });
   svg.addEventListener("dblclick", e => {
     const i = hit(e);
     if (i >= 0) {
@@ -1069,9 +1088,45 @@ function fanCard(f) {
       if (pts.some(p => p[0] === t)) return;
       pts.push([t, Math.round(Math.min(Math.max(fromY(y), 0), 100))]); pts.sort((a, b) => a[0] - b[0]);
     }
-    paint(); send();
+    paint(); on.send();
   });
-  paint(); setMode(ui_mode);
+  paint();
+  return { get pts() { return pts; }, set(next) { pts = next; paint(); }, paintNow };
+}
+
+function fanCard(f) {
+  if (f.pump) return pumpCard(f);
+  const card = el("div", "card fan"); card.dataset.id = f.id;
+  card.innerHTML = `
+    <div class="fan-head">${ROTOR}<div><div class="name">${f.name}</div><div class="sub" data-k="duty">—</div></div>
+      <div class="rpm"><b data-k="rpm">—</b><small>ОБ/МИН</small></div></div>
+    <div class="fan-ctl"><div class="seg" data-k="mode"><button data-v="bios">BIOS</button><button data-v="curve">Кривая</button><button data-v="pct">Процент</button></div></div>
+    <svg class="curve" viewBox="0 0 400 180" preserveAspectRatio="none"></svg>
+    <div class="fan-foot"><span data-k="curve"></span><span class="err" data-k="err"></span></div>`;
+  const first = parseCurve(f.curve);
+  // "Процент" is a one-point curve for the app: fixed speed at any temperature.
+  let ui_mode = f.mode === "curve" && first.length === 1 ? "pct" : f.mode;
+  const pct = percentCtl(10, first.length === 1 ? first[0][1] : 50, "постоянная скорость", () => send());
+  card.querySelector(".curve").after(pct);
+  const send = () => post({ type: "fan", id: f.id, mode: f.mode, curve: ui_mode === "pct" ? `0:${pct.get()}` : fmtCurve(editor.pts) });
+  const setMode = m => {
+    if (m === "curve" && editor.pts.length === 1) editor.set(parseCurve("35:35 55:50 70:75 80:100"));
+    ui_mode = m; f.mode = m === "bios" ? "bios" : "curve";
+    card.querySelectorAll("[data-k=mode] button").forEach(b => b.classList.toggle("on", b.dataset.v === m));
+    card.querySelector(".curve").style.display = m === "pct" ? "none" : "";
+    card.querySelector(".curve").classList.toggle("dis", m !== "curve");
+    pct.style.display = m === "pct" ? "" : "none";
+    card.querySelector("[data-k=curve]").style.visibility = m === "pct" ? "hidden" : "";
+  };
+  card.querySelectorAll("[data-k=mode] button").forEach(b => b.onclick = () => { setMode(b.dataset.v); send(); });
+
+  const editor = curveEditor(card.querySelector(".curve"), first, {
+    paint: pts => { card.querySelector("[data-k=curve]").textContent = fmtCurve(pts); },
+    send: () => send(),
+    now: () => { const lv = live.fans[f.id]; return lv && lv.temp != null && f.mode === "curve" ? [lv.temp, lv.duty] : null; },
+  });
+  card.paintNow = editor.paintNow;
+  setMode(ui_mode);
   return card;
 }
 
@@ -1429,11 +1484,33 @@ function toast(text, error) {
   clearTimeout(toastTimer); toastTimer = setTimeout(() => t.className = error ? "error" : "", 3200);
 }
 
+// The lines stay the same elements: the button must not vanish under the mouse, nor the animation start again.
+function renderWork(rows) {
+  const box = $("#work"), old = new Map([...box.children].map(line => [line.dataset.id, line]));
+  for (const row of rows) {
+    let line = old.get(row.id);
+    old.delete(row.id);
+    if (!line) {
+      line = document.createElement("div"); line.dataset.id = row.id;
+      line.innerHTML = '<p><span></span><button class="ghost">Остановить</button></p><progress></progress>';
+      line.querySelector("button").onclick = () => post({ type: "updateStop" });
+      box.append(line);
+    }
+    const bar = line.querySelector("progress");
+    line.querySelector("span").textContent = row.text;
+    line.querySelector("button").hidden = !row.stop;
+    bar.setAttribute("aria-label", row.text);
+    if (row.total) { bar.max = row.total; bar.value = row.done; } else bar.removeAttribute("value");
+  }
+  old.forEach(line => line.remove());
+}
+
 window.chrome?.webview?.addEventListener("message", e => {
   const m = e.data;
   if (m.type === "init") onInit(m);
   else if (m.type === "tick") onTick(m);
   else if (m.type === "toast") toast(m.text, m.error);
+  else if (m.type === "work") renderWork(m.rows);
   else if (m.type === "fanCheck") renderFanCheck(m);
 });
 
@@ -1465,6 +1542,7 @@ if (!window.chrome?.webview) {
 <script src="tools.js"></script>
 <script src="tweaks.js"></script>
 <script src="look.js"></script>
+<script src="gpu.js"></script>
 <script src="updates.js"></script>
 <script>post({ type: "ready" });</script>
 </body>

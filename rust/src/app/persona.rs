@@ -1,6 +1,6 @@
 //! «Персонализация» for the page. Installers, the network and questions: never on the thread of the window.
 use super::window::{ask, attempt, confirm, lock, post};
-use super::{core, folder, known, web};
+use super::{core, folder, folders, known, web};
 use crate::shared::Res;
 use serde_json::{Value, json};
 use std::sync::Mutex;
@@ -18,8 +18,11 @@ pub fn on_message(kind: &str, m: &Value) {
         let _work = lock(&ONE_AT_A_TIME);
         m["programs"] = known(&FOLDERID_ProgramFiles).into();
         m["folder"] = json!(folder());
+        m["folders"] = folders();
+        let working = web::Working;
         let done = attempt(|| if kind == "look" { Ok("") } else { act(&kind, &m) });
         let state = attempt(|| core("lookState", m));
+        drop(working);
         ask(move || {
             match done {
                 Ok("") => {}
@@ -42,11 +45,13 @@ fn on_winget(kind: String, m: Value) {
     thread::spawn(move || {
         static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
         let _work = lock(&ONE_AT_A_TIME);
+        let working = web::Working::start(if kind == "lookUpgrade" { "Готовлю обновление программ…" } else { "Ищу обновления программ…" });
         let done = attempt(|| match kind.as_str() {
             "lookUpgrade" => upgrade(&m),
             _ => Ok(String::new()),
         });
         let state = attempt(|| core("wingetState", json!({})));
+        drop(working);
         ask(move || {
             let mut report = String::new();
             match done {
@@ -64,6 +69,7 @@ fn on_winget(kind: String, m: Value) {
 }
 
 fn progress(text: String) {
+    web::working(&text, 0, 0, false);
     post(move || web::send(json!({ "type": "lookProgress", "text": text })));
 }
 
@@ -106,9 +112,6 @@ fn act(kind: &str, m: &Value) -> Res<&'static str> {
     let id = m["id"].as_str().unwrap_or_default();
     // Pointers need no Windhawk, and the way back is one press away.
     if matches!(kind, "lookCursor" | "lookCursorSize" | "lookCursorBack") {
-        if kind == "lookCursor" {
-            post(|| web::toast("Меняю курсор…", false));
-        }
         core(kind, m.clone())?;
         return Ok(match kind { "lookCursor" => "Курсор изменён", "lookCursorSize" => "Размер изменён", _ => "Прежний курсор возвращён" });
     }
@@ -121,21 +124,27 @@ fn act(kind: &str, m: &Value) -> Res<&'static str> {
             Если игра с античитом перестанет запускаться, выйдите из Windhawk через его значок в трее.")) {
             return Ok("");
         }
-        post(|| web::toast("Скачиваю и устанавливаю Windhawk…", false));
         core("lookWindhawk", m.clone())?;
     }
     let new = |id: &str| state["mods"].get(id).is_none();
     let entries = |name: &str| state["catalog"][name].as_array().cloned().unwrap_or_default();
+    const EXPLORER: &str = "Проводник закроется и откроется снова, панель задач на несколько секунд исчезнет. Если копируются файлы, дождитесь конца.";
+    let icons = |id: &str| entries("mods").iter().any(|entry| entry["id"] == id && entry["icons"] == true);
+    let icons_on = state["mods"].as_object().into_iter().flatten().any(|(id, own)| own["on"] == true && icons(id));
     let question = match kind {
         "lookWindhawk" => return Ok("Windhawk установлен. Выбирайте оформление."),
         "lookApply" if new(id) => entries("mods").iter().find(|entry| entry["id"] == id).map(|entry| {
             let word = |name: &str| entry[name].as_str().unwrap_or_default();
             let place = if entry["own"] == true { "Мод работает внутри самого Windhawk." } else if entry["everywhere"] == true { "Мод работает внутри всех запущенных программ." } else { "Мод работает внутри программ самой Windows, например Проводника." };
-            format!("Включить «{}»?\n\n{}\n\nАвтор мода: {}. {place} Windhawk скачает его из своего каталога.", word("title"), word("hint"), word("author"))
+            let explorer = if entry["icons"] == true { format!("\n\n{EXPLORER}") } else { String::new() };
+            format!("Включить «{}»?\n\n{}\n\nАвтор мода: {}. {place} Windhawk скачает его из своего каталога.{explorer}", word("title"), word("hint"), word("author"))
         }),
+        "lookApply" if icons(id) => Some(format!("Сменить значки папок?\n\n{EXPLORER}")),
+        "lookOff" if icons(id) => Some(format!("Вернуть обычные значки папок?\n\n{EXPLORER}")),
         "lookSet" => entries("sets").iter().find(|entry| entry["id"] == id).map(|entry| format!("Включить образ «{}»?\n\n\
             Изменятся панель задач, «Пуск», уведомления и Проводник. Темы, которые вы выбрали для них раньше, заменятся.", entry["title"].as_str().unwrap_or_default())),
-        "lookReset" => Some("Выключить всё, что включено на этой странице?\n\nWindows станет выглядеть как раньше, прежний курсор вернётся. Настройки сохранятся, моды из самого Windhawk не изменятся.".into()),
+        "lookReset" => Some(format!("Выключить всё, что включено на этой странице?\n\nWindows станет выглядеть как раньше, прежний курсор вернётся. Настройки сохранятся, моды из самого Windhawk не изменятся.{}",
+            if icons_on { format!("\n\n{EXPLORER}") } else { String::new() })),
         _ => None,
     };
     if question.is_some_and(|question| !agreed(question)) {

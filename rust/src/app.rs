@@ -16,6 +16,7 @@ use windows::Win32::UI::Shell::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{GUID, HSTRING, Owned, PWSTR, w};
 
+mod gpu;
 mod persona;
 mod page;
 mod settings;
@@ -93,8 +94,9 @@ pub fn run() -> i32 {
     }
     match args[..] {
         ["--check-sensors"] => return report(Ok(format!("{}\n{}", board::check(), cards::check()))),
+        ["--gpu-guard", process] => return gpu::guard(|| if let Ok(process) = process.parse() { wait_for_exit(process, INFINITE); }),
         ["--lcdprobe", file] => return screen::probe(Path::new(file)),
-        ["--after-exit", process, ..] => if let Ok(process) = process.parse() && !wait_for_exit(process) {
+        ["--after-exit", process, ..] => if let Ok(process) = process.parse() && !wait_for_exit(process, 30_000) {
             return 1;
         },
         _ => {}
@@ -117,7 +119,7 @@ fn exit_code(result: Res<Value>) -> i32 {
 
 /// Parts of the program answer and its files are in place. The logic is checked by `cargo test`.
 fn selftest() -> Res<String> {
-    for file in ["index.html", "programs.css", "studio.css", "programs.js", "studio.js", "disks.js", "tools.js", "tweaks.js", "look.js", "icon.png", "scenes/0.png", "weather/landscapes.png", "weather/banks.png",
+    for file in ["index.html", "programs.css", "studio.css", "programs.js", "studio.js", "disks.js", "tools.js", "tweaks.js", "look.js", "gpu.js", "icon.png", "scenes/0.png", "weather/landscapes.png", "weather/banks.png",
         "weather/winter.png"] {
         if !folder().join("wwwroot").join(file).is_file() {
             return Err(format!("selftest: нет файла wwwroot/{file}"));
@@ -152,12 +154,12 @@ fn startup_folders() -> Value {
     json!([known(&FOLDERID_Startup), known(&FOLDERID_CommonStartup)])
 }
 
-/// False when it still runs after half a minute.
-fn wait_for_exit(process: u32) -> bool {
+/// False when it still runs after so many ms.
+fn wait_for_exit(process: u32, ms: u32) -> bool {
     unsafe {
         let Ok(process) = OpenProcess(PROCESS_SYNCHRONIZE, false, process) else { return true };
         let process = Owned::new(process);
-        WaitForSingleObject(*process, 30_000) == WAIT_OBJECT_0
+        WaitForSingleObject(*process, ms) == WAIT_OBJECT_0
     }
 }
 
@@ -195,6 +197,7 @@ fn start(admin: bool, hidden: bool, restart: bool) -> i32 {
         if !hidden {
             web::load(); // starts while the hardware is looked for
         }
+        let _ = crate::shared::LISTENER.set(|text, done, total| web::working(text, done, total, false));
         App::start(admin);
         window::tray(NIM_ADD, None);
         std::thread::spawn(move || loop {

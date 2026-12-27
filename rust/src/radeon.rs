@@ -11,31 +11,31 @@ use windows::Win32::System::Memory::{LPTR, LocalAlloc};
 use windows::Win32::System::Threading::GetCurrentProcess;
 use windows::core::{PCSTR, w};
 
-// Everything that is asked of a card. All of it only reads: never add a function that sets anything.
-const FAMILY: &CStr = c"ADL2_GcnAsicInfo_Get";
+// Everything that is asked of a card. All of it only reads: what sets something is in radeon_tuning.rs alone.
+pub(crate) const FAMILY: &CStr = c"ADL2_GcnAsicInfo_Get";
 const MEMORY: &CStr = c"ADL2_Adapter_MemoryInfoX4_Get";
 const MEMORY_USED: &CStr = c"ADL2_Adapter_DedicatedVRAMUsage_Get";
-const TEMPERATURE: &CStr = c"ADL2_Overdrive5_Temperature_Get";
+pub(crate) const TEMPERATURE: &CStr = c"ADL2_Overdrive5_Temperature_Get";
 const FAN: &CStr = c"ADL2_Overdrive5_FanSpeed_Get";
-const ACTIVITY: &CStr = c"ADL2_Overdrive5_CurrentActivity_Get";
-const POWER: &CStr = c"ADL2_Overdrive6_CurrentPower_Get";
+pub(crate) const ACTIVITY: &CStr = c"ADL2_Overdrive5_CurrentActivity_Get";
+pub(crate) const POWER: &CStr = c"ADL2_Overdrive6_CurrentPower_Get";
 const TEMPERATURES: &CStr = c"ADL2_OverdriveN_Temperature_Get";
 const LOGGED: &CStr = c"ADL2_Adapter_PMLog_Support_Get";
-const SENSORS: &CStr = c"ADL2_New_QueryPMLogData_Get";
+pub(crate) const SENSORS: &CStr = c"ADL2_New_QueryPMLogData_Get";
 
 const VEGA: i32 = 141; // the first family whose driver keeps a log
 const NAVI_3: i32 = 145; // RX 7000
 /// Graphics inside a processor.
-const INTEGRATED: [i32; 7] = [142, 144, 146, 148, 149, 150, 151];
+pub(crate) const INTEGRATED: [i32; 7] = [142, 144, 146, 148, 149, 150, 151];
 
 /// Words of an ADLAdapterInfo.
 const INFO: usize = 393;
 /// Words for an answer, more than the largest structure (ADLPMLogDataOutput, 513) has.
-const ROOM: usize = 1024;
+pub(crate) const ROOM: usize = 1024;
 /// Words of an ADLPMLogData up to its reserve: version, rate, time in two, then 256 pairs of a sensor and its value.
 const LOG: usize = 4 + 512;
 
-trait Library {
+pub(crate) trait Library {
     /// An ADLAdapterInfo of every adapter: a card has one for each of its outputs.
     fn adapters(&self) -> Vec<Vec<u32>>;
     /// Whether the card has the Overdrive functions and of which version.
@@ -47,9 +47,9 @@ trait Library {
     fn stop(&self, adapter: i32, log: u32);
 }
 
-struct Adl {
+pub(crate) struct Adl {
     dll: usize, // an HMODULE is not allowed on other threads
-    context: usize,
+    pub context: usize,
 }
 
 unsafe extern "C" fn allocate(size: i32) -> *mut c_void {
@@ -57,7 +57,7 @@ unsafe extern "C" fn allocate(size: i32) -> *mut c_void {
 }
 
 impl Adl {
-    fn open() -> Option<Self> {
+    pub fn open() -> Option<Self> {
         let mut adl = Self { dll: library(w!("atiadlxx.dll"))?.0 as usize, context: 0 };
         type Create = unsafe extern "C" fn(unsafe extern "C" fn(i32) -> *mut c_void, i32, *mut usize) -> i32;
         const CONNECTED: i32 = 1;
@@ -69,7 +69,7 @@ impl Adl {
 
     /// # Safety
     /// `F` is the type of this function's pointer.
-    unsafe fn function<F: Copy>(&self, name: &CStr) -> Option<F> {
+    pub unsafe fn function<F: Copy>(&self, name: &CStr) -> Option<F> {
         unsafe { GetProcAddress(HMODULE(self.dll as *mut c_void), PCSTR(name.as_ptr().cast())) }.map(|f| unsafe { std::mem::transmute_copy(&f) })
     }
 }
@@ -175,7 +175,7 @@ struct Card {
 }
 
 /// Index of the adapter, its place on the PCI bus and its name. None: not of AMD.
-fn adapter(info: &[u32]) -> Option<(i32, [u32; 2], String)> {
+pub(crate) fn adapter(info: &[u32]) -> Option<(i32, [u32; 2], String)> {
     let text = |word: usize| {
         let bytes: Vec<u8> = info[word..word + 64].iter().flat_map(|v| v.to_le_bytes()).take_while(|&b| b != 0).collect();
         String::from_utf8_lossy(&bytes).trim().to_string()
