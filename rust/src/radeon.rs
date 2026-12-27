@@ -174,14 +174,20 @@ struct Card {
     hardware: Hardware,
 }
 
+/// Its hardware ID with the card in it.
+pub(crate) fn hardware_id(info: &[u32]) -> String {
+    text(info, 2).to_ascii_uppercase()
+}
+
+fn text(info: &[u32], word: usize) -> String {
+    let bytes: Vec<u8> = info[word..word + 64].iter().flat_map(|v| v.to_le_bytes()).take_while(|&b| b != 0).collect();
+    String::from_utf8_lossy(&bytes).trim().to_string()
+}
+
 /// Index of the adapter, its place on the PCI bus and its name. None: not of AMD.
 pub(crate) fn adapter(info: &[u32]) -> Option<(i32, [u32; 2], String)> {
-    let text = |word: usize| {
-        let bytes: Vec<u8> = info[word..word + 64].iter().flat_map(|v| v.to_le_bytes()).take_while(|&b| b != 0).collect();
-        String::from_utf8_lossy(&bytes).trim().to_string()
-    };
-    let name = text(70);
-    text(2).to_ascii_uppercase().contains("PCI_VEN_1002").then(|| (info[1] as i32, [info[66], info[67]], if name.is_empty() { "AMD Radeon".into() } else { name }))
+    let name = text(info, 70);
+    hardware_id(info).contains("PCI_VEN_1002").then(|| (info[1] as i32, [info[66], info[67]], if name.is_empty() { "AMD Radeon".into() } else { name }))
 }
 
 impl Card {

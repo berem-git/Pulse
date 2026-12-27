@@ -1,7 +1,7 @@
 //! Settings of Radeon cards: the only place that writes to them. RX 400, 500 and Vega have a table of clocks and voltages (Overdrive N),
 //! Radeon VII, RX 5000 and newer a list of numbered settings (Overdrive 8). Structures and numbers are those of AMD's display-library.
 //! Not yet checked on a real card. The voltage only goes down from the factory one.
-use crate::radeon::{ACTIVITY, Adl, FAMILY, INTEGRATED, Library, POWER, ROOM, SENSORS, TEMPERATURE, adapter};
+use crate::radeon::{ACTIVITY, Adl, FAMILY, INTEGRATED, Library, POWER, ROOM, SENSORS, TEMPERATURE, adapter, hardware_id};
 use crate::shared::Res;
 use crate::tuning::{Card, Limits, State};
 use serde_json::{Value, json};
@@ -25,6 +25,7 @@ const SETTINGS_SET: &CStr = c"ADL2_Overdrive8_Setting_Set";
 
 /// What the driver answers about one card.
 trait Driver {
+    fn hardware_id(&self) -> String;
     fn ask(&self, function: &CStr, part: Option<i32>, data: &mut Words) -> bool;
     /// Every write goes through here. The answer is ADL's status, 0 is good.
     fn tell(&self, function: &CStr, data: &mut Words) -> i32;
@@ -35,6 +36,7 @@ trait Driver {
 struct Amd {
     adl: Adl,
     adapter: i32,
+    id: String,
 }
 
 /// Takes over a list the driver has made with the memory function it was given.
@@ -50,6 +52,10 @@ unsafe fn take<T: Copy>(list: *mut T, count: i32) -> Vec<T> {
 }
 
 impl Driver for Amd {
+    fn hardware_id(&self) -> String {
+        self.id.clone()
+    }
+
     fn ask(&self, function: &CStr, part: Option<i32>, data: &mut Words) -> bool {
         self.adl.ask(function, self.adapter, part, data)
     }
@@ -94,12 +100,12 @@ impl Driver for Amd {
 
 /// None: there is no Radeon to drive. The graphics inside a Ryzen are left alone.
 pub fn open() -> Option<Res<Box<dyn Card>>> {
-    let list: Vec<_> = Adl::open()?.adapters().iter().filter_map(|info| adapter(info)).collect();
+    let list: Vec<_> = Adl::open()?.adapters().iter().filter_map(|info| Some((adapter(info)?, hardware_id(info)))).collect();
     let mut answer = None;
     // A card has an adapter for each of its outputs, not all of them answer.
     // shortcut: only the first card, until somebody with two of them asks for more
-    for (adapter, _, name) in list {
-        let driver = Amd { adl: Adl::open()?, adapter };
+    for ((adapter, _, name), id) in list {
+        let driver = Amd { adl: Adl::open()?, adapter, id };
         let mut info = [0; ROOM];
         if !driver.ask(FAMILY, None, &mut info) || INTEGRATED.contains(&(info[3] as i32)) {
             continue;
@@ -188,6 +194,7 @@ impl<D: Driver> Numbered<D> {
         let limits = Limits {
             core: part(CLOCK_LIMITS | CLOCK_POINTS, MOST),
             memory: part(MEMORY_MOST, MEMORY),
+            core_clock: card.factory[MOST][3], // 0 on RX 9000: there it is an offset itself
             memory_clock: card.factory[MEMORY][3],
             power: if power == [0; 2] { [0; 3] } else { [100 + power[0], 100, 100 + power[1]].map(|p| p.max(1) as u32 * 1000) },
             fan: (abilities & FAN_CURVE != 0 && speed[1] >= 0 && speed[2] > speed[1]).then_some([speed[1] as u32, speed[2].min(100) as u32]),
@@ -259,6 +266,10 @@ impl<D: Driver> Numbered<D> {
 impl<D: Driver> Card for Numbered<D> {
     fn name(&self) -> &str {
         &self.name
+    }
+
+    fn pci(&self) -> String {
+        self.driver.hardware_id()
     }
 
     fn limits(&self) -> &Limits {
@@ -392,6 +403,7 @@ impl<D: Driver> Table<D> {
         card.limits = Limits {
             core: range(1, CORE_RANGE, core[0]).map(|v| v / 100),
             memory: range(1 << 1, MEMORY_RANGE, memory[0]).map(|v| v / 100),
+            core_clock: core[0] / 100,
             memory_clock: memory[0] / 100,
             power: if info[1] & 1 << 9 != 0 && power[0] < power[1] { [100 + power[0] - power[2], 100, 100 + power[1] - power[2]].map(|p| p.max(1) as u32 * 1000) } else { [0; 3] },
             fan,
@@ -440,6 +452,10 @@ fn moved(levels: &[Level], clock: i32) -> Vec<Level> {
 impl<D: Driver> Card for Table<D> {
     fn name(&self) -> &str {
         &self.name
+    }
+
+    fn pci(&self) -> String {
+        self.driver.hardware_id()
     }
 
     fn limits(&self) -> &Limits {
@@ -548,6 +564,7 @@ mod tests {
     const VOLTS: [i32; 2] = [750, 1200];
 
     impl Driver for Fake {
+        fn hardware_id(&self) -> String { String::new() }
         fn ask(&self, function: &CStr, _: Option<i32>, data: &mut Words) -> bool {
             let pc = self.0.borrow();
             let table = |at: usize, data: &mut Words| {

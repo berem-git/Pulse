@@ -62,7 +62,10 @@
   nav button:hover { background: rgba(255, 255, 255, .025); color: var(--text); }
   nav button.on { background: linear-gradient(90deg, rgba(166, 77, 255, .16), rgba(166, 77, 255, .03)); color: var(--text); }
   nav button.on::before { content: ""; position: absolute; left: 7px; top: 12px; bottom: 12px; width: 3px; border-radius: 3px; background: var(--accent); }
-  .gauge { margin-top: auto; display: grid; place-items: center; padding: 18px 0 6px; position: relative; }
+  .gauge { margin-top: auto; display: grid; padding: 18px 0 6px; position: relative; }
+  /* On the line of the icons above. */
+  .gauge > .pill, .gauge > .autorun, .gauge > .backup { padding: 0 12px 0 20px; }
+  .gauge > .pill { margin: 8px 0 0; background: none; font-weight: 600; }
   .pill { margin: 8px auto 0; font-size: 12px; padding: 5px 12px; border-radius: 99px; background: var(--panel); color: var(--muted); }
   .pill.ok::before, .pill.bad::before { content: "●"; margin-right: 6px; }
   .pill.ok::before { color: var(--ok); }
@@ -392,6 +395,7 @@
     </div>
     <div class="navGroup">
       <button data-page="gpu"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"><path d="M3 4v16M3 7h16a2 2 0 0 1 2 2v6a2 2 0 0 1-2 2H3M7 17v3h7v-3"/><circle cx="9" cy="12" r="2.2"/><circle cx="16" cy="12" r="2.2"/></svg>Видеокарта</button>
+      <button data-page="processor"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" stroke-linecap="round"><rect x="6" y="6" width="12" height="12" rx="2"/><rect x="10" y="10" width="4" height="4" rx=".8"/><path d="M9 6V3M15 6V3M9 21v-3M15 21v-3M6 9H3M6 15H3M21 9h-3M21 15h-3"/></svg>Процессор</button>
       <button data-page="programs">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><rect x="2" y="4" width="20" height="16" rx="3"/><path d="M2 8h20M10 11v6l5-3z"/></svg>
       Программы</button>
@@ -472,28 +476,43 @@
   </section>
 
   <section id="gpu" class="utility">
-    <header class="page"><div><h1>Видеокарта</h1><p>Напряжение, частоты, мощность и кулеры карты.</p></div>
-      <label class="gpuMain">Управлять из Pulse<button type="button" id="gpuSwitch" class="switch" role="switch" aria-checked="false"></button></label></header>
-    <div class="card entries" id="gpuTop">
+    <header class="page"><div><h1>Видеокарта</h1><p>Выберите профиль и нажмите «Применить».</p></div></header>
+    <div class="card" id="gpuTop">
       <h3 id="gpuCard">Видеокарта</h3><p id="gpuWho" role="status">Читаю карту…</p>
+      <div id="gpuLive"></div>
     </div>
+    <div id="gpuMenu" class="popMenu" popover><strong></strong><button class="danger">Удалить</button></div>
     <div id="gpuRest" hidden>
-      <div class="card entries" id="gpuTrial" hidden><p id="gpuTrialText" role="status"></p><button class="primary" id="gpuKeep">Оставить</button><button class="ghost" id="gpuBack">Вернуть</button></div>
-      <div class="card entries"><div id="gpuLive"></div>
-        <div class="toolRow"><div><b>Кому отдать приоритет</b><small>Кто управляет картой, если вместе с Pulse открыт MSI Afterburner, NV-UV или AMD Adrenalin.</small></div>
-          <div class="seg" id="gpuFirst"><button id="gpuOther" data-v="other">Другая программа</button><button data-v="pulse">Pulse</button></div></div></div>
       <div id="gpuProfiles"></div>
-      <h3>Своя настройка</h3>
-      <div class="card entries" id="gpuEditor">
+      <details class="card" id="gpuEditor">
+        <summary><b>Настроить вручную</b><small id="gpuEditorOf"></small></summary>
         <div id="gpuGraphBox"><svg id="gpuGraph" class="curve" role="img" aria-label="График: напряжение в мВ и частота в МГц"></svg>
           <div class="gpuLegend"><span class="stock">заводская</span><span class="now">сейчас на карте</span><span class="wish">этот профиль</span><small id="gpuGraphHint"></small></div></div>
         <div id="gpuLines"></div>
-        <div id="gpuFans"><div class="toolRow"><div><b>Кулеры видеокарты</b><small>Точки можно двигать. Двойной щелчок добавляет или убирает точку.</small></div>
-          <div class="seg" id="gpuFanMode"><button data-v="driver">Драйвер</button><button data-v="curve">Кривая</button></div></div>
+        <div id="gpuFans"><div class="toolRow"><div><b>Кулеры видеокарты</b><small id="gpuFanHint">Точки можно двигать. Двойной щелчок добавляет или убирает точку.</small></div>
+          <div class="seg" id="gpuFanMode"><button data-v="driver">Авто</button><button data-v="curve">Своя кривая</button></div></div>
           <svg id="gpuFanCurve" class="curve" viewBox="0 0 400 180" preserveAspectRatio="none"></svg><small id="gpuFanText"></small></div>
-        <div class="studioLine gpuSave"><input class="inp" id="gpuName" maxlength="40" aria-label="Имя профиля" placeholder="Имя профиля"><button class="primary" id="gpuTry"></button><button class="ghost" id="gpuCopy" title="Сохранить профилем то, что сейчас стоит на карте">Запомнить с карты</button><button class="ghost" id="gpuDelete" hidden>Удалить</button></div>
-        <p class="diskNote">Каждый чип держит своё напряжение. Если игра вылетает или мигает экран, возьмите профиль помягче. Выше заводского напряжения Pulse не поднимает.</p>
-      </div>
+        <label class="gpuLine gpuNameLine"><span>Имя профиля</span><input class="inp" id="gpuName" maxlength="40"></label>
+        <div class="gpuExport" id="gpuExportBox"><b id="gpuExportTitle"></b><div id="gpuSlots" role="group" aria-labelledby="gpuExportTitle"></div><button class="ghost" id="gpuExport"></button><small id="gpuExportHint"></small></div>
+        <p class="diskNote">Если игра вылетает или мигает экран, возьмите профиль помягче. Если экран погас, выключите компьютер кнопкой питания: после такого сбоя Pulse не включит профиль сам. Выше заводского напряжения Pulse не поднимает.</p>
+      </details>
+      <div class="card entries"><div class="toolRow"><div><b>Кто управляет картой</b><small id="gpuModeHint"></small></div>
+        <div class="seg" id="gpuMode"><button data-v="off">Выключено</button><button data-v="yield">Уступать другим</button><button data-v="first">Pulse главный</button></div></div></div>
+      <div class="card entries" id="gpuChanged" hidden><p id="gpuChangedText" role="status"></p><button class="ghost" id="gpuReset">Сбросить</button><button class="primary" id="gpuApply">Применить</button></div>
+    </div>
+  </section>
+  <section id="processor" class="utility">
+    <header class="page"><div><h1>Процессор</h1><p>Меньше мощность, частота и напряжение — холоднее и тише.</p></div></header>
+    <div class="card" id="cpuTop">
+      <h3 id="cpuName">Процессор</h3><p id="cpuWho" role="status">Читаю процессор…</p>
+      <div id="cpuLive"></div>
+    </div>
+    <div id="cpuRest" hidden>
+      <div class="card entries" id="cpuPower"><div class="toolRow"><div><b>Мощность</b><small>Сколько ватт процессор может потреблять долго и в коротком рывке.</small></div></div><div></div></div>
+      <div class="card entries" id="cpuRatios"><div class="toolRow"><div><b>Частота ядер</b><small>Множитель, выше которого ядра не пойдут: 50 — это 5000 МГц.</small></div></div><div></div></div>
+      <div class="card entries" id="cpuVolts"><div class="toolRow"><div><b>Андервольт</b><small>Меньше напряжение — холоднее при той же частоте. Слишком низкое даёт зависания и перезагрузки: снижайте по 10 мВ и проверяйте.</small></div></div><div></div></div>
+      <p class="diskNote">Мощность и частоту Pulse только снижает, напряжение не поднимает выше заводского. Когда Pulse закрыт, действуют настройки BIOS. <button class="lookLink" id="cpuBios">Вернуть как в BIOS</button></p>
+      <div class="card entries" id="cpuChanged" hidden><p role="status">Настройки изменены, процессор их ещё не получил.</p><button class="ghost" id="cpuReset">Сбросить</button><button class="primary" id="cpuApply">Применить</button></div>
     </div>
   </section>
   <section id="lcd">
@@ -663,7 +682,7 @@
       <div class="infoCards" id="healthData"></div></details>
     <div id="volumes"></div>
     <div class="diskMeta"><span id="diskStatus" role="status"></span><button class="ghost" id="diskStop" hidden>Остановить</button></div>
-    <div id="diskMenu" popover>
+    <div id="diskMenu" class="popMenu" popover>
       <strong></strong>
       <button data-action="show">Показать в Проводнике</button>
       <button data-action="copy">Копировать путь</button>
@@ -1027,12 +1046,16 @@ function pumpCard(f) {
 // `on`: paint(pts) after every change, send() when one is finished, now() the temperature and speed to show or null.
 function curveEditor(svg, pts, on) {
   // curve editor: x = 20..100 °C, y = 0..100 %
-  const W = 400, H = 180, L = 30, R = 10, T = 12, B = 22;
+  // Drawn in the pixels of the page: a stretched picture has flat points and letters.
+  let W = 400;
+  const H = 180, L = 30, R = 10, T = 12, B = 22;
   const X = t => L + (Math.min(Math.max(t, 20), 100) - 20) / 80 * (W - L - R), Y = p => T + (1 - p / 100) * (H - T - B);
   const fromX = x => 20 + (x - L) / (W - L - R) * 80, fromY = y => (1 - (y - T) / (H - T - B)) * 100;
   const local = e => { const r = svg.getBoundingClientRect(); return [(e.clientX - r.left) / r.width * W, (e.clientY - r.top) / r.height * H]; };
   const gid = "g" + Math.random().toString(36).slice(2);
   function paint() {
+    W = svg.clientWidth || W;
+    svg.setAttribute("viewBox", `0 0 ${W} ${H}`);
     const xs = [[20, pts[0][1]], ...pts, [100, pts[pts.length - 1][1]]];
     const line = xs.map(([t, p]) => `${X(t)},${Y(p)}`).join(" ");
     let g = `<defs><linearGradient id="${gid}" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#a64dff" stop-opacity=".45"/><stop offset="1" stop-color="#a64dff" stop-opacity="0"/></linearGradient>
@@ -1091,6 +1114,7 @@ function curveEditor(svg, pts, on) {
     paint(); on.send();
   });
   paint();
+  new ResizeObserver(() => { if (svg.clientWidth && svg.clientWidth !== W) paint(); }).observe(svg);
   return { get pts() { return pts; }, set(next) { pts = next; paint(); }, paintNow };
 }
 
@@ -1543,6 +1567,7 @@ if (!window.chrome?.webview) {
 <script src="tweaks.js"></script>
 <script src="look.js"></script>
 <script src="gpu.js"></script>
+<script src="limits.js"></script>
 <script src="updates.js"></script>
 <script>post({ type: "ready" });</script>
 </body>

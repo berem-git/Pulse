@@ -120,6 +120,8 @@
     "Память":{"Загрузка":"Загрузка","Частота":"Частота","Температура DIMMA1":"DIMMA1","Температура DIMMA2":"DIMMA2","Температура DIMMB1":"DIMMB1","Температура DIMMB2":"DIMMB2"},
     "Плата":{"Мосфеты (VRM)":"Мосфеты","Чипсет":"Чипсет","Сокет":"Сокет","Плата":"Плата"}
   };
+  // The other ones on the page of a device.
+  const shortNames={"Мощность только ядер":"Мощность ядер","Напряжение ядра":"Напряжение","Заполнение видеопамяти":"Заполнение","Контроллер памяти (VDD2)":"VDD2","Напряжение ядер (Vcore)":"Vcore"};
   // Set in the BIOS: they do not move, so a minimum and a maximum would only repeat them.
   const fixedRows=["Лимит PL1","Лимит PL2","Лимит тока (IccMax)","Офсет ядер"];
   // Not shown at the user's wish; RivaTuner still gets them.
@@ -129,30 +131,27 @@
   const number=text=>text.replace(/ \D+$/,""),range=r=>r.min===r.max?r.max:number(r.min)+" – "+r.max;
   let monitorView="Обзор",lastMonitor;
   const openFolds=new Set();
-  function figure(r){
-    const b=node("b",r.value),n=parseFloat(r.value);
-    if(r.value.endsWith("°C") && n>=70)b.className=n>=85?"hot":"warm";
-    return b;
+  // Where a temperature turns red, yellow is ten degrees earlier; the others at 85.
+  const hotAt={"Hot Spot":100,"Видеопамять":95,"Мосфеты (VRM)":100};
+  function bar(r){
+    const n=parseFloat(r.value.replace(",",".")),heat=r.value.endsWith("°C"),hot=hotAt[r.from||r.title]||85;
+    if(!heat&&!r.top&&!r.value.endsWith("%"))return [];
+    const i=node("i");
+    i.style.setProperty("--p",Math.min(Math.max(heat?(n-20)/(hot-10)*100:r.top?n/r.top*100:n||0,0),100)+"%");
+    i.className=!heat?"load":n>=hot?"bad":n>=hot-10?"warn":"";
+    return [i];
   }
-  function tiles(rows,cls){
-    const host=node("div","","tiles "+cls);
+  // «cls»: "" with the minimum and maximum, "main" with them in the tooltip, "fixed" without.
+  function tiles(rows,cls=""){
+    const host=node("div","","tiles "+cls),n=rows.length;
+    // Full rows on a wide page and on a narrow one.
+    host.style.setProperty("--wide",n<=8?n:Math.min(Math.ceil(n/2),8));host.style.setProperty("--narrow",n<=4?n:n<=8?Math.ceil(n/2):4);
     for(const r of rows){
       const tile=node("div");
-      tile.append(node("small",r.title),figure(r));
-      if(cls!=="fixed")tile.title="мин – макс: "+range(r);
+      tile.append(node("small",r.title),node("b",r.value),...(cls==="fixed"?[]:bar(r)));
+      tile.title=cls==="main"?"мин – макс: "+range(r):r.from||r.title;
+      if(!cls)tile.append(node("em",r.min===r.max?"":range(r)));
       host.append(tile);
-    }
-    return host;
-  }
-  function lines(rows,plain){
-    const host=node("div","",plain?"lines plain":"lines"),head=node("div","","head");
-    for(const title of ["","Сейчас","Мин","Макс"])head.append(node("small",title));
-    if(!plain)host.append(head);
-    for(const r of rows){
-      const line=node("div");
-      line.append(node("span",r.title),figure(r));
-      if(!plain)line.append(node("i",r.min),node("i",r.max));
-      host.append(line);
     }
     return host;
   }
@@ -174,36 +173,54 @@
       return found.length&&found.every(r=>r.value===found[0].value)?[{...found[0],title}]:found;
     }).concat(timings.filter(r=>r.title==="VDDQ TX"));
     const memory={view:"Память",name:slots.map(g=>g.name).join(" + "),folds:[],all:[],rows:[...own("загрузка"),...clock,...slots.flatMap(g=>g.rows.filter(r=>r.title==="Температура").map(r=>({...r,title:"Температура "+g.name})))],
-      settings:[{title:"Тайминги",rows:timings.filter(r=>r.title!=="Частота"&&r.title!=="VDDQ TX")},{title:"Заданные напряжения",rows:volts}]};
+      settings:[{title:"Тайминги",rows:timings.filter(r=>!r.fold&&r.title!=="Частота"&&r.title!=="VDDQ TX")},...[...new Set(timings.map(r=>r.fold))].filter(Boolean).map(title=>({title,rows:timings.filter(r=>r.fold===title)})),{title:"Заданные напряжения",rows:volts}]};
     // The board's chip measures Vcore, but it is looked for next to the VID.
     const processors=simple("Процессор","Процессор"),vcore=of("Материнская плата").flatMap(g=>g.rows.filter(r=>r.title==="Напряжение ядер (Vcore)")).slice(0,1);
     for(const d of processors){const at=d.rows.findIndex(r=>r.title==="Запрошенное напряжение (VID)");d.rows.splice(at<0?d.rows.length:at,0,...vcore);d.errors=of("Ошибки Windows").flatMap(g=>g.rows)}
     return [...processors,...simple("Видеокарта","Видеокарта"),...(memory.rows.length?[memory]:[]),...simple("Материнская плата","Плата")];
   }
+  const mainOf=d=>Object.entries(mainRows[d.view]).flatMap(([from,title])=>d.rows.filter(r=>r.title===from).map(r=>({...r,title,from})));
+  const devicesOf=groups=>monitorDevices(groups.map(g=>{const [kind,...name]=g.title.split(" · ");return {...g,kind,name:name.join(" · ")}}));
   function overview(devices){
     const cards=devices.map(d=>{
-      const main=Object.entries(mainRows[d.view]).flatMap(([from,title])=>d.rows.filter(r=>r.title===from).map(r=>({...r,title})));
-      return monitorCard(d.view,node("p",d.name),tiles(main,"big"));
+      return monitorCard(d.view,node("p",d.name),tiles(mainOf(d),"main"));
     });
     for(const card of cards){
       const more=node("button","Подробнее ›");
       more.dataset.view=card.querySelector("h3").textContent;card.querySelector("h3").after(more);
     }
-    return stack("pair",...cards);
+    return stack("device",...cards);
   }
+  // The same tiles for «Процессор».
+  window.mainTiles=(groups,view)=>{
+    const d=devicesOf(groups).find(d=>d.view===view);
+    return d&&{name:d.name,tiles:tiles([...mainOf(d),...d.settings.flatMap(s=>s.rows.filter(r=>r.title==="Офсет ядер").map(r=>({...r,title:"Офсет"})))],"main")};
+  };
   function devicePage(d){
-    const is=(...units)=>r=>units.some(u=>r.value.endsWith(u)||r.max.endsWith(u)),fan=is("об/мин"),power=is("МГц","В","Вт"),heat=is("°C"),section=(title,rows,plain)=>rows.length?[monitorCard(title,lines(rows,plain))]:[];
-    const settings=d.settings.filter(s=>s.rows.length).map(s=>monitorCard(s.title,tiles(s.rows,"fixed"))),live=d.view==="Память",board=d.view==="Плата";
-    const left=live?[...section("Показания",d.rows.filter(r=>!heat(r)),true),...section("Температуры",d.rows.filter(heat).map(r=>({...r,title:r.title.replace("Температура ","")})))]:[...section(board?"Температуры":"Температура и загрузка",d.rows.filter(r=>!fan(r)&&!power(r))),...section("Кулеры",d.rows.filter(fan))];
-    const right=[...(live?[]:section(board?"Напряжения":"Частоты и питание",d.rows.filter(power))),...settings,...section("Аппаратные ошибки Windows (WHEA)",d.errors||[])];
+    const is=unit=>r=>r.value.endsWith(unit)||r.max.endsWith(unit),fan=is("об/мин"),heat=is("°C"),short=mainRows[d.view];
+    const rows=d.rows.map(r=>({...r,from:r.title,title:short[r.title]||shortNames[r.title]||r.title}));
+    const section=(title,rows)=>rows.length?[monitorCard(title,tiles(rows))]:[];
     const page=node("div","","device");
-    if(d.name)page.append(node("p",d.name));
+    if(d.view==="Плата"){
+      page.append(node("p",d.name),...section("Температуры",rows.filter(heat)),...section("Кулеры",rows.filter(fan)),...section("Напряжения",rows.filter(r=>!heat(r)&&!fan(r))));
+      return page;
+    }
+    // In the order of the overview, what it does not have goes last.
+    const place=r=>{const at=Object.keys(short).indexOf(r.from);return at<0?99:at};
+    page.append(monitorCard(d.view,node("p",d.name),tiles(rows.sort((a,b)=>place(a)-place(b)))));
+    const small=[...d.settings,{title:"Ошибки железа (WHEA)",rows:d.errors||[]}].filter(s=>s.rows.length).map(s=>{
+      const card=monitorCard(s.title,tiles(s.rows,"fixed"));
+      card.style.flex=s.rows.length+" 1 "+Math.max(s.rows.length*125,260)+"px";
+      return card;
+    });
+    if(small.length)page.append(stack("row",...small));
     const folds=shownFolds.flatMap(title=>d.folds.filter(f=>f.title===title));
     if(folds.length){
       const card=monitorCard("Частота по ядрам");
       for(const {title,value} of folds){
-        const list=lines(d.all.filter(r=>r.fold===title).map(r=>({...r,title:r.title.replace(/^([PE])-core /,"$1-ядро ").replace(/^Core /,"Ядро ")})));
-        list.classList.add("compact");
+        // The bar of a core: how far it is from the fastest clock any core of its kind, P or E, has had. The reasons are words, their bar is none.
+        const own=d.all.filter(r=>r.fold===title),top=kind=>Math.max(...own.filter(r=>r.title[0]===kind).map(r=>parseFloat(r.max)))||0;
+        const list=tiles(own.map(r=>({...r,top:top(r.title[0]),title:r.title.replace(/^([PE])-core /,"$1-ядро ").replace(/^Core /,"Ядро ")})));
         if(title==="Частота по ядрам"){card.append(list);continue}
         const more=node("details"),summary=node("summary",title);
         summary.append(node("b",value));
@@ -211,10 +228,8 @@
         more.append(summary,list);
         card.append(more);
       }
-      // The long per-core list has the left column to itself.
-      right.unshift(...left.splice(0));left.push(card);
+      page.append(card);
     }
-    page.append(stack("pair",stack("column",...left),stack("column",...right)));
     return page;
   }
   function renderMonitor(m){
@@ -224,19 +239,20 @@
     if(status.textContent!==m.status)status.textContent=m.status;
     status.className="monitorOnly "+(m.sharing?"live":m.on?"wait":"");
     if(!m.groups.length){monitorHost.textContent="Чтение датчиков…";return}
-    const devices=monitorDevices(m.groups.map(g=>{const [kind,...name]=g.title.split(" · ");return {...g,kind,name:name.join(" · ")}}));
+    const devices=devicesOf(m.groups);
     const shown=devices.filter(d=>d.view===monitorView),fresh=node("div");
     if(monitorView==="Обзор")fresh.append(overview(devices));
     else fresh.append(...shown.map(devicePage));
     if(!fresh.querySelector(".card"))fresh.textContent="Чтение датчиков…";
     // Same rows: change only what differs, so a text selection and opened lists survive.
-    const names=host=>[...host.querySelectorAll("h3,small,span,summary")].map(n=>n.firstChild?.data).join("|"),old=monitorHost.firstElementChild;
+    const names=host=>[...host.querySelectorAll("h3,small,span,summary")].map(n=>n.firstChild?.data).join("|")+host.querySelectorAll("i").length,old=monitorHost.firstElementChild;
     if(old && old.dataset.view===monitorView && names(old)===names(fresh)){
-      const now=fresh.querySelectorAll("b,i,.tiles>div");
-      old.querySelectorAll("b,i,.tiles>div").forEach((n,i)=>{
+      const now=fresh.querySelectorAll("b,i,em,.tiles>div");
+      old.querySelectorAll("b,i,em,.tiles>div").forEach((n,i)=>{
         if(n.tagName==="DIV"){n.title=now[i].title;return}
         if(n.textContent!==now[i].textContent)n.textContent=now[i].textContent;
         n.className=now[i].className;
+        if(n.tagName==="I")n.style.cssText=now[i].style.cssText;
       });
       return;
     }

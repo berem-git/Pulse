@@ -121,41 +121,22 @@ aside { overflow-y:auto; scrollbar-width:thin; scrollbar-color:#474354 transpare
 #systemInfo:not(.monitoring) #monitorViews {display:none}
 #monitorData {container-type:inline-size;font-size:14px;font-variant-numeric:tabular-nums;user-select:text;cursor:text}
 #monitorData ::selection {background:#7245b4;color:white}
-#monitorData .pair {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px;align-items:start}
-#monitorData .column,#monitorData .device {display:grid;gap:16px;min-width:0}
+#monitorData .device {display:grid;gap:16px;min-width:0}
 #monitorData .card {position:relative;padding:20px 22px}
-#monitorData h3 {margin-bottom:14px;font-size:16px;color:#d3b3fc}
-#monitorData p {color:var(--muted)}
-#monitorData .card>p {margin:-10px 0 14px;font-size:13px}
+#monitorData h3 {margin:0;font-size:18px}
+#monitorData p {margin:4px 0 0;color:var(--muted);font-size:13px}
 #monitorData .card>button {position:absolute;top:16px;right:16px;padding:6px 8px;border-radius:8px;font-size:13px;color:var(--muted)}
 #monitorData .card>button:hover {color:var(--text);background:rgba(255,255,255,.05)}
-#monitorData b {font-weight:600;color:var(--text);white-space:nowrap}
-#monitorData b.warm {color:var(--warn)}
-#monitorData b.hot {color:var(--bad)}
-.tiles {display:grid;gap:18px 14px}
-.tiles>div {display:grid;gap:2px;min-width:0}
-.tiles small {overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:12px;color:var(--muted)}
-.tiles.big {grid-template-columns:repeat(4,minmax(0,1fr))}
-.tiles.big b {font-size:20px;line-height:1.3;letter-spacing:-.3px}
-.tiles.fixed {grid-template-columns:repeat(5,minmax(0,1fr))}
-.column .tiles.fixed {grid-template-columns:repeat(3,minmax(0,1fr))}
-.tiles.fixed b {font-size:15px}
-.lines>div {display:grid;grid-template-columns:minmax(0,1fr) 104px 92px 92px;gap:8px;align-items:baseline;padding:9px 0}
-.lines>div+div {border-top:1px solid var(--line)}
-.lines.plain>div {grid-template-columns:minmax(0,1fr) auto}
-.lines .head {padding:0 0 6px}
-.lines small {font-size:12px;color:var(--muted);text-align:right}
-.lines b,.lines i {text-align:right;font-style:normal;white-space:nowrap}
-.lines i {color:var(--muted)}
-#monitorData summary {cursor:pointer;padding:12px 0;border-top:1px solid var(--line)}
+#monitorData .row {display:flex;flex-wrap:wrap;gap:16px}
+#monitorData .tiles {margin-top:16px}
+#monitorData .tiles:not(.fixed) {grid-template-columns:repeat(var(--wide),minmax(0,1fr))}
+@container (max-width:1050px) {#monitorData .tiles:not(.fixed) {grid-template-columns:repeat(var(--narrow),minmax(0,1fr))}}
+.tiles em {display:block;min-height:16px;margin-top:6px;font-style:normal;font-size:12px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.tiles i+em {margin-top:7px}
+#monitorData details {margin-top:14px}
+#monitorData summary {cursor:pointer;padding:12px 0 0;border-top:1px solid var(--line)}
 #monitorData h3+details summary {border-top:0}
-#monitorData summary b {float:right}
-#monitorData details .lines {padding:4px 0 14px}
-.lines.compact>div:not(.head) {padding:6px 0}
-@container (max-width:860px) {
-  #monitorData .pair {grid-template-columns:minmax(0,1fr)}
-  .tiles.fixed {grid-template-columns:repeat(3,minmax(0,1fr))}
-}
+#monitorData summary b {float:right;font-weight:600}
 .infoCards .studioLine{font-size:13px;padding:7px 0;align-items:baseline}
 .infoCards b {text-align:right;font-weight:600;overflow-wrap:anywhere;max-width:68%}
 .infoCards .studioLine+.studioLine,.toolRow+.toolRow,.copyGroup+.copyGroup{border-top:1px solid var(--line)}
@@ -231,12 +212,12 @@ aside { overflow-y:auto; scrollbar-width:thin; scrollbar-color:#474354 transpare
 #disks header.page {gap:16px;flex-wrap:wrap}
 #diskScan,#diskRename .primary {padding:13px 20px;font-size:14px;white-space:nowrap}
 #diskScan:disabled {box-shadow:none;transform:none}
-#diskMenu,#diskRename {background:#181925;color:var(--text);border:1px solid #393b50;border-radius:15px;box-shadow:0 16px 52px #0008}
-#diskMenu {position:fixed;inset:auto;margin:0;width:245px;padding:6px}
-#diskMenu strong {display:block;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;font-size:12px;color:#aaaec6;border-bottom:1px solid var(--line);padding:8px 10px 11px;margin-bottom:4px}
-#diskMenu button {display:block;text-align:left;width:100%;padding:10px;border-radius:9px;font-size:14px}
-#diskMenu button:hover,#diskMenu button:focus-visible,.diskRow button:last-child:hover {background:#ffffff0d}
-#diskMenu [data-action=recycle] {color:#ff8298}
+.popMenu,#diskRename {background:#181925;color:var(--text);border:1px solid #393b50;border-radius:15px;box-shadow:0 16px 52px #0008}
+.popMenu {position:fixed;inset:auto;margin:0;width:245px;padding:6px}
+.popMenu strong {display:block;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;font-size:12px;color:#aaaec6;border-bottom:1px solid var(--line);padding:8px 10px 11px;margin-bottom:4px}
+.popMenu button {display:block;text-align:left;width:100%;padding:10px;border-radius:9px;font-size:14px}
+.popMenu button:hover,.popMenu button:focus-visible,.diskRow button:last-child:hover {background:#ffffff0d}
+#diskMenu [data-action=recycle],.popMenu .danger {color:#ff8298}
 .diskRow button:last-child {border-radius:8px;font-size:18px;line-height:1}
 #diskRename {width:min(440px,90vw);padding:22px;margin:auto}
 #diskRename::backdrop {background:#050510aa}
@@ -287,6 +268,7 @@ body.mini {grid-template-columns:72px 1fr}
 .mini #menuToggle {margin:0}
 .mini nav button {justify-content:center;gap:0;padding-inline:0;font-size:0}
 .mini nav button.on::before {left:0}
+.mini .gauge {justify-items:center}
 .mini .pill.bad {padding:5px 8px;font-size:0}
 .mini .pill.bad::before {margin:0;font-size:12px}
 .mini #release {padding:0;border:0}
@@ -359,27 +341,51 @@ body.mini {grid-template-columns:72px 1fr}
 #look label.toolRow{cursor:pointer}
 #lookStatus:empty{min-height:0;margin:0}
 #lookBody>.studioLine{margin-bottom:14px}
-.gpuMain{display:flex;align-items:center;gap:12px;color:var(--muted);font-weight:600;flex:none}
-#gpu .card{margin-bottom:16px}
-#gpu h3{font-size:16px;margin:6px 0 10px}
-#gpuTop h3{color:#d3b3fc;margin:0 0 4px}
-#gpuWho,#gpuTrial p{color:var(--muted);line-height:1.5}
-#gpuWho.bad{color:var(--warn)}
-#gpuTrial{display:flex;align-items:center;gap:12px;border-color:#a64dff;position:sticky;top:0;z-index:3;background:#241a38}
-#gpuTrial[hidden]{display:none}
-#gpuTrial p{flex:1;color:var(--text);font-variant-numeric:tabular-nums}
-#gpuLive{padding-top:10px;display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:14px;padding-bottom:14px}
-#gpuLive small,.gpuTile small{display:block;color:var(--muted);font-size:12px}
-#gpuLive b{font-size:18px;font-variant-numeric:tabular-nums}
-#gpu .toolRow .seg{flex:none}
-.gpuGrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(210px,1fr));gap:12px;margin-bottom:18px}
-.gpuTile{display:flex;flex-direction:column;justify-content:flex-start;text-align:left;padding:14px 16px;border-radius:14px;border:1px solid var(--line);background:var(--panel);transition:border-color .2s}
-.gpuTile:hover{border-color:#a64dff}
+#gpu .card,#processor .card{margin-bottom:16px}
+#gpuTop,#cpuTop{padding:20px 22px}
+#gpuTop h3,#cpuTop h3{font-size:20px;margin:0 0 4px}
+#gpuWho,#cpuWho{color:var(--muted);line-height:1.5}
+#gpuWho::before,#cpuWho::before{content:"";display:inline-block;width:8px;height:8px;border-radius:50%;margin-right:9px;background:var(--faint)}
+#gpuWho.ok::before,#cpuWho.ok::before{background:var(--ok)}
+#gpuWho.bad,#cpuWho.bad{color:var(--warn)}
+#gpuWho.bad::before,#cpuWho.bad::before{background:var(--warn)}
+#gpuLive,.tiles{display:grid;grid-template-columns:repeat(auto-fit,minmax(118px,1fr));gap:10px;margin-top:18px}
+#gpuLive:empty{display:none}
+#gpuLive>div,.tiles>div{min-width:0;padding:12px 14px;border-radius:12px;background:rgba(255,255,255,.03)}
+#gpuLive small,.tiles small{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--muted);font-size:12px}
+#gpuLive b,.tiles b{font-size:18px;white-space:nowrap;font-variant-numeric:tabular-nums}
+#gpuLive i,.tiles i{display:block;height:4px;border-radius:4px;margin-top:9px;background:linear-gradient(90deg,var(--ok) var(--p,0%),rgba(255,255,255,.08) 0)}
+#gpuLive i.warn,.tiles i.warn{background:linear-gradient(90deg,var(--warn) var(--p,0%),rgba(255,255,255,.08) 0)}
+.tiles i.load{background:linear-gradient(90deg,#a04bff var(--p,0%),rgba(255,255,255,.08) 0)}
+#gpuLive i.bad,.tiles i.bad{background:linear-gradient(90deg,var(--bad) var(--p,0%),rgba(255,255,255,.08) 0)}
+.gpuHead{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin:24px 0 12px;min-height:36px}
+.gpuHead h3{font-size:16px;margin-right:auto}
+.gpuHead .ghost{padding:8px 14px;font-size:13px}
+#gpuChanged,#cpuChanged{display:flex;align-items:center;gap:12px;border-color:#a64dff;position:sticky;bottom:-44px;z-index:3;background:#241a38}
+#gpuChanged[hidden],#cpuChanged[hidden]{display:none}
+#gpuChanged p,#cpuChanged p{flex:1;color:var(--text)}
+#gpu .toolRow .seg,#gpu .toolRow>.ghost{flex:none}
+.gpuGrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(max(200px,22%),1fr));gap:12px;margin-bottom:18px}
+.gpuTile{position:relative;display:flex;flex-direction:column;justify-content:flex-start;gap:4px;text-align:left;min-height:104px;padding:15px 16px;border-radius:14px;border:1px solid var(--line);background:var(--panel);transition:border-color .2s,background .2s}
+.gpuTile:hover{background:var(--panel-2)}
 .gpuTile:focus-visible{outline:2px solid #c497ff;outline-offset:2px}
-.gpuTile.picked{border-color:rgba(196,151,255,.45)}
-.gpuTile.on{border-color:#c497ff;box-shadow:0 0 0 1px #c497ff}
-.gpuTile b{display:block;font-size:14px;margin-bottom:3px}
-.gpuTile em{display:block;font-style:normal;font-size:12px;color:#c5a0fa;margin-top:6px}
+.gpuTile.picked{border-color:rgba(196,151,255,.55)}
+.gpuTile.on{border-color:#c497ff;box-shadow:0 0 0 1px #c497ff;background:rgba(166,77,255,.1)}
+.gpuTile b{font-size:15px;overflow-wrap:anywhere}
+.gpuTile:has(em) b{padding-right:74px}
+.gpuTile span{font-size:13px;color:#b5b2cb}
+.gpuTile small{color:var(--muted);font-size:12px;margin-top:auto;padding-top:6px;font-variant-numeric:tabular-nums}
+.gpuTile em{position:absolute;top:14px;right:14px;font-style:normal;font-size:11px;font-weight:600;padding:3px 9px;border-radius:99px;background:rgba(196,151,255,.16);color:#d3b3fc}
+.gpuTile.on em{background:rgba(62,230,160,.14);color:var(--ok)}
+.gpuEmpty{color:var(--muted);grid-column:1/-1}
+#gpuEditor{padding:0 22px}
+#gpuEditor[open]{padding-bottom:18px}
+#gpuEditor summary{display:flex;align-items:center;gap:4px 14px;padding:18px 0;cursor:pointer;list-style:none}
+#gpuEditor summary::after{content:"";width:8px;height:8px;margin:0 4px 4px auto;border:solid var(--muted);border-width:0 2px 2px 0;transform:rotate(45deg);transition:transform .2s}
+#gpuEditor[open] summary::after{transform:rotate(-135deg);margin-bottom:-4px}
+#gpuEditor summary:focus-visible{outline:2px solid #c497ff;outline-offset:4px;border-radius:8px}
+#gpuEditor summary b{font-size:15px;white-space:nowrap}
+#gpuEditor summary small{color:var(--muted);font-size:13px}
 #gpuGraph{height:260px;cursor:crosshair}
 #gpuGraph polyline{fill:none;stroke-linejoin:round;stroke-linecap:round}
 #gpuGraph .stock{stroke:#8d8aa3;stroke-width:2;stroke-dasharray:4 5}
@@ -394,7 +400,18 @@ body.mini {grid-template-columns:72px 1fr}
 .gpuLine input[type=range]{width:100%}
 .gpuLine output{color:var(--muted);font-variant-numeric:tabular-nums}
 #gpuFanText{display:block;margin-top:6px;color:var(--muted)}
-.gpuSave{margin-top:16px;flex-wrap:wrap}
-.gpuSave .inp{flex:1;min-width:160px}
-@media(prefers-reduced-motion:reduce){.gpuTile{transition:none}}
+.gpuExport{display:flex;flex-wrap:wrap;align-items:center;gap:8px 14px;margin-top:14px}
+.gpuExport .ghost{padding:9px 14px;font-size:13px}
+.gpuExport small{flex:1 1 280px;color:var(--muted);font-size:12.5px;line-height:1.5}
+.gpuExport b{flex:1 1 100%;font-size:14px}
+.gpuExport[hidden]{display:none}
+#gpuSlots{flex:1 1 100%;display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:8px}
+#gpuSlots:empty{display:none}
+#gpuSlots button{display:flex;flex-direction:column;gap:3px;padding:10px 12px;border:1px solid var(--line);border-radius:12px;text-align:left}
+#gpuSlots button:hover{border-color:#ffffff38}
+#gpuSlots button.on{border-color:#b48cff;background:#a04bff1f}
+#gpuSlots button small{flex:none}
+@media(max-width:1000px){#gpuSlots{grid-template-columns:repeat(auto-fit,minmax(130px,1fr))}}
+.gpuNameLine{grid-template-columns:130px minmax(80px,360px);border-top:1px solid var(--line);margin-top:16px;padding-top:16px}
+@media(prefers-reduced-motion:reduce){.gpuTile,#gpuEditor summary::after{transition:none}}
 #gpuGraphBox{padding-top:12px}

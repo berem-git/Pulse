@@ -213,6 +213,9 @@ impl State {
             d.set(WATT, "PL1 Power Limit (Static)", "W", Some((limits & 0x7FFF) as f64 * unit), "Лимит PL1");
             d.set(WATT, "PL2 Power Limit (Static)", "W", Some((limits >> 32 & 0x7FFF) as f64 * unit), "Лимит PL2");
         }
+        if crate::limits::CHANGED.swap(false, std::sync::atomic::Ordering::SeqCst) {
+            self.fixed_cpu = None;
+        }
         // Set by the BIOS. shortcut: read once per start, so a change made in Windows (Intel XTU) shows after restarting Pulse.
         let fixed = self.fixed_cpu.get_or_insert_with(|| match gen12_to_14().then(MailboxLock::take).flatten() {
             Some(_lock) => fixed_cpu(registers),
@@ -342,6 +345,9 @@ impl State {
         }
         let rate = registers.bar_wide(0xE088).map(|config| config >> 3 & 3).filter(|&rate| rate < 3);
         d.set(OTHER, "Command Rate", "T", rate.map(|rate| rate as f64 + 1.0), "Command Rate");
+        for (group, title, value) in more_timings(registers, pre, cas) {
+            d.set_folded(OTHER, title, "T", Some(value as f64), title, Some(group));
+        }
     }
 
     // ---------- drives ----------
@@ -472,6 +478,42 @@ const LIMIT_REASONS: [(u32, &str, &str); 7] = [
 ];
 
 /// Hold MailboxLock.
+/// The rest of what the memory controller keeps, by the datasheet of the 12th and 13th generation (volume 2).
+fn more_timings(registers: &Registers<impl Driver>, pre: u64, cas: u64) -> Vec<(&'static str, &'static str, u64)> {
+    const SECOND: &str = "Вторичные тайминги";
+    const THIRD: &str = "Третичные тайминги";
+    const REST: &str = "Обновление и сон";
+    let bits = |value: u64, at: u32, count: u32| value >> at & ((1 << count) - 1);
+    let mut list = vec![(SECOND, "tCWL", bits(cas, 24, 8)), (SECOND, "tRTP", bits(pre, 13, 7))];
+    let cwl = bits(cas, 24, 8);
+    // Half a burst: DDR4 and LPDDR4 send 8 at once, the newer ones 16.
+    let burst = registers.bar(0xD800).filter(|kind| kind & 7 < 4).map(|kind| if [0, 3].contains(&(kind & 7)) { 4 } else { 8 });
+    let mut after_write = |title, delay: u64, more: u64| list.extend(burst.and_then(|burst| delay.checked_sub(cwl + burst + more)).filter(|&t| t > 0).map(|t| (SECOND, title, t)));
+    after_write("tWR", bits(pre, 32, 10), 0);
+    let turn = registers.bar(0xE014);
+    if let Some(turn) = turn {
+        after_write("tWTR_L", bits(turn, 0, 9), 2);
+        after_write("tWTR_S", bits(turn, 9, 9), 2);
+    }
+    if let Some(act) = registers.bar(0xE008) {
+        list.extend([(SECOND, "tRRD_L", bits(act, 9, 6)), (SECOND, "tRRD_S", bits(act, 15, 7)), (SECOND, "tFAW", bits(act, 0, 9))]);
+    }
+    let eight = [(0, 7), (8, 7), (16, 7), (24, 7)];
+    // Same bank group, another group, another rank, another module. Without a second rank or module there is 1.
+    for (value, titles, places) in [(registers.bar(0xE00C), ["tRDRD_sg", "tRDRD_dg", "tRDRD_dr", "tRDRD_dd"], eight), (registers.bar(0xE018), ["tWRWR_sg", "tWRWR_dg", "tWRWR_dr", "tWRWR_dd"], eight),
+        (registers.bar(0xE010), ["tRDWR_sg", "tRDWR_dg", "tRDWR_dr", "tRDWR_dd"], [(0, 8), (8, 8), (16, 8), (24, 8)]), (turn, ["tWRRD_sg", "tWRRD_dg", "tWRRD_dr", "tWRRD_dd"], [(0, 9), (9, 9), (18, 7), (25, 7)])] {
+        let Some(value) = value else { continue };
+        list.extend(titles.into_iter().zip(places).map(|(title, (at, count))| (THIRD, title, bits(value, at, count))).filter(|t| t.2 > 1));
+    }
+    if let Some(bank) = registers.bar(0xE488) {
+        list.push((REST, "tRFCpb", bits(bank, 10, 11)));
+    }
+    if let Some(sleep) = registers.bar(0xE050) {
+        list.extend([(REST, "tCKE", bits(sleep, 0, 7)), (REST, "tXP", bits(sleep, 7, 7))]);
+    }
+    list
+}
+
 fn fixed_cpu(registers: &Registers<impl Driver>) -> Vec<Fixed> {
     let mut list: Vec<Fixed> = [(0, "IA Voltage Offset", "Офсет ядер"), (2, "CLR (CBo/LLC/Ring) Voltage Offset", "Офсет кольца"),
         (5, "L2 E-core Voltage Offset", "Офсет L2 E-ядер"), (4, "SA Voltage Offset", "Офсет SA")]
@@ -497,7 +539,7 @@ fn voltage_offset(data: u32) -> f64 {
 }
 
 /// Alder Lake and Raptor Lake, family 6. Other processors keep only what the library reads.
-fn gen12_to_14() -> bool {
+pub(crate) fn gen12_to_14() -> bool {
     let id = std::arch::x86_64::__cpuid(1).eax;
     id >> 8 & 15 == 6 && matches!(id >> 4 & 15 | id >> 12 & 0xF0, 0x97 | 0x9A | 0xB7 | 0xBA | 0xBF)
 }
@@ -881,6 +923,31 @@ mod tests {
         assert_eq!(rows(OTHER, "Yes/No", &[("PL1", 1.0), ("PL2", 0.0)]), "PL1");
         assert_eq!(rows(OTHER, "Yes/No", &[("PL1", 0.0)]), "нет");
         assert_eq!(rows(TEMP, "°C", &[]), "—");
+    }
+
+    #[test]
+    fn all_timings_are_read() {
+        // As read from DDR5-7200 with one module of one rank in every channel.
+        let mut fake = Fake { fixed: vec![(0xD800, 1), (0xE008, 0x6D04_1420), (0xE00C, 0x0101_088E), (0xE010, 0x0101_1414), (0xE014, 0x0204_5C3C), (0xE018, 0x0101_080E),
+            (0xE050, 0x0555_C40A), (0xE488, 0x0B49_1014)], ..Default::default() };
+        let read = |fake: &Fake| more_timings(&processor(fake), 0x0158_DC56_2B41_802B, 0x1E22_0020).into_iter().map(|t| (t.1, t.2)).collect::<Vec<_>>();
+        assert_eq!(read(&fake), [("tCWL", 30), ("tRTP", 12), ("tWR", 48), ("tWTR_L", 20), ("tWTR_S", 6), ("tRRD_L", 10), ("tRRD_S", 8), ("tFAW", 32), ("tRDRD_sg", 14), ("tRDRD_dg", 8),
+            ("tWRWR_sg", 14), ("tWRWR_dg", 8), ("tRDWR_sg", 20), ("tRDWR_dg", 20), ("tWRRD_sg", 60), ("tWRRD_dg", 46), ("tRFCpb", 580), ("tCKE", 10), ("tXP", 8)]);
+        // An unknown kind of memory: what depends on it is left out.
+        fake.fixed[0].1 = 7;
+        assert!(!read(&fake).iter().any(|t| ["tWR", "tWTR_L", "tWTR_S"].contains(&t.0)));
+    }
+
+    /// As administrator, on Intel's 12th to 14th generation. Only reads.
+    #[test]
+    #[ignore]
+    fn timings_of_this_computer() {
+        let registers = Registers::load();
+        for offset in [0xD800, 0x5E04, 0xE000, 0xE004, 0xE008, 0xE00C, 0xE010, 0xE014, 0xE018, 0xE050, 0xE070, 0xE088, 0xE438, 0xE43C, 0xE488, 0xE4C0] {
+            println!("{offset:X}: {:08X?} {:08X?} {:08X?}", registers.bar(offset), registers.bar(offset + 0x800), registers.bar(offset + 0x10000));
+        }
+        let wide = |offset| registers.bar_wide(offset).unwrap();
+        more_timings(&registers, wide(0xE000), wide(0xE070)).iter().for_each(|t| println!("{t:?}"));
     }
 
     /// Never under the real name: RivaTuner reads that one.

@@ -161,6 +161,7 @@ impl App {
     pub fn close(mut self) {
         let _ = attempt(|| { self.fans.stop(None); Ok(()) });
         super::gpu::stop();
+        super::limits::stop();
         let _ = unsafe { KillTimer(handle(), TICK) };
         let _ = attempt(|| { self.tools.stop(); self.stop_design(); Ok(()) });
         if self.accent.is_some() && !self.rgb_dark {
@@ -223,6 +224,7 @@ impl App {
         let rules = self.config.fans.clone();
         self.fans.apply_rules(&rules, true);
         super::gpu::set(&self.config.gpu);
+        super::limits::set(&self.config.cpu);
         self.config.lcd_media.clone().filter(|id| self.config.lcd_items.iter().any(|item| item.id == *id))
     }
 

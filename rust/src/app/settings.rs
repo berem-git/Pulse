@@ -1,5 +1,6 @@
 //! config.json next to the exe, and the copy of the settings with the screen library in one zip.
 use crate::fans::FanRule;
+use crate::limits;
 use crate::removal::system_directory;
 use crate::screen::Layout;
 use crate::shared::{Moment, Res, date, day_ms};
@@ -48,6 +49,8 @@ pub struct Config {
     pub updates_folder: Option<String>, // where BIOS files and drivers are downloaded to
     #[serde(default, deserialize_with = "or_default")]
     pub gpu: tuning::Settings,
+    #[serde(default, deserialize_with = "or_default")]
+    pub cpu: limits::Settings,
 }
 
 #[derive(Clone, Serialize, Deserialize)]

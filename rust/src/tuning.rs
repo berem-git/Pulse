@@ -7,12 +7,11 @@ use serde_json::Value;
 use std::thread::sleep;
 use std::time::Duration;
 
-const TRIAL: i64 = 20_000; // a profile nobody has kept yet
 const SLEPT: i64 = 15_000; // no pass for longer: the PC was asleep
 const CHECK: u32 = 5; // passes between two looks at what the card holds
 const REWRITES: u32 = 3; // when Pulse goes first and another program writes over it
 const BAND: usize = 25; // points under the cap that move with it: under load the card settles a little below the cap
-const RISE: i32 = 16; // MHz from the cap to the flat part, a smaller step is lost in the rounding of the driver
+const DROP: i32 = 100; // MHz the points above the cap are asked to stay under it, more than the curve moves with the temperature
 const BIN: i32 = 16_000; // kHz, the coarsest step of the clock
 const BOOST: i32 = 1200; // MHz: while the card changes its state the whole curve reads lower than this
 pub const CAPS: [i32; 2] = [700, 1200]; // mV
@@ -45,14 +44,26 @@ pub struct Settings {
     pub on: bool,
     pub first: bool, // Pulse drives the card even while Afterburner or Adrenalin runs
     pub active: String,
-    pub kept: Vec<String>, // profiles that stood their trial on this card
-    pub card: String,
+    pub card: String, // the one `active` was chosen on
     pub profiles: Vec<Profile>,
+}
+
+impl Settings {
+    /// `profile` is on the card now. A built-in one is not copied to the user's own.
+    pub fn use_profile(&mut self, profile: Profile, card: &str) {
+        (self.on, self.active, self.card) = (true, profile.id.clone(), card.into());
+        if let Some(own) = self.profiles.iter_mut().find(|p| p.id == profile.id) {
+            *own = profile;
+        } else if profile.id.starts_with('g') {
+            self.profiles.push(profile);
+        }
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Limits {
     pub core: [i32; 2],       // MHz
+    pub core_clock: i32,      // MHz, the boost clock of the factory. 0: the driver gives only the offset
     pub memory: [i32; 2],     // MHz
     pub memory_clock: i32,    // MHz of the factory
     pub power: [u32; 3],      // mW: least, factory, most. A Radeon counts in % of its factory limit: 100_000 is 100 %
@@ -80,6 +91,8 @@ pub struct State {
 /// One graphics card. Everything written to it goes through here.
 pub trait Card {
     fn name(&self) -> &str;
+    /// As in its hardware ID: "VEN_10DE&DEV_2C05&SUBSYS_…". Empty: unknown.
+    fn pci(&self) -> String;
     fn limits(&self) -> &Limits;
     /// For the page: MHz, V and W at this moment.
     fn live(&self) -> Value;
@@ -93,7 +106,7 @@ pub trait Card {
     fn release_fans(&mut self) -> Res<()>;
 }
 
-/// The built-in profiles. Only the three undervolts and "max" ask for more than the factory does at the same voltage: every chip is different, the trial shows whether this one can.
+/// The built-in profiles. Only the three undervolts and "max" ask for more than the factory does at the same voltage: every chip is different, this one may not hold them.
 pub fn presets(limits: &Limits) -> Vec<Profile> {
     let radeon = limits.volts.is_some();
     let own = |id: &str, name: &str| Profile { id: id.into(), name: name.into(), ..Default::default() };
@@ -150,15 +163,25 @@ pub fn plan(stock: &[[i32; 2]], cap: i32, core: i32) -> Res<Vec<i32>> {
         // Two points have to stay above the cap, or there is nothing to flatten.
         let at = (0..=last - 2).min_by_key(|&i| (stock[i][0] - cap).abs()).unwrap_or(0);
         clocks.iter_mut().take(at + 1).skip(1.max((at + 1).saturating_sub(BAND))).for_each(|clock| *clock += core);
-        let top = clocks[at] + RISE;
-        clocks[at + 1..].fill(top);
+        clocks = rising(&clocks);
+        // The driver lifts these to the clock of the cap itself, as with Afterburner. Asked for that very clock, some
+        // of them end up a step above it, and the card climbs to their voltage.
+        let under = clocks[at] - DROP;
+        clocks[at + 1..].fill(under);
     }
-    Ok(rising(&clocks).iter().zip(stock).map(|(clock, p)| (clock - p[1]) * 1000).collect())
+    Ok(clocks.iter().zip(stock).map(|(clock, p)| (clock - p[1]) * 1000).collect())
 }
 
 /// The driver never lets a point be slower than the one before it.
 fn rising(clocks: &[i32]) -> Vec<i32> {
     clocks.iter().scan(0, |top, &clock| { *top = clock.max(*top); Some(*top) }).collect()
+}
+
+/// The factory curve as far as it shows under the offsets on the card. Where another program has flattened it, nothing is known.
+pub fn seen_stock(state: &State) -> Vec<[i32; 2]> {
+    let hidden = (1..state.curve.len().min(state.deltas.len())).find(|&i| state.curve[i][1] == state.curve[i - 1][1] && state.deltas[i] < state.deltas[i - 1]);
+    let count = hidden.unwrap_or(state.curve.len());
+    state.curve.iter().zip(&state.deltas).take(count).map(|(p, d)| [p[0], p[1] - d / 1000]).collect()
 }
 
 fn top(curve: &[[i32; 2]]) -> i32 {
@@ -175,7 +198,6 @@ pub struct Engine {
     pub on: bool,
     pub first: bool,
     pub active: Option<Profile>,
-    trial: Option<(Profile, Option<i64>)>, // until when, None: not written yet
     pub blocked: Option<String>, // why nothing is written until the user says so
     pub stock: Vec<[i32; 2]>,    // the factory curve as it was read last
     applied: Option<Profile>,
@@ -189,27 +211,7 @@ pub struct Engine {
 
 impl Engine {
     pub fn new(card: Box<dyn Card>, mark: Box<dyn FnMut(bool)>) -> Self {
-        Self { card, mark, on: false, first: false, active: None, trial: None, blocked: None, stock: vec![], applied: None, sent: None, fan: None, pass: 0, rewrites: 0, last: None }
-    }
-
-    pub fn try_out(&mut self, profile: Profile) {
-        self.trial = Some((profile, None));
-    }
-
-    /// The profile on trial, if it still runs: it stays.
-    pub fn keep(&mut self) -> Option<Profile> {
-        let (profile, _) = self.trial.take_if(|(profile, _)| self.applied.as_ref() == Some(profile))?;
-        self.active = Some(profile.clone());
-        Some(profile)
-    }
-
-    pub fn cancel(&mut self) {
-        self.trial = None;
-    }
-
-    /// The profile on trial and the milliseconds it has left.
-    pub fn trial(&self, now: i64) -> Option<(&Profile, i64)> {
-        self.trial.as_ref().map(|(profile, until)| (profile, until.map_or(TRIAL, |until| (until - now).max(0))))
+        Self { card, mark, on: false, first: false, active: None, blocked: None, stock: vec![], applied: None, sent: None, fan: None, pass: 0, rewrites: 0, last: None }
     }
 
     pub fn applied(&self) -> Option<&Profile> {
@@ -225,25 +227,17 @@ impl Engine {
     pub fn tick(&mut self, now: i64, rival: bool) {
         let slept = now - self.last.replace(now).unwrap_or(now) > SLEPT;
         self.pass += 1;
-        if self.trial.as_ref().is_some_and(|(_, until)| until.is_some_and(|until| now >= until)) {
-            self.trial = None;
-        }
         if !self.on || rival && !self.first {
-            self.trial = None;
             return self.give_back(rival);
         }
         if self.blocked.is_some() {
             return;
         }
-        let Some(want) = self.trial.as_ref().map(|(profile, _)| profile).or(self.active.as_ref()).cloned() else { return self.give_back(rival) };
+        let Some(want) = self.active.clone() else { return self.give_back(rival) };
         if let Err(e) = self.drive(&want, slept, rival) {
-            self.trial = None;
             self.give_back(rival);
             self.blocked = Some(e);
             (self.mark)(true); // the next start does not try it again either
-        }
-        if let Some((_, until @ None)) = &mut self.trial {
-            *until = Some(now + TRIAL);
         }
     }
 
@@ -432,7 +426,7 @@ mod tests {
 
     impl Fake {
         fn new() -> Self {
-            let limits = Limits { core: [-1000, 1000], memory: [-1000, 3000], memory_clock: 14001, power: [250_000, 300_000, 300_000], fan: Some([30, 100]), volts: None, undervolt: [[975, 75], [925, 200], [900, 300]] };
+            let limits = Limits { core: [-1000, 1000], core_clock: 2482, memory: [-1000, 3000], memory_clock: 14001, power: [250_000, 300_000, 300_000], fan: Some([30, 100]), volts: None, undervolt: [[975, 75], [925, 200], [900, 300]] };
             let state = State { curve: stock(), deltas: vec![0; 127], memory: 0, power: 300_000, fan: None };
             Self(Rc::new(RefCell::new(Pc { limits, state, temperature: Ok(50.0), writes: vec![], refuses: false })))
         }
@@ -452,6 +446,7 @@ mod tests {
     struct Held(Fake, Limits);
     impl Card for Held {
         fn name(&self) -> &str { "card" }
+        fn pci(&self) -> String { String::new() }
         fn limits(&self) -> &Limits { &self.1 }
         fn live(&self) -> Value { Value::Null }
         fn state(&mut self) -> Res<State> { Ok(self.0.state()) }
@@ -502,15 +497,32 @@ mod tests {
         let stock = stock();
         let deltas = plan(&stock, 900, 100).unwrap();
         let at = stock.iter().position(|p| p[0] == 900).unwrap();
-        let clocks: Vec<i32> = stock.iter().zip(&deltas).map(|(p, d)| p[1] + d / 1000).collect();
-        assert_eq!((clocks[at], clocks[at + 1], clocks[126]), (stock[at][1] + 100, stock[at][1] + 116, stock[at][1] + 116));
+        // The curve of a warm card: every point moves by a little of its own.
+        let seen = |deltas: &[i32], warm: i32| rising(&stock.iter().zip(deltas).enumerate().map(|(i, (p, d))| p[1] + d / 1000 + i as i32 % 4 * warm).collect::<Vec<_>>());
+        for warm in [0, 8, -8] {
+            let clocks = seen(&deltas, warm);
+            assert!(clocks[at..].iter().all(|&c| c == clocks[at]) && clocks[at] > clocks[at - 1], "{warm}");
+        }
+        let clocks = seen(&deltas, 0);
+        assert_eq!(clocks[at], stock[at][1] + 100);
         assert!(deltas[0] == 0 && deltas[at - BAND] == 0 && deltas[at - BAND + 1] == 100_000 && clocks.is_sorted());
         // Slower than the factory: still rising, nothing above the cap is faster than asked.
         let slow = plan(&stock, 900, -300).unwrap();
-        let clocks: Vec<i32> = stock.iter().zip(&slow).map(|(p, d)| p[1] + d / 1000).collect();
-        assert!(clocks.is_sorted() && clocks[126] == stock[at][1] - 300 + RISE);
+        assert_eq!(seen(&slow, 0)[126], stock[at][1] - 300);
         assert!(plan(&stock, 0, 0).unwrap().iter().all(|&d| d == 0) && plan(&stock, 0, 50).unwrap()[1..].iter().all(|&d| d == 50_000));
         assert!(plan(&stock, 1240, 0).unwrap()[..124].iter().all(|&d| d == 0) && plan(&stock[..2], 900, 0).is_err());
+    }
+
+    #[test]
+    fn the_factory_curve_shows_up_to_the_cap() {
+        let fake = Fake::new();
+        assert_eq!(seen_stock(&fake.state()), stock());
+        fake.hold(&[50_000; 127]);
+        assert_eq!(seen_stock(&fake.state()), stock());
+        // As Afterburner leaves it: everything above 850 mV far below the factory.
+        fake.hold(&stock().iter().map(|p| if p[0] <= 850 { 300_000 } else { -2_000_000 }).collect::<Vec<_>>());
+        let seen = seen_stock(&fake.state());
+        assert!(seen.last().unwrap()[0] == 850 && seen == stock()[..seen.len()]);
     }
 
     #[test]
@@ -526,25 +538,29 @@ mod tests {
     }
 
     #[test]
-    fn a_trial_ends_by_itself() {
+    fn a_profile_stays_until_it_is_switched_off() {
         let fake = Fake::new();
         let mut e = engine(&fake);
-        e.try_out(quiet());
-        e.tick(0, false);
-        assert_eq!(fake.writes(), ["memory 500", "curve 0", "curve", "power 270000", "fan 40"]);
-        assert_eq!(e.trial(5000).unwrap().1, 15_000);
-        e.tick(19_000, false); // a long pass is not the end
-        assert!(e.trial(19_000).is_some());
-        e.tick(20_000, false);
-        let state = fake.state();
-        assert!(e.trial(20_000).is_none() && e.keep().is_none() && state.memory == 0 && state.power == 300_000 && state.fan.is_none() && state.deltas.iter().all(|&d| d == 0));
-        e.try_out(quiet());
-        e.tick(22_000, false);
-        assert_eq!(e.keep(), Some(quiet()));
+        e.active = Some(quiet());
         for i in 0..30 {
-            e.tick(24_000 + i * 2000, false);
+            e.tick(i * 2000, false);
         }
-        assert!(e.applied() == Some(&quiet()) && fake.state().memory == 500 && e.blocked.is_none());
+        assert_eq!(fake.writes(), ["memory 500", "curve 0", "curve", "power 270000", "fan 40"]);
+        assert!(e.applied() == Some(&quiet()) && e.blocked.is_none());
+        e.on = false;
+        e.tick(60_000, false);
+        let state = fake.state();
+        assert!(state.memory == 0 && state.power == 300_000 && state.fan.is_none() && state.deltas.iter().all(|&d| d == 0));
+    }
+
+    #[test]
+    fn a_used_profile_is_remembered() {
+        let mut s = Settings::default();
+        s.use_profile(Profile { id: "uv1".into(), ..Default::default() }, "card");
+        assert!(s.on && s.active == "uv1" && s.card == "card" && s.profiles.is_empty());
+        s.use_profile(Profile { id: "g1".into(), ..Default::default() }, "card");
+        s.use_profile(Profile { id: "g1".into(), core: 50, ..Default::default() }, "card");
+        assert!(s.active == "g1" && s.profiles.len() == 1 && s.profiles[0].core == 50);
     }
 
     #[test]

@@ -50,6 +50,7 @@ type OrderFan = unsafe extern "C" fn(usize, u32, u32) -> i32;
 /// The functions of nvml.dll. The fans are there from driver 520 on.
 struct Nvml {
     device: usize,
+    pci: String,
     temperature: Degrees,
     power: Count,
     usage: Count,
@@ -93,8 +94,13 @@ impl Nvml {
             if by_bus(format!("0000:{:02X}:00.0\0", bus?).as_ptr(), &mut device) != 0 {
                 return None;
             }
+            // nvmlPciInfo_t: 16 letters, then domain, bus, device, both numbers of the hardware ID.
+            let place: unsafe extern "C" fn(usize, *mut u32) -> i32 = function(dll, s!("nvmlDeviceGetPciInfo_v3"))?;
+            let mut info = [0u32; 32];
+            let known = place(device, info.as_mut_ptr()) == 0;
             Some(Self {
                 device,
+                pci: if known { format!("VEN_{:04X}&DEV_{:04X}&SUBSYS_{:08X}", info[7] & 0xFFFF, info[7] >> 16, info[8]) } else { String::new() },
                 temperature: function(dll, s!("nvmlDeviceGetTemperature"))?,
                 power: function(dll, s!("nvmlDeviceGetPowerManagementLimit"))?,
                 usage: function(dll, s!("nvmlDeviceGetPowerUsage"))?,
@@ -181,6 +187,8 @@ impl GeForce {
         Ok(Limits {
             core: [core_least / 1000, core_most / 1000],
             memory: [memory_least / 1000, memory_most / 1000],
+            // Only for the page.
+            core_clock: self.api.ask::<66>(CLOCKS, self.handle, 2, 2).filter(|c| c[2] & 1 != 0).map_or(0, |c| c[3] as i32 / 1000),
             memory_clock: self.factory_memory()?,
             power: if known { [least, factory, most] } else { [0; 3] },
             fan: self.nvml.fans.as_ref().map(|fans| fans.range),
@@ -232,6 +240,10 @@ fn decode(data: &[u32; CURVE_WORDS], units: i32) -> Vec<[i32; 2]> {
 impl Card for GeForce {
     fn name(&self) -> &str {
         &self.name
+    }
+
+    fn pci(&self) -> String {
+        self.nvml.pci.clone()
     }
 
     fn live(&self) -> Value {
@@ -362,6 +374,15 @@ mod tests {
         println!("memory +{} power {} fan {:?}, {} points up to {:?}", state.memory, state.power, state.fan, state.curve.len(), state.curve.last());
         for (p, d) in state.curve.iter().zip(&state.deltas).filter(|(p, _)| p[0] >= 800 && p[0] % 25 == 0) {
             println!("{} mV: {} MHz, {:+} of them asked for", p[0], p[1], d / 1000);
+        }
+        // Without Afterburner on this PC there is nothing to see here.
+        match crate::import::afterburner(&card.pci(), &state.curve) {
+            Ok(list) => list.iter().for_each(|p| println!("{}: core {}, {} points up to {:?} kHz, memory {}, power {}, fan {}", p.name, p.core, p.points.len(), p.points.iter().max(), p.memory, p.power, p.fan)),
+            Err(e) => println!("{e}"),
+        }
+        for _ in 0..12 {
+            println!("live {}", card.live());
+            std::thread::sleep(std::time::Duration::from_millis(500));
         }
         assert!(state.curve.len() > 60 && state.deltas.len() == state.curve.len() && card.limits.power[1] > 0);
     }
