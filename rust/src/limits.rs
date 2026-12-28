@@ -1,25 +1,30 @@
-//! «Процессор»: power limits, ratios and undervolt of Intel's 12th to 14th generation. Limits only ever go below what the BIOS set, the voltage
-//! below what the factory did.
+//! «Процессор»: power and current limits, ratios and undervolt of Intel's 12th to 14th generation. The owner may go
+//! beyond the BIOS, the bounds are in pawnio.rs.
 use crate::monitor::gen12_to_14;
-use crate::pawnio::{DEEPEST, Driver, Get, Limit, MailboxLock, Module, Registers};
+use crate::pawnio::{DEEPEST, Driver, Get, HIGHEST, HIGHEST_RATIO, LEAST_CURRENT, Limit, MailboxLock, Module, Registers, UNLIMITED};
 use crate::shared::Res;
 use serde::{Deserialize, Serialize};
 use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
 
 const PLATFORM: u32 = 0xCE;
 const UNITS: u32 = 0x606;
-const KINDS: [Limit; 3] = [Limit::Power, Limit::Performance, Limit::Efficient];
-/// Core and ring share one supply, it follows the higher request of the two: both get the same offset.
-const DOMAINS: [u8; 2] = [0, 2];
+const KINDS: [Limit; 4] = [Limit::Power, Limit::Performance, Limit::Efficient, Limit::Ring];
+/// Cores, ring with the L3 cache, L2 cache of the E-cores. The first two share one supply, it follows the higher request.
+const DOMAINS: [u8; 3] = [0, 2, 5];
+const RING: usize = 3;
 const VOLTS: usize = KINDS.len();
+const CURRENT: usize = VOLTS + DOMAINS.len();
 
-/// «Мониторинг» keeps the voltage offset: it has to read it again.
+/// «Мониторинг» keeps the voltage offset and the current limit: it has to read them again.
 pub static CHANGED: AtomicBool = AtomicBool::new(false);
 
 /// The lowest that can be chosen: with less the PC is hardly usable. The registers refuse less as well.
-pub const LEAST: [i32; 2] = [35, 16]; // watts, ratio
+pub const LEAST: [i32; 3] = [35, 16, LEAST_CURRENT as i32 / 4]; // watts, ratio, amperes
 
-/// Watts and ratios, 0: as the BIOS set it.
+/// The highest the registers take.
+pub const MOST: [i32; 3] = [4095, HIGHEST_RATIO as i32, 511];
+
+/// Watts, ratios and amperes, 0: as the BIOS set it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
@@ -27,11 +32,22 @@ pub struct Settings {
     pub short: i32,
     pub performance: i32,
     pub efficient: i32,
-    pub offset: Option<i32>, // mV
+    pub ring: i32,
+    pub current: i32,
+    // mV, in the order of DOMAINS
+    pub offset: Option<i32>,
+    pub cache: Option<i32>,
+    pub l2: Option<i32>,
 }
 
-/// The registers in the order of KINDS, then DOMAINS. None: this processor has no such cores, or the mailbox is busy.
-type Values = [Option<u64>; 5];
+impl Settings {
+    fn offsets(&self) -> [Option<i32>; DOMAINS.len()] {
+        [self.offset, self.cache, self.l2]
+    }
+}
+
+/// The registers in the order of KINDS, then DOMAINS, then the current. None: this processor has no such cores, or the mailbox is busy.
+type Values = [Option<u64>; 8];
 
 /// Kept in a file: started again without a restart of Windows, Pulse finds its own numbers in the registers and not those of the BIOS.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -46,7 +62,7 @@ pub struct Engine<D = Module> {
     lock: fn() -> Option<MailboxLock>,
     pub memory: Memory,
     ratios: bool,
-    volts: bool,
+    volts: [bool; DOMAINS.len()],
 }
 
 pub fn open(memory: Memory, boot: u32) -> Res<Engine> {
@@ -66,49 +82,52 @@ impl<D: Driver> Engine<D> {
         if registers.msr(UNITS).is_none_or(|units| units & 15 != 3) {
             return Err("Процессор считает мощность в незнакомых единицах, менять её Pulse не будет.".into());
         }
-        let bios = std::array::from_fn(|i| if old.boot == boot && old.sent[i] == now[i] { old.bios[i] } else { now[i] });
+        let bios = std::array::from_fn(|i| if old.boot == boot && equal(i, old.sent[i], now[i]) { old.bios[i] } else { now[i] });
         let ratios = registers.msr(PLATFORM).is_some_and(|platform| platform >> 28 & 1 != 0);
         // A fixed voltage has no offset, bit 10: the processor takes one.
-        let volts = bios[VOLTS..].iter().all(|v| v.is_some_and(|v| v >> 20 & 1 == 0))
-            && lock().is_some_and(|_lock| DOMAINS.iter().all(|&domain| registers.oc_mailbox(Get::Capabilities, domain).is_some_and(|can| can >> 10 & 1 != 0)));
+        let held = lock();
+        let volts = std::array::from_fn(|i| held.is_some() && bios[VOLTS + i].is_some_and(|v: u64| v >> 20 & 1 == 0)
+            && registers.oc_mailbox(Get::Capabilities, DOMAINS[i]).is_some_and(|can| can >> 10 & 1 != 0));
+        drop(held);
         Ok(Self { registers, lock, memory: Memory { boot, bios, sent: now }, ratios, volts })
     }
 
-    /// The BIOS lets power limits, ratios and the voltage be changed.
+    /// The BIOS lets power limits, ratios and the current limit be changed. For the voltages see offsets().
     pub fn open_to(&self) -> [bool; 3] {
-        [self.memory.bios[0].is_some_and(|power| power >> 63 == 0), self.ratios, self.volts]
+        [self.memory.bios[0].is_some_and(|power| power >> 63 == 0), self.ratios, self.memory.bios[CURRENT].is_some()]
     }
 
-    /// The offset the BIOS set, 1/1024 V.
-    fn own_offset(&self) -> Option<i32> {
-        self.memory.bios[VOLTS].map(|v| v as u32 as i32 >> 21)
+    /// mV: of the BIOS and the range that can be chosen. None: it cannot.
+    pub fn offsets(&self) -> [Option<[i32; 3]>; DOMAINS.len()] {
+        std::array::from_fn(|i| {
+            let own = self.memory.bios[VOLTS + i].filter(|_| self.volts[i])? as u32 as i32 >> 21;
+            Some([own, own.min(DEEPEST), own.max(HIGHEST)].map(|v| (v as f64 / 1.024).round() as i32))
+        })
     }
 
-    /// mV: of the BIOS and the range that can be chosen.
-    pub fn offset(&self) -> Option<[i32; 3]> {
-        self.own_offset().filter(|_| self.volts).map(|own| [own, own.min(DEEPEST), own.max(0)].map(|v| (v as f64 / 1.024).round() as i32))
+    /// Less voltage or more of anything else than the BIOS gave: the PC may freeze at any time, not only in the first minute.
+    pub fn risky(&self, settings: &Settings) -> bool {
+        settings.offsets().into_iter().zip(self.offsets()).any(|(asked, range)| asked.zip(range).is_some_and(|(asked, [own, ..])| asked < own))
+            || [settings.long, settings.short, settings.performance, settings.efficient, settings.ring, settings.current].into_iter().zip(self.bios()).any(|(asked, own)| own.is_some_and(|own| asked > own))
     }
 
-    /// Less voltage than the BIOS gave: the PC may freeze at any time, not only in the first minute.
-    pub fn deeper(&self, settings: &Settings) -> bool {
-        settings.offset.zip(self.offset()).is_some_and(|(asked, [own, ..])| asked < own)
-    }
-
-    /// Of the BIOS. Watts, None: no limit; ratios with one core busy, None: no such cores.
-    pub fn bios(&self) -> [Option<i32>; 4] {
+    /// Of the BIOS. Watts, None: no limit; ratios with one core busy and of the ring, None: no such cores; amperes, None: no limit.
+    pub fn bios(&self) -> [Option<i32>; 6] {
         let power = self.memory.bios[0].unwrap_or(0);
         let watts = |at: u32| (power >> (at + 15) & 1 != 0).then_some((power >> at & 0x7FFF) as i32 / 8);
         let ratio = |i: usize| self.memory.bios[i].map(|v| v.to_le_bytes().into_iter().max().unwrap_or(0) as i32);
-        [watts(0), watts(32), ratio(1), ratio(2)]
+        let ring = self.memory.bios[RING].map(|v| (v & 0x7F) as i32);
+        let current = self.memory.bios[CURRENT].filter(|&v| v as u32 & UNLIMITED == 0).map(|v| (v & 0x7FF) as i32 / 4);
+        [watts(0), watts(32), ratio(1), ratio(2), ring, current]
     }
 
     fn wanted(&self, settings: &Settings) -> Values {
-        let [power, ratios, volts] = self.open_to();
+        let [power, ratios, _] = self.open_to();
         let mut want = self.memory.bios;
         if let Some(bios) = want[0].filter(|_| power) {
             let watts = |asked: i32, at: u32| {
                 let own = if bios >> (at + 15) & 1 != 0 { bios >> at & 0x7FFF } else { 0x7FFF };
-                if asked == 0 { own } else { (asked.clamp(LEAST[0], 4095) as u64 * 8).min(own) }
+                if asked == 0 { own } else { asked.clamp(LEAST[0], MOST[0]) as u64 * 8 }
             };
             let short = watts(settings.short, 32);
             for (value, at) in [(watts(settings.long, 0).min(short), 0), (short, 32)] {
@@ -118,17 +137,26 @@ impl<D: Driver> Engine<D> {
                 }
             }
         }
-        for (i, cap) in [(1, settings.performance), (2, settings.efficient)] {
-            if cap != 0 && ratios {
-                let cap = cap.clamp(LEAST[1], 255) as u8;
-                want[i] = want[i].map(|v| u64::from_le_bytes(v.to_le_bytes().map(|own| own.min(cap))));
+        let [.., performance, efficient, ring, current] = self.bios();
+        for (i, asked, top) in [(1, settings.performance, performance), (2, settings.efficient, efficient)] {
+            if asked != 0 && ratios && let Some(top) = top {
+                // Below the BIOS a cap for every number of busy cores, above it all of them rise by the same step.
+                let asked = asked.clamp(LEAST[1], MOST[1]);
+                let ratio = |own: u8| if own == 0 { 0 } else { (own as i32 + (asked - top).max(0)).min(asked) as u8 };
+                want[i] = want[i].map(|v| u64::from_le_bytes(v.to_le_bytes().map(ratio)));
             }
         }
-        if let Some((asked, [own, ..])) = settings.offset.zip(self.offset()).filter(|_| volts) && asked != own {
-            let offset = ((asked.clamp(-1000, 0) as f64 * 1.024).round() as i32).clamp(DEEPEST, 0);
-            for value in &mut want[VOLTS..] {
-                *value = value.map(|v| (offset << 21) as u32 as u64 | v & 0x1F_FFFF);
+        for (i, (asked, range)) in settings.offsets().into_iter().zip(self.offsets()).enumerate() {
+            if let Some((asked, [own, ..])) = asked.zip(range) && asked != own {
+                let offset = ((asked.clamp(-1000, 1000) as f64 * 1.024).round() as i32).clamp(DEEPEST, HIGHEST);
+                want[VOLTS + i] = want[VOLTS + i].map(|v| (offset << 21) as u32 as u64 | v & 0x1F_FFFF);
             }
+        }
+        if settings.ring != 0 && ring != Some(settings.ring) {
+            want[RING] = want[RING].map(|v| v & !0x7F | (settings.ring.clamp(LEAST[1], MOST[1]) as u64).max(v >> 8 & 0x7F));
+        }
+        if settings.current != 0 && current != Some(settings.current) {
+            want[CURRENT] = want[CURRENT].map(|v| v & !(UNLIMITED as u64 | 0x7FF) | settings.current.clamp(LEAST[2], MOST[2]) as u64 * 4);
         }
         want
     }
@@ -136,9 +164,13 @@ impl<D: Driver> Engine<D> {
     fn put(&self, i: usize, value: u64) {
         let Some(bios) = self.memory.bios[i] else { return };
         if i < VOLTS {
-            self.registers.lower(KINDS[i], value, bios);
+            self.registers.set_limit(KINDS[i], value, bios);
         } else if let Some(_lock) = (self.lock)() {
-            self.registers.undervolt(DOMAINS[i - VOLTS], value as u32, bios as u32);
+            if i < CURRENT {
+                self.registers.set_offset(DOMAINS[i - VOLTS], value as u32, bios as u32);
+            } else if let Some(regulator) = self.registers.core_regulator() {
+                self.registers.set_current(regulator, value as u32, bios as u32);
+            }
             CHANGED.store(true, SeqCst);
         }
     }
@@ -147,43 +179,48 @@ impl<D: Driver> Engine<D> {
         read(&self.registers, self.lock)
     }
 
+    fn differ(&self, want: &Values, now: &Values) -> Vec<usize> {
+        (0..want.len()).filter(|&i| !equal(i, want[i], now[i])).collect()
+    }
+
+    /// Writes what differs. Returns what the processor did not take.
+    fn settle(&self, want: &Values) -> Vec<usize> {
+        let mut now = self.read();
+        // The voltage of the ring is sent together with its ratio, which may undo the limit written before: that takes a second round.
+        for _ in 0..2 {
+            let mut left = self.differ(want, &now);
+            // A high clock never meets a low voltage: down with the clocks, then the voltage, then up with the clocks.
+            left.sort_by_key(|&i| if (VOLTS..CURRENT).contains(&i) { 1 } else if want[i] < now[i] { 0 } else { 2 });
+            left.iter().for_each(|&i| self.put(i, want[i].unwrap_or(0)));
+            now = self.read();
+        }
+        self.differ(want, &now)
+    }
+
     /// `keep` stores the memory before anything is written.
     pub fn apply(&mut self, settings: &Settings, keep: impl Fn(&Memory) -> Res<()>) -> Res<()> {
         let want = self.wanted(settings);
-        let now = self.read();
-        if want == now {
+        if self.differ(&want, &self.read()).is_empty() {
             self.memory.sent = want;
             return keep(&self.memory);
         }
         let memory = Memory { sent: want, ..self.memory.clone() };
         keep(&memory)?;
         self.memory = memory;
-        for i in 0..want.len() {
-            if let Some(value) = want[i].filter(|_| want[i] != now[i]) {
-                self.put(i, value);
-            }
-        }
-        let got = self.read();
-        if got == want {
+        let left = self.settle(&want);
+        if left.is_empty() {
             return Ok(());
         }
         self.restore();
         let _ = keep(&self.memory);
-        Err(if got[..VOLTS] == want[..VOLTS] {
-            "Процессор не принял напряжение: скорее всего, его закрывает BIOS (Undervolt Protection). Действуют настройки BIOS.".into()
-        } else {
-            "Процессор не принял настройку, возможно, её закрывает BIOS. Действуют настройки BIOS.".into()
-        })
+        const NAMES: [&str; 8] = ["мощность", "частоту P-ядер", "частоту E-ядер", "частоту Ring", "напряжение ядер", "напряжение кэша L3", "напряжение кэша L2", "лимит тока"];
+        let names: Vec<_> = left.iter().map(|&i| NAMES[i]).collect();
+        Err(format!("Процессор не принял {}: возможно, BIOS это закрывает или значение слишком большое. Действуют настройки BIOS.", names.join(", ")))
     }
 
     /// What the BIOS set.
     pub fn restore(&mut self) {
-        let now = self.read();
-        for i in 0..now.len() {
-            if let Some(bios) = self.memory.bios[i].filter(|&bios| now[i] != Some(bios)) {
-                self.put(i, bios);
-            }
-        }
+        self.settle(&self.memory.bios);
         self.memory.sent = self.memory.bios;
     }
 
@@ -198,17 +235,23 @@ impl<D: Driver> Engine<D> {
     }
 }
 
+/// Beside the voltage offset the mailbox tells the ratio, which has a register of its own.
+fn equal(i: usize, a: Option<u64>, b: Option<u64>) -> bool {
+    if (VOLTS..CURRENT).contains(&i) { a.map(|v| v >> 21) == b.map(|v| v >> 21) } else { a == b }
+}
+
 /// A busy mailbox says nothing.
 fn same(now: &Values, then: &Values) -> bool {
-    now[..VOLTS] == then[..VOLTS] && now[VOLTS..].iter().zip(&then[VOLTS..]).all(|(now, then)| now.is_none() || now == then)
+    (0..now.len()).all(|i| i >= VOLTS && now[i].is_none() || equal(i, now[i], then[i]))
 }
 
 fn read(registers: &Registers<impl Driver>, lock: fn() -> Option<MailboxLock>) -> Values {
     // A processor without E-cores answers with nothing or zero.
-    let [power, performance, efficient] = KINDS.map(|kind| registers.msr(kind as u32).filter(|&value| value != 0));
+    let [power, performance, efficient, ring] = KINDS.map(|kind| registers.msr(kind as u32).filter(|&value| value != 0));
     let lock = lock();
-    let [core, ring] = DOMAINS.map(|domain| lock.as_ref().and_then(|_| registers.oc_mailbox(Get::VoltageOffset, domain)).map(u64::from));
-    [power, performance, efficient, core, ring]
+    let [cores, cache, l2] = DOMAINS.map(|domain| lock.as_ref().and_then(|_| registers.oc_mailbox(Get::VoltageOffset, domain)).map(u64::from));
+    let current = lock.as_ref().and_then(|_| registers.oc_mailbox(Get::IccMax, registers.core_regulator()?)).map(u64::from);
+    [power, performance, efficient, ring, cores, cache, l2, current]
 }
 
 #[cfg(test)]
@@ -229,11 +272,11 @@ mod tests {
 
     /// Without the questions to the mailbox.
     fn changes(fake: &Fake) -> Vec<(u32, u64)> {
-        fake.written.borrow().iter().copied().filter(|w| w.0 != 0x150 || w.1 >> 32 & 0xFF == 0x11).collect()
+        fake.written.borrow().iter().copied().filter(|w| w.0 != 0x150 || [0x11, 0x17].contains(&(w.1 >> 32 & 0xFF))).collect()
     }
 
     fn fake(power: u64, efficient: u64) -> Fake {
-        Fake { fixed: vec![(PLATFORM, 0x0008_0838_F181_2200), (UNITS, 0xA0E03)], first: vec![(0x610, power), (0x1AD, P), (0x650, efficient)], ..Default::default() }
+        Fake { fixed: vec![(PLATFORM, 0x0008_0838_F181_2200), (UNITS, 0xA0E03)], first: vec![(0x610, power), (0x1AD, P), (0x650, efficient), (0x620, 0x0830)], ..Default::default() }
     }
 
     fn engine(fake: &Fake) -> Engine<&Fake> {
@@ -244,56 +287,98 @@ mod tests {
     fn limits_go_down_and_back() {
         let fake = fake(POWER, E);
         let mut cpu = engine(&fake);
-        assert_eq!((cpu.bios(), cpu.open_to()), ([Some(250), Some(250), Some(54), Some(43)], [true, true, true]));
+        assert_eq!((cpu.bios(), cpu.open_to()), ([Some(250), Some(250), Some(54), Some(43), Some(48), Some(308)], [true, true, true]));
         let kept = std::cell::RefCell::new(vec![]);
         let keep = |memory: &Memory| { kept.borrow_mut().push((memory.clone(), changes(&fake).len())); Ok(()) };
-        cpu.apply(&Settings { long: 125, short: 180, performance: 50, efficient: 0, offset: None }, keep).unwrap();
+        cpu.apply(&Settings { long: 125, short: 180, performance: 50, efficient: 0, ..Default::default() }, keep).unwrap();
         assert_eq!(changes(&fake), [(0x610, 0x0042_85A0_00DF_83E8), (0x1AD, 0x3232_3232_3232_3232)]);
         assert!(cpu.holds() && !cpu.is_reset());
         // It was stored before the first write.
         assert_eq!((kept.borrow().len(), kept.borrow()[0].1), (1, 0));
         // The same again writes nothing.
-        cpu.apply(&Settings { long: 125, short: 180, performance: 50, efficient: 0, offset: None }, keep).unwrap();
+        cpu.apply(&Settings { long: 125, short: 180, performance: 50, efficient: 0, ..Default::default() }, keep).unwrap();
         assert_eq!(changes(&fake).len(), 2);
         cpu.apply(&Settings::default(), keep).unwrap();
         assert!(cpu.is_reset() && changes(&fake)[2..] == [(0x610, POWER), (0x1AD, P)]);
     }
 
     #[test]
-    fn nothing_goes_above_the_bios() {
+    fn above_the_bios_and_too_low() {
         let fake = fake(POWER, E);
         let mut cpu = engine(&fake);
-        cpu.apply(&Settings { long: 400, short: 4095, performance: 60, efficient: 60, offset: None }, |_| Ok(())).unwrap();
-        assert!(changes(&fake).is_empty());
+        let more = Settings { long: 300, short: 400, performance: 56, efficient: 200, ring: 50, current: 400, ..Default::default() };
+        assert!(cpu.risky(&more) && !cpu.risky(&Settings { long: 250, ring: 45, ..Default::default() }));
+        cpu.apply(&more, |_| Ok(())).unwrap();
+        assert_eq!(changes(&fake), [(0x610, 0x0042_8C80_00DF_8960), (0x1AD, 0x3838_3838_3838_3838), (0x650, 0x4141_4141_4141_4141), (0x620, 0x0832), (0x150, 0x8000_0317 << 32 | 1600)]);
+        // The clocks fall before the voltage does and rise after it.
+        let order = |fake: &Fake, from: usize| changes(fake)[from..].iter().map(|w| w.0).collect::<Vec<_>>();
+        cpu.apply(&Settings { performance: 45, offset: Some(-200), ..Default::default() }, |_| Ok(())).unwrap();
+        assert_eq!(order(&fake, 5), [0x610, 0x1AD, 0x650, 0x620, 0x150, 0x150]);
+        cpu.restore();
+        assert!(cpu.is_reset() && order(&fake, 11) == [0x150, 0x1AD]);
+        fake.written.borrow_mut().clear();
+        // Every number of busy cores keeps its distance.
+        cpu.memory.bios[1] = Some(0x0034_3435_3536_3636);
+        assert_eq!(cpu.wanted(&Settings { performance: 55, ..Default::default() })[1], Some(0x0035_3536_3637_3737));
+        assert_eq!(cpu.wanted(&Settings { performance: 53, ..Default::default() })[1], Some(0x0034_3435_3535_3535));
+        cpu.memory.bios[1] = Some(P);
         // The long limit is never above the short one, nothing gets lower than what still works.
-        cpu.apply(&Settings { long: 200, short: 100, performance: 1, efficient: -5, offset: None }, |_| Ok(())).unwrap();
+        cpu.apply(&Settings { long: 200, short: 100, performance: 1, efficient: -5, ..Default::default() }, |_| Ok(())).unwrap();
         assert_eq!(changes(&fake), [(0x610, 0x0042_8320_00DF_8320), (0x1AD, 0x1010_1010_1010_1010), (0x650, 0x1010_1010_1010_1010)]);
     }
 
     #[test]
-    fn the_voltage_goes_down_for_cores_and_ring() {
+    fn the_voltage_goes_down_for_cores_and_caches() {
         let fake = fake(POWER, E); // the BIOS: 102/1024 V less, -99.6 mV
         let mut cpu = engine(&fake);
-        assert_eq!(cpu.offset(), Some([-100, -150, 0]));
-        let less = |mv| Settings { offset: Some(mv), ..Default::default() };
-        assert!(cpu.deeper(&less(-120)) && !cpu.deeper(&less(-100)) && !cpu.deeper(&less(-50)) && !cpu.deeper(&Settings::default()));
+        assert_eq!(cpu.offsets(), [Some([-100, -500, 100]); 3]);
+        let less = |mv| Settings { offset: Some(mv), cache: Some(mv), ..Default::default() };
+        assert!(cpu.risky(&Settings { l2: Some(-120), ..less(0) }));
+        assert!(cpu.risky(&less(-120)) && !cpu.risky(&less(-100)) && !cpu.risky(&less(-50)) && !cpu.risky(&Settings::default()));
         cpu.apply(&less(-120), |_| Ok(())).unwrap();
         let set = |domain: u64, offset: i32| (0x150, (0x8000_0011 | domain << 8) << 32 | (offset << 21) as u32 as u64);
         assert_eq!(changes(&fake), [set(0, -123), set(2, -123)]);
         assert!(cpu.holds() && !cpu.is_reset());
-        // Too deep and above the factory.
+        // Too deep and too high.
         cpu.apply(&less(-900), |_| Ok(())).unwrap();
         cpu.apply(&less(300), |_| Ok(())).unwrap();
         cpu.restore();
-        assert_eq!(changes(&fake)[2..], [set(0, -154), set(2, -154), set(0, 0), set(2, 0), set(0, -102), set(2, -102)]);
+        assert_eq!(changes(&fake)[2..], [set(0, -512), set(2, -512), set(0, 102), set(2, 102), set(0, -102), set(2, -102)]);
         assert!(cpu.is_reset());
+        // Each of them alone.
+        cpu.apply(&Settings { l2: Some(-50), ..Default::default() }, |_| Ok(())).unwrap();
+        cpu.apply(&Settings { cache: Some(-50), ..Default::default() }, |_| Ok(())).unwrap();
+        cpu.restore();
+        assert_eq!(changes(&fake)[8..], [set(5, -51), set(2, -51), set(5, -102), set(2, -102)]);
         // The mailbox is held by another program: nothing is known, nothing is given up.
         cpu.lock = || None;
         assert!(cpu.holds());
         let mut shut = Engine::new(processor(&fake), || None, Memory::default(), 7).unwrap();
-        assert!(shut.offset().is_none());
+        assert_eq!(shut.offsets(), [None; 3]);
         shut.apply(&less(-120), |_| Ok(())).unwrap();
-        assert_eq!(changes(&fake).len(), 8);
+        assert_eq!(changes(&fake).len(), 12);
+    }
+
+    #[test]
+    fn ring_and_current_go_down_and_back() {
+        let fake = fake(POWER, E);
+        let mut cpu = engine(&fake);
+        let current = |amperes: u64| (0x150, 0x8000_0317 << 32 | amperes * 4);
+        cpu.apply(&Settings { ring: 45, current: 250, ..Default::default() }, |_| Ok(())).unwrap();
+        assert_eq!(changes(&fake), [(0x620, 0x082D), current(250)]);
+        assert!(cpu.holds() && !cpu.is_reset());
+        // Too low, then far too high.
+        cpu.apply(&Settings { ring: 3, current: 5, ..Default::default() }, |_| Ok(())).unwrap();
+        assert_eq!(changes(&fake)[2..], [(0x620, 0x0810), current(100)]);
+        cpu.apply(&Settings { ring: 60, current: 900, ..Default::default() }, |_| Ok(())).unwrap();
+        assert_eq!(changes(&fake)[4..], [(0x620, 0x083C), current(511)]);
+        cpu.restore();
+        assert!(cpu.is_reset());
+        // The one that is refused is named.
+        let deaf = Fake { fixed: vec![(PLATFORM, 1 << 28), (UNITS, 3), (0x620, 0x0830)], first: vec![(0x610, POWER), (0x1AD, P)], ..Default::default() };
+        let refused = engine(&deaf).apply(&Settings { ring: 45, current: 250, ..Default::default() }, |_| Ok(())).unwrap_err();
+        assert!(refused.contains("не принял частоту Ring:"));
+        assert_eq!(changes(&deaf).last(), Some(&current(308))); // what was taken is given back
     }
 
     #[test]
@@ -318,12 +403,12 @@ mod tests {
         // Locked by the BIOS: the power stays, the ratios can go down.
         let locked = fake(POWER | 1 << 63, E);
         let mut cpu = engine(&locked);
-        cpu.apply(&Settings { long: 100, short: 100, performance: 40, efficient: 0, offset: None }, |_| Ok(())).unwrap();
+        cpu.apply(&Settings { long: 100, short: 100, performance: 40, efficient: 0, ..Default::default() }, |_| Ok(())).unwrap();
         assert!(cpu.open_to() == [false, true, true] && changes(&locked) == [(0x1AD, 0x2828_2828_2828_2828)]);
         // Both limits switched off, no E-cores.
         let free = fake(0x0042_7FFF_00DF_7FFF, 0);
         let mut cpu = engine(&free);
-        assert_eq!(cpu.bios(), [None, None, Some(54), None]);
+        assert_eq!(cpu.bios(), [None, None, Some(54), None, Some(48), Some(308)]);
         cpu.apply(&Settings { long: 125, ..Default::default() }, |_| Ok(())).unwrap();
         assert_eq!(changes(&free), [(0x610, 0x0042_7FFF_00DF_83E8)]);
         // A processor that ignores the write gets nothing more, and the user is told.

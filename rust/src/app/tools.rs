@@ -6,7 +6,7 @@ use super::{core, exe, folder, folders, gpu, known, limits, persona, startup_fol
 use crate::cards::Cards;
 use crate::cleanup;
 use crate::disk::DiskIndex;
-use crate::monitor::{self, ALL, DISKS, GPU, MEMORY};
+use crate::monitor::{self, ALL, GPU, MEMORY};
 use crate::number::grouped;
 use crate::programs::base64;
 use crate::shared::{Hardware, Res, ticks};
@@ -32,7 +32,6 @@ type Index = Arc<Mutex<DiskIndex>>;
 #[derive(Default)]
 pub struct Tools {
     monitor: Monitor,
-    system_cards: Value, // what the System section shows; "systemLive" refreshes its sensor values
     cleaning: Option<Stop>, // an analysis or a cleanup is running
     cleaned: bool,          // there is a finished analysis, `clean_list` is what the page shows of it
     clean_list: Value,
@@ -92,8 +91,6 @@ pub fn ordered(cards: Value) -> Vec<impl Serialize> {
         title: Value,
         #[serde(serialize_with = "object")]
         fields: Vec<(String, String)>,
-        modules: Value,
-        timings: Value,
     }
     fn object<S: Serializer>(fields: &[(String, String)], to: S) -> Result<S::Ok, S::Error> {
         to.collect_map(fields.iter().map(|(name, value)| (name, value)))
@@ -102,8 +99,6 @@ pub fn ordered(cards: Value) -> Vec<impl Serialize> {
     cards.into_iter().map(|mut card| Card {
         title: card["title"].take(),
         fields: serde_json::from_value(card["fields"].take()).unwrap_or_default(),
-        modules: card["modules"].take(),
-        timings: card["timings"].take(),
     }).collect()
 }
 
@@ -221,20 +216,17 @@ impl App {
     }
 
     fn read_tools(&mut self, kind: &str, view: Option<&str>) {
-        if ["systemInfo", "systemLive", "monitor"].contains(&kind) {
+        if kind == "monitor" {
             let before = self.wanted();
             self.tools.monitor.asked = Some(ticks());
-            self.tools.monitor.parts = if kind == "monitor" { monitor::parts_of(view.unwrap_or_default()) } else { ALL & !DISKS };
+            self.tools.monitor.parts = monitor::parts_of(view.unwrap_or_default());
             if self.wanted() & !before != 0 { // something new: do not wait for the next tick
                 self.read_monitor();
             }
         }
-        let (page, kind, on, cards) = (web::number(), kind.to_string(), self.config.rtss_feed, self.tools.system_cards.clone());
+        let (page, kind, on) = (web::number(), kind.to_string(), self.config.rtss_feed);
         thread::spawn(move || {
             let data = attempt(|| match kind.as_str() {
-                "systemInfo" => core("systemCards", json!({})),
-                "systemLive" if cards.is_null() => Ok(json!([])),
-                "systemLive" => core("systemLive", json!({ "cards": cards })),
                 "monitor" => Ok(json!({ "on": on, "status": core("monitorStatus", json!({}))?, "sharing": core("monitorSharing", json!({}))?,
                     "groups": core("monitorSnapshot", json!({}))? })),
                 "health" => core("driveCards", json!({})),
@@ -242,16 +234,13 @@ impl App {
             });
             #[derive(Serialize)]
             struct Answer<'a, T> { r#type: &'a str, data: T }
-            with(move |a| {
-                if kind == "systemInfo" && let Ok(cards) = &data {
-                    a.tools.system_cards = cards.clone();
-                }
+            with(move |_| {
                 if page != web::number() {
                     return;
                 }
                 match data {
                     Err(e) => web::send(json!({ "type": kind, "error": e })),
-                    Ok(cards) if kind.starts_with("system") || kind == "health" => web::send(Answer { r#type: &kind, data: ordered(cards) }),
+                    Ok(cards) if kind == "health" => web::send(Answer { r#type: &kind, data: ordered(cards) }),
                     Ok(data) => web::send(json!({ "type": kind, "data": data })),
                 }
             });
@@ -525,7 +514,7 @@ pub fn on_message(a: &mut App, kind: &str, m: &Value) -> Res<()> {
     let busy = a.tools.launching; // the profile is in use
     match kind {
         "monitorReset" => { thread::spawn(|| core("monitorReset", json!({}))); }
-        "systemInfo" | "systemLive" | "monitor" | "health" | "startups" => a.read_tools(kind, m["view"].as_str()),
+        "monitor" | "health" | "startups" => a.read_tools(kind, m["view"].as_str()),
         "startupToggle" => {
             let entry = m["entry"].clone();
             thread::spawn(move || {

@@ -83,7 +83,6 @@
     mode=i;tabs.forEach(x=>x.classList.toggle("on",x===b));render();
   });
   query.oninput=category.onchange=render;
-  $("#systemTweaks").onclick=()=>$('nav [data-page="tweaks"]').click();
   $("#tweakReload").onclick=()=>request();
   $('nav [data-page="tweaks"]').addEventListener("click",()=>request());
   window.chrome?.webview?.addEventListener("message",({data:m})=>{

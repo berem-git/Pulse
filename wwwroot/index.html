@@ -502,16 +502,16 @@
     </div>
   </section>
   <section id="processor" class="utility">
-    <header class="page"><div><h1>Процессор</h1><p>Меньше мощность, частота и напряжение — холоднее и тише.</p></div></header>
+    <header class="page"><div><h1>Процессор</h1><p>Меньше мощность, частота и напряжение — холоднее и тише. Больше — быстрее и горячее.</p></div></header>
     <div class="card" id="cpuTop">
       <h3 id="cpuName">Процессор</h3><p id="cpuWho" role="status">Читаю процессор…</p>
       <div id="cpuLive"></div>
     </div>
     <div id="cpuRest" hidden>
-      <div class="card entries" id="cpuPower"><div class="toolRow"><div><b>Мощность</b><small>Сколько ватт процессор может потреблять долго и в коротком рывке.</small></div></div><div></div></div>
-      <div class="card entries" id="cpuRatios"><div class="toolRow"><div><b>Частота ядер</b><small>Множитель, выше которого ядра не пойдут: 50 — это 5000 МГц.</small></div></div><div></div></div>
-      <div class="card entries" id="cpuVolts"><div class="toolRow"><div><b>Андервольт</b><small>Меньше напряжение — холоднее при той же частоте. Слишком низкое даёт зависания и перезагрузки: снижайте по 10 мВ и проверяйте.</small></div></div><div></div></div>
-      <p class="diskNote">Мощность и частоту Pulse только снижает, напряжение не поднимает выше заводского. Когда Pulse закрыт, действуют настройки BIOS. <button class="lookLink" id="cpuBios">Вернуть как в BIOS</button></p>
+      <div class="card entries" id="cpuPower"><div class="toolRow"><div><b>Мощность и ток</b><small>Сколько ватт процессор может потреблять долго и в коротком рывке и сколько ампер брать. Упрётся — сбросит частоту.</small></div></div><div></div></div>
+      <div class="card entries" id="cpuRatios"><div class="toolRow"><div><b>Частота</b><small>Множитель, выше которого ядра и кэш не пойдут: 50 — это 5000 МГц.</small></div></div><div></div></div>
+      <div class="card entries" id="cpuVolts"><div class="toolRow"><div><b>Смещение напряжения</b><small>Минус — холоднее, но слишком низкое даёт зависания: меняйте по 10 мВ и проверяйте. Плюс помогает удержать высокую частоту, но сильнее греет и изнашивает процессор. Ядра и кэш L3 питаются вместе и получают большее из двух, поэтому сдвигайте их одинаково.</small></div></div><div></div></div>
+      <p class="diskNote">Если ползунка не хватает, введите своё число в поле. Когда Pulse закрыт, действуют настройки BIOS. <button class="lookLink" id="cpuBios">Вернуть как в BIOS</button></p>
       <div class="card entries" id="cpuChanged" hidden><p role="status">Настройки изменены, процессор их ещё не получил.</p><button class="ghost" id="cpuReset">Сбросить</button><button class="primary" id="cpuApply">Применить</button></div>
     </div>
   </section>
@@ -608,18 +608,14 @@
     </div>
   </section>
   <section id="systemInfo" class="utility">
-    <header class="page"><div><h1>Система</h1><p id="systemTime">Выделите текст и нажмите Ctrl+C</p></div>
-      <div class="studioLine"><button class="ghost" id="systemTweaks">Твики Windows</button><button class="ghost" id="copySystem" disabled>Скопировать всё</button><button class="ghost" data-reload="systemInfo">Обновить</button></div>
-    </header>
+    <header class="page"><h1>Система</h1></header>
     <div class="monitorBar">
-      <div class="seg" id="systemTabs"><button class="on" data-view="info" aria-pressed="true">Характеристики</button><button data-view="monitor" aria-pressed="false">Мониторинг</button></div>
-      <label class="monitorOnly" for="monitorFeed">Передавать в RivaTuner <button class="switch" role="switch" id="monitorFeed" aria-checked="false"></button></label>
-      <button class="ghost monitorOnly" id="monitorReset">Сбросить мин / макс</button>
-      <small class="monitorOnly" id="monitorStatus" role="status"></small>
+      <div class="seg" id="monitorViews"><button class="on" data-view="Обзор" aria-pressed="true">Обзор</button><button data-view="Процессор" aria-pressed="false">Процессор</button><button data-view="Видеокарта" aria-pressed="false">Видеокарта</button><button data-view="Память" aria-pressed="false">Память</button><button data-view="Плата" aria-pressed="false">Плата</button></div>
+      <label for="monitorFeed">Передавать в RivaTuner <button class="switch" role="switch" id="monitorFeed" aria-checked="false"></button></label>
+      <button class="ghost" id="monitorReset">Сбросить мин / макс</button>
+      <small id="monitorStatus" role="status"></small>
     </div>
-    <div class="seg" id="monitorViews"><button class="on" data-view="Обзор" aria-pressed="true">Обзор</button><button data-view="Процессор" aria-pressed="false">Процессор</button><button data-view="Видеокарта" aria-pressed="false">Видеокарта</button><button data-view="Память" aria-pressed="false">Память</button><button data-view="Плата" aria-pressed="false">Плата</button></div>
-    <div class="infoCards" id="systemData"></div>
-    <div id="monitorData" hidden></div>
+    <div id="monitorData">Чтение датчиков…</div>
   </section>
   <section id="startups" class="utility">
     <header class="page"><div><h1>Автозагрузка</h1><p>Программы, которые запускаются при входе в Windows.</p></div><button class="ghost" data-reload="startups">Обновить</button></header>

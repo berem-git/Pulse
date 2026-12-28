@@ -69,50 +69,28 @@
     $("#appNotice").textContent=m.status;
     showApps();
   });
-  const outputs={systemInfo:$("#systemData"),health:$("#healthData"),startups:$("#startData"),cleanup:$("#cleanData")};
+  const outputs={health:$("#healthData"),startups:$("#startData"),cleanup:$("#cleanData")};
   const size=b=>b<1024?b+" Б":b<1048576?Math.ceil(b/1024)+" КБ":b<1073741824?(b/1048576).toLocaleString("ru-RU",{maximumFractionDigits:1})+" МБ":(b/1073741824).toLocaleString("ru-RU",{maximumFractionDigits:2})+" ГБ";
   let startups=[], analyzing=false, categories=[];
   function read(type){
-    if(type==="systemInfo"){
-      $("#copySystem").disabled=true;
-      $("#systemTime").textContent="Чтение характеристик…";
-    }
     outputs[type].textContent="Загрузка…";
     const refresh=$('[data-reload="'+type+'"]');
     if(refresh)refresh.disabled=true;
     post(type==="cleanup"?{type,days:+$("#tempAge").value,oldCacheOnly:$("#cacheAge").value==="old"}:{type});
   }
-  for(const type of ["systemInfo","startups"]) $('nav [data-page="'+type+'"]').addEventListener("click",()=>read(type));
+  $('nav [data-page="startups"]').addEventListener("click",()=>read("startups"));
   document.querySelectorAll("[data-reload]").forEach(b=>b.onclick=()=>read(b.dataset.reload));
   $("#driveHealth").ontoggle=e=>{if(e.target.open)read("health")};
-  const moduleFields={slot:"Слот",capacity:"Объём",type:"Тип",speed:"Скорость",manufacturer:"Производитель",model:"Модель",voltage:"По SMBIOS",vdd:"VDD",vddq:"VDDQ",vpp:"VPP",temperature:"Температура",power:"Мощность"};
-  function memoryTable(modules){
-    const table=node("table","","ramTable");
-    const labels=table.createTHead().insertRow();
-    for(const title of Object.values(moduleFields))labels.append(node("th",title));
-    const body=table.createTBody();
-    for(const module of modules){
-      const row=body.insertRow();
-      for(const [key,title] of Object.entries(moduleFields)){
-        const cell=row.insertCell();
-        cell.dataset.label=title;
-        cell.textContent=module[key];
-      }
-    }
-    return table;
-  }
-  let systemReport="";
-  // Sensor values of the open System section: the next request goes a second after the answer, none when the section is left.
   let liveTimer,justOpened=false; // a page just opened shows old values: its fresh ones are there half a second later
   function watchSystem(){
     clearTimeout(liveTimer);
-    if(!document.hidden && $("#systemInfo.on"))liveTimer=setTimeout(()=>monitoring()?askMonitor():post({type:"systemLive"}),!monitoring()?1000:justOpened?500:2000);
+    if(!document.hidden && $("#systemInfo.on"))liveTimer=setTimeout(askMonitor,justOpened?500:2000);
     justOpened=false;
   }
   // «Мониторинг»: the page asks every two seconds, as often as the sensors are read; nobody asks — nothing is read for it.
   // Only the sensors of the open page are read.
   const askMonitor=()=>post({type:"monitor",view:monitorView});
-  const monitoring=()=>$("#systemInfo").classList.contains("monitoring"),monitorHost=$("#monitorData");
+  const monitorHost=$("#monitorData");
   // What the overview shows of a device, in this order; its own page has everything.
   const mainRows={
     "Процессор":{"Температура":"Температура","Загрузка":"Загрузка","Напряжение ядер (Vcore)":"Vcore","Запрошенное напряжение (VID)":"VID","Частота P-ядер":"P-ядра","Частота E-ядер":"E-ядра","Частота ядер":"Ядра","Частота Ring/LLC (кэш L3)":"Ring","Мощность всего процессора":"Мощность"},
@@ -194,7 +172,7 @@
   // The same tiles for «Процессор».
   window.mainTiles=(groups,view)=>{
     const d=devicesOf(groups).find(d=>d.view===view);
-    return d&&{name:d.name,tiles:tiles([...mainOf(d),...d.settings.flatMap(s=>s.rows.filter(r=>r.title==="Офсет ядер").map(r=>({...r,title:"Офсет"})))],"main")};
+    return d&&{name:d.name,tiles:tiles([...mainOf(d),...d.settings.flatMap(s=>["Офсет ядер","Лимит тока (IccMax)"].flatMap((title,i)=>s.rows.filter(r=>r.title===title).map(r=>({...r,title:["Офсет","Лимит тока"][i]}))))],"main")};
   };
   function devicePage(d){
     const is=unit=>r=>r.value.endsWith(unit)||r.max.endsWith(unit),fan=is("об/мин"),heat=is("°C"),short=mainRows[d.view];
@@ -237,7 +215,7 @@
     const toggle=$("#monitorFeed"),status=$("#monitorStatus");
     toggle.classList.toggle("on",m.on);toggle.setAttribute("aria-checked",String(m.on));
     if(status.textContent!==m.status)status.textContent=m.status;
-    status.className="monitorOnly "+(m.sharing?"live":m.on?"wait":"");
+    status.className=m.sharing?"live":m.on?"wait":"";
     if(!m.groups.length){monitorHost.textContent="Чтение датчиков…";return}
     const devices=devicesOf(m.groups);
     const shown=devices.filter(d=>d.view===monitorView),fresh=node("div");
@@ -269,13 +247,6 @@
   $("#monitorViews").onclick=e=>{if(e.target.dataset.view)showMonitor(e.target.dataset.view)};
   monitorHost.onclick=e=>{if(e.target.dataset.view&&e.target.tagName==="BUTTON"){showMonitor(e.target.dataset.view);$("#monitorViews .on").focus()}};
   monitorHost.addEventListener("toggle",e=>{if(e.target.isConnected)openFolds[e.target.open?"add":"delete"](e.target.dataset.group)},true);
-  $("#systemTabs").onclick=e=>{
-    const view=e.target.dataset.view;if(!view)return;
-    $("#systemInfo").classList.toggle("monitoring",view==="monitor");
-    for(const b of $("#systemTabs").children){b.classList.toggle("on",b===e.target);b.setAttribute("aria-pressed",String(b===e.target))}
-    $("#systemData").hidden=view==="monitor";monitorHost.hidden=view!=="monitor";
-    if(view==="monitor"){justOpened=true;askMonitor()}else watchSystem();
-  };
   $("#monitorFeed").onclick=e=>{
     const on=!e.currentTarget.classList.contains("on");
     e.currentTarget.classList.toggle("on",on);e.currentTarget.setAttribute("aria-checked",String(on));
@@ -284,60 +255,18 @@
   $("#monitorReset").onclick=()=>post({type:"monitorReset"});
   document.addEventListener("visibilitychange",watchSystem);
   document.querySelectorAll("nav button").forEach(b=>b.addEventListener("click",watchSystem));
-  // Changes only the values that differ: the rest of the section keeps its text selection.
-  function updateSystem(data){
-    const host=outputs.systemInfo;
-    if(!host.querySelector(".card"))return; // being reloaded
-    const fresh=node("div");
-    cards(fresh,data);
-    const values=fresh.querySelectorAll("b,td");
-    host.querySelectorAll("b,td").forEach((n,i)=>{if(values[i] && n.textContent!==values[i].textContent)n.textContent=values[i].textContent});
-    describeSystem(data);
-  }
-  function describeSystem(data){
-    $("#systemTime").textContent="Данные на "+new Date().toLocaleTimeString("ru-RU")+" · Выделите текст и нажмите Ctrl+C";
-    systemReport=data.map(card=>[
-      card.title,...Object.entries(card.fields).concat(card.timings||[]).map(([k,v])=>k+" — "+v),
-      ...(card.modules||[]).map(m=>Object.entries(moduleFields).map(([key,title])=>title+" — "+m[key]).join(" | "))
-    ].join("\n")).join("\n\n");
-    $("#copySystem").disabled=!systemReport;
-  }
-  $("#copySystem").onclick=async()=>{
-    try{
-      await navigator.clipboard.writeText(systemReport);
-      toast("Характеристики скопированы");
-    }catch{
-      const selection=getSelection();
-      selection.selectAllChildren(outputs.systemInfo);
-      if(document.execCommand("copy"))toast("Характеристики скопированы");
-      else toast("Текст выделен. Нажмите Ctrl+C");
-    }
-  };
+  $('nav [data-page="systemInfo"]').addEventListener("click",()=>{justOpened=true;askMonitor()});
   function cards(host,data){
     host.replaceChildren();
-    if(host===outputs.systemInfo)describeSystem(data);
     if(!data.length)host.textContent="Нет доступных данных";
     for(const card of data){
-      const block=node("div","","card"+(card.modules?" wide ramCard":""));
+      const block=node("div","","card");
       block.append(node("h3",card.title));
-      const values=card.modules?node("div","","ramSummary"):block;
-      if(card.modules)block.append(values);
       for(const [label,value] of Object.entries(card.fields)){
         const line=node("div","","studioLine");
         line.append(node("span",label),node("b",value));
-        values.append(line);
+        block.append(line);
       }
-      if(card.timings){
-        const timings=node("div","","ramSummary timings");
-        for(const [label,value] of card.timings){
-          const line=node("div","","studioLine");
-          line.append(node("span",label),node("b",value));
-          timings.append(line);
-        }
-        block.append(node("h4","Тайминги и частота"),timings);
-      }
-      if(card.modules?.length)block.append(memoryTable(card.modules));
-      if(card.modules)block.append(node("p","VDD — питание памяти, VDDQ — линий данных, VPP — управляющих цепей. Показания обновляются, пока открыт этот раздел. Мощность приблизительная: чип питания планки измеряет ток с шагом 0,125 А. Измеренные напряжения есть только при запущенном HWiNFO, Pulse показывает заданные. Прочерк означает, что данных нет.","sensorNote"));
       host.append(block);
     }
   }
@@ -424,23 +353,15 @@
       watchSystem();
       return;
     }
-    if(m.type==="systemLive"){
-      if(m.data)updateSystem(m.data);
-      watchSystem();
-      return;
-    }
     if(!Object.hasOwn(outputs,m.type))return;
     const host=outputs[m.type],refresh=$('[data-reload="'+m.type+'"]');
     if(refresh)refresh.disabled=false;
     if(m.type==="cleanup"){
       analyzing=false;$("#cleanScan").disabled=host.inert=$("#cleanOptions").inert=false;$("#cleanScan").textContent="Анализировать";
     }
-    if(m.error){host.textContent=m.error;if(m.type==="systemInfo")$("#systemTime").textContent="Обновите данные";return}
+    if(m.error){host.textContent=m.error;return}
     if(m.type==="startups"){startups=m.data;renderStartup()}
     else if(m.type==="cleanup")renderClean(m);
-    else{
-      cards(host,m.data);
-      if(m.type==="systemInfo")watchSystem();
-    }
+    else cards(host,m.data);
   });
 })();

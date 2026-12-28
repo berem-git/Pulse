@@ -2,7 +2,7 @@
 use super::page::App;
 use super::window::{attempt, lock, post};
 use super::{folder, web};
-use crate::limits::{Engine, LEAST, Memory, Settings, open};
+use crate::limits::{Engine, LEAST, MOST, Memory, Settings, open};
 use crate::shared::{Res, ticks};
 use serde_json::{Value, json};
 use std::fs;
@@ -58,7 +58,7 @@ pub fn stop() {
     }
 }
 
-/// Is there for a minute after every write, and as long as the voltage is below that of the BIOS. Found at the start: Pulse or the PC crashed
+/// Is there for a minute after every write, and as long as something goes beyond the BIOS. Found at the start: Pulse or the PC crashed
 /// with these settings, they do not come back by themselves.
 fn mark() -> PathBuf {
     folder().join("cpu-trying.txt")
@@ -86,7 +86,7 @@ struct Keeper {
 
 impl Keeper {
     fn new() -> Self {
-        let stopped = mark().is_file().then(|| "В прошлый раз Pulse или компьютер завершились аварийно, поэтому ваши настройки не включены, действуют настройки BIOS. Если были сбои, снижайте напряжение меньше.".into());
+        let stopped = mark().is_file().then(|| "В прошлый раз Pulse или компьютер завершились аварийно, поэтому ваши настройки не включены, действуют настройки BIOS. Если были сбои, выберите значения осторожнее.".into());
         Self { settings: Settings::default(), engine: None, error: None, stopped, trial: None, rewrites: (0, 0) }
     }
 
@@ -150,8 +150,8 @@ impl Keeper {
         let settings = self.settings;
         let Some(engine) = self.open() else { return };
         let done = fs::write(mark(), "").map_err(|e| e.to_string()).and_then(|()| engine.apply(&settings, keep));
-        let deeper = done.is_ok() && engine.deeper(&settings);
-        self.trial = Some(if deeper { i64::MAX } else { ticks() + TRIAL });
+        let risky = done.is_ok() && engine.risky(&settings);
+        self.trial = Some(if risky { i64::MAX } else { ticks() + TRIAL });
         if let Err(e) = done {
             self.stopped = Some(e);
         }
@@ -179,13 +179,15 @@ impl Keeper {
     }
 
     fn show(&mut self) {
-        let mut message = json!({ "type": "limits", "settings": self.settings, "least": LEAST });
+        let mut message = json!({ "type": "limits", "settings": self.settings, "least": LEAST, "most": MOST });
         if let Some(engine) = self.open() {
-            let ([long, short, performance, efficient], [power, ratios, _]) = (engine.bios(), engine.open_to());
-            message["bios"] = json!({ "long": long, "short": short, "performance": performance, "efficient": efficient });
-            message["offset"] = json!(engine.offset()); // of the BIOS, the lowest, the highest
+            let ([long, short, performance, efficient, ring, amperes], [power, ratios, current]) = (engine.bios(), engine.open_to());
+            message["bios"] = json!({ "long": long, "short": short, "performance": performance, "efficient": efficient, "ring": ring, "current": amperes });
+            let [cores, cache, l2] = engine.offsets(); // of the BIOS, the lowest, the highest
+            message["offsets"] = json!({ "offset": cores, "cache": cache, "l2": l2 });
             message["power"] = power.into();
             message["ratios"] = ratios.into();
+            message["current"] = current.into();
         }
         message["error"] = json!(self.error);
         message["stopped"] = json!(self.stopped);

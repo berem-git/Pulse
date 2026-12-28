@@ -1,19 +1,21 @@
-// «Процессор»: power limits and ratios, only down from what the BIOS set, and the undervolt. What is sent is checked again by the app.
+// «Процессор»: power and current limits, ratios and voltage offsets. What is sent is checked again by the app.
 (()=>{
-  const panel=$("#processor"),KEYS=["long","short","performance","efficient","offset"],BIOS={long:0,short:0,performance:0,efficient:0,offset:null};
+  const panel=$("#processor"),KEYS=["long","short","performance","efficient","ring","current","offset","cache","l2"],BIOS={long:0,short:0,performance:0,efficient:0,ring:0,current:0,offset:null,cache:null,l2:null};
   let state,draft;
   const node=(tag,text,cls)=>{const n=document.createElement(tag);n.textContent=text||"";if(cls)n.className=cls;return n};
   // A limit the BIOS switched off has the end of its slider above every processor.
-  const FREE=400,top=key=>key==="offset"?state.offset[2]:state.bios[key]??(key==="long"||key==="short"?FREE:0);
-  const own=key=>key==="offset"?state.offset[0]:top(key),less=key=>draft[key]!==BIOS[key];
-  const value=key=>less(key)?Math.min(draft[key],top(key)):own(key);
+  const FREE={long:400,short:400,current:511},volts=key=>state.offsets[key];
+  const own=key=>volts(key)?volts(key)[0]:state.bios[key]??FREE[key]??0,less=key=>draft[key]!==BIOS[key];
+  const value=key=>less(key)?draft[key]:own(key);
   const edited=()=>KEYS.some(key=>draft[key]!==state.settings[key]);
   let rows=[];
-  function line(title,key,least,note){
-    const label=node("label",title,"gpuLine"),range=node("input"),number=node("input","","inp"),out=node("output"),max=top(key);
-    Object.assign(range,{type:"range",min:least,max,step:1});Object.assign(number,{type:"number",min:least,max,step:1});
+  // The slider covers the usual values, the field takes everything from `least` to `most`.
+  function line(title,key,least,most,usual,note){
+    const label=node("label",title,"gpuLine"),range=node("input"),number=node("input","","inp"),out=node("output"),unlimited=!volts(key)&&state.bios[key]==null;
+    const max=unlimited?own(key):Math.max(most,own(key)),low=Math.max(least,Math.min(usual[0],own(key))),high=Math.min(max,Math.max(usual[1],own(key)));
+    Object.assign(range,{type:"range",min:low,max:high,step:1});Object.assign(number,{type:"number",min:least,max,step:1,title:"От "+least+" до "+max});
     range.setAttribute("aria-label",title);
-    label.show=()=>{range.value=value(key);if(document.activeElement!==number)number.value=value(key);range.style.setProperty("--p",(value(key)-least)/(max-least||1)*100+"%");out.textContent=note(value(key))+(less(key)?key==="offset"?", в BIOS "+own(key):"":key!=="offset"&&state.bios[key]==null?", в BIOS без лимита":", как в BIOS")};
+    label.show=()=>{range.value=value(key);if(document.activeElement!==number)number.value=value(key);range.style.setProperty("--p",(range.value-low)/(high-low||1)*100+"%");out.textContent=note(value(key))+(unlimited?", в BIOS без лимита":less(key)?", в BIOS "+own(key):", как в BIOS")};
     const set=v=>{
       v=Math.min(Math.max(Number.isFinite(v)?Math.round(v):own(key),least),max);draft[key]=v===own(key)?BIOS[key]:v;
       // The long limit is never above the short one.
@@ -30,11 +32,12 @@
     $("#cpuChanged").hidden=!edited()&&!(state.stopped&&KEYS.some(less));$("#cpuBios").hidden=!KEYS.some(less);
   }
   function build(){
-    const [watts,ratio]=state.least,fill=(id,open,closed,lines)=>{const box=$(id).lastElementChild;box.replaceChildren(...(open?lines():[node("p",closed,"diskNote")]))};
+    const [watts,ratio,amperes]=state.least.map((least,i)=>[least,state.most[i]]),fill=(id,open,closed,lines)=>{const box=$(id).lastElementChild;box.replaceChildren(...(open?lines():[node("p",closed,"diskNote")]))};
     rows=[];const add=(...a)=>{const row=line(...a);rows.push(row);return row};
-    fill("#cpuPower",state.power,"BIOS запрещает менять мощность из Windows.",()=>[add("Длительная","long",watts,()=>"Вт"),add("Короткая","short",watts,()=>"Вт")]);
-    fill("#cpuRatios",state.ratios,"BIOS или процессор не дают менять множители.",()=>[["P-ядра","performance"],["E-ядра","efficient"]].filter(([,key])=>state.bios[key]).map(([title,key])=>add(title,key,ratio,v=>"= "+v*100+" МГц")));
-    fill("#cpuVolts",state.offset,"BIOS или процессор не дают менять напряжение, либо в BIOS задано постоянное.",()=>[add("Смещение","offset",state.offset[1],()=>"мВ")]);
+    fill("#cpuPower",state.power||state.current,"BIOS запрещает менять мощность из Windows.",()=>[...(state.power?[add("Длительная","long",...watts,[0,400],()=>"Вт"),add("Короткая","short",...watts,[0,400],()=>"Вт")]:[]),...(state.current?[add("Ток (IccMax)","current",...amperes,[0,400],()=>"А")]:[])]);
+    fill("#cpuRatios",state.ratios||state.bios.ring,"BIOS или процессор не дают менять множители.",()=>[["P-ядра","performance"],["E-ядра","efficient"],["Ring (кэш L3)","ring"]].filter(([,key])=>state.bios[key]&&(state.ratios||key==="ring")).map(([title,key])=>add(title,key,...ratio,[0,own(key)+6],v=>"= "+v*100+" МГц")));
+    const offsets=[["Ядра","offset"],["Кэш L3 (Ring)","cache"],["Кэш L2 E-ядер","l2"]].filter(([,key])=>volts(key));
+    fill("#cpuVolts",offsets.length,"BIOS или процессор не дают менять напряжение, либо в BIOS задано постоянное.",()=>offsets.map(([title,key])=>add(title,key,...volts(key).slice(1),[-250,100],()=>"мВ")));
     show();
   }
   function render(){
@@ -44,7 +47,7 @@
     $("#cpuRest").hidden=!state.bios;
   }
   function receive(m){
-    const fresh=!draft||!edited()||JSON.stringify([state.bios,state.offset])!==JSON.stringify([m.bios,m.offset]);
+    const fresh=!draft||!edited()||JSON.stringify([state.bios,state.offsets])!==JSON.stringify([m.bios,m.offsets]);
     state=m;
     if(fresh)draft={...m.settings};
     render();
@@ -69,5 +72,5 @@
     if(m.type==="monitor"&&m.data&&panel.classList.contains("on"))live(m.data.groups);
   });
   // A plain browser shows an example.
-  else receive({settings:{long:125,short:180,performance:0,efficient:0,offset:null},offset:[-50,-150,0],least:[35,16],bios:{long:250,short:250,performance:54,efficient:43},power:true,ratios:true,active:true});
+  else receive({settings:{long:125,short:180,performance:0,efficient:0,ring:0,current:0,offset:null,cache:null,l2:null},offsets:{offset:[-50,-500,100],cache:[-50,-500,100],l2:[0,-500,100]},least:[35,16,100],most:[4095,65,511],bios:{long:250,short:250,performance:54,efficient:43,ring:48,current:307},current:true,power:true,ratios:true,active:true});
 })();

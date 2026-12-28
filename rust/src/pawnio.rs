@@ -82,7 +82,7 @@ impl Driver for Module {
 }
 
 /// The GET commands of the overclocking mailbox. From 0x10 on the next number up is always the matching SET, which changes the voltage of the
-/// processor: never add one. The one the owner may use is Write::Undervolt.
+/// processor: never add one. Those the owner may use are Write::Offset and Write::Current.
 #[derive(Clone, Copy)]
 pub(crate) enum Get {
     Capabilities = 0x01,
@@ -95,16 +95,20 @@ const MAILBOX: u32 = 0x150;
 const LOAD_LINE: u32 = 0x607;
 const LOAD_LINE_DATA: u32 = 0x608;
 
-/// What the owner may lower. The register of each.
+/// Far above what any of these processors reaches: against a slip of the finger.
+pub(crate) const HIGHEST_RATIO: u8 = 65;
+
+/// What the owner may change. The register of each.
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum Limit {
     Power = 0x610,
     Performance = 0x1AD, // ratios of the P-cores, a byte for every number of busy ones
     Efficient = 0x650,
+    Ring = 0x620, // the highest ratio in the bits 6:0, the lowest in 14:8
 }
 
 impl Limit {
-    /// Not above what the BIOS set, not so low that the PC stands still, nothing else in the register touched.
+    /// Not so low that the PC stands still, nothing else in the register touched. Above the BIOS is the choice of the owner.
     fn allows(self, value: u64, bios: u64) -> bool {
         if value == bios {
             return true;
@@ -115,29 +119,42 @@ impl Limit {
                 const ON: u64 = 1 << 15;
                 (value | bios) >> 63 == 0 && (value ^ bios) & !((WATTS | ON) << 32 | WATTS | ON) == 0 && [0, 32].into_iter().all(|at| {
                     let (new, old) = (value >> at & (WATTS | ON), bios >> at & (WATTS | ON));
-                    new == old || new & ON != 0 && new & WATTS >= 35 * 8 && (old & ON == 0 || new & WATTS < old & WATTS)
+                    new == old || new & ON != 0 && new & WATTS >= 35 * 8
                 })
             }
-            Limit::Performance | Limit::Efficient => value.to_le_bytes().iter().zip(bios.to_le_bytes()).all(|(&new, old)| new == old || (16..old).contains(&new)),
+            Limit::Ring => (value ^ bios) & !0x7F == 0 && ((bios >> 8 & 0x7F).max(16)..=HIGHEST_RATIO as u64).contains(&(value & 0x7F)),
+            Limit::Performance | Limit::Efficient => value.to_le_bytes().iter().zip(bios.to_le_bytes()).all(|(&new, old)| new == old || old != 0 && (16..=HIGHEST_RATIO).contains(&new)),
         }
     }
 }
 
-/// In 1/1024 V, about -150 mV: lower than any processor of these generations is stable with.
-pub(crate) const DEEPEST: i32 = -154;
+/// In 1/1024 V, -500 mV: less than any processor of these generations runs with. Too little voltage only crashes.
+pub(crate) const DEEPEST: i32 = -512;
+/// +100 mV. More wears these processors out: keep it.
+pub(crate) const HIGHEST: i32 = 102;
 
-/// `data` is what the mailbox tells about a domain: the offset of the voltage in the bits 31:21. Only the offset may differ from the BIOS, and it
-/// only lowers the factory voltage. Core and ring share one supply, no other domain is touched.
-fn undervolts(domain: u8, data: u32, bios: u32) -> bool {
+/// `data` is what the mailbox tells about a domain: the offset of the voltage in the bits 31:21. Only the offset may differ from the BIOS.
+/// Cores, ring and the L2 of the E-cores, no other domain is touched.
+fn fits_offset(domain: u8, data: u32, bios: u32) -> bool {
     const OVERRIDE: u32 = 1 << 20;
-    let fits = data == bios || (DEEPEST..=0).contains(&(data as i32 >> 21)) && bios & OVERRIDE == 0;
-    [0, 2].contains(&domain) && (data ^ bios) << 11 == 0 && fits
+    let fits = data == bios || (DEEPEST..=HIGHEST).contains(&(data as i32 >> 21)) && bios & OVERRIDE == 0;
+    [0, 2, 5].contains(&domain) && (data ^ bios) << 11 == 0 && fits
+}
+
+/// Quarters of an ampere: with less the PC is hardly usable.
+pub(crate) const LEAST_CURRENT: u32 = 100 * 4;
+pub(crate) const UNLIMITED: u32 = 1 << 31;
+
+/// `data` is the answer to IccMax: quarters of an ampere in the bits 10:0. Never without a limit.
+fn fits_current(data: u32, bios: u32) -> bool {
+    data == bios || (data ^ bios) & !(UNLIMITED | 0x7FF) == 0 && data & UNLIMITED == 0 && data & 0x7FF >= LEAST_CURRENT
 }
 
 /// Everything that can be written to the processor. The arguments of the questions are bytes, so they cannot reach into the command.
 enum Write {
-    Lower(Limit, u64),
-    Undervolt(u8, u32),
+    Limit(Limit, u64),
+    Offset(u8, u32),
+    Current(u8, u32),
     Ask(Get, u8),
     ClearLoadLineData,
     AskLoadLine(u8),
@@ -147,8 +164,9 @@ impl Write {
     /// The register and its value.
     fn raw(self) -> (u32, u64) {
         match self {
-            Write::Lower(limit, value) => (limit as u32, value),
-            Write::Undervolt(domain, data) => (MAILBOX, (0x8000_0011 | (domain as u64) << 8) << 32 | data as u64),
+            Write::Limit(limit, value) => (limit as u32, value),
+            Write::Offset(domain, data) => (MAILBOX, (0x8000_0011 | (domain as u64) << 8) << 32 | data as u64),
+            Write::Current(regulator, data) => (MAILBOX, (0x8000_0017 | (regulator as u64) << 8) << 32 | data as u64),
             Write::Ask(command, domain) => (MAILBOX, (0x8000_0000 | (domain as u64) << 8 | command as u64) << 32),
             Write::ClearLoadLineData => (LOAD_LINE_DATA, 0),
             // READ_ACDC_LOADLINE_CMD of Intel's Slim Bootloader. 0x80000218 would be the write command.
@@ -197,14 +215,24 @@ impl<D: Driver> Registers<D> {
         self.msr.execute("ioctl_write_msr", &[index as i64, value as i64], &mut [])
     }
 
-    /// `bios`: what the register held before Pulse. This and `undervolt` are the only ways to change a setting of the processor.
-    pub fn lower(&self, limit: Limit, value: u64, bios: u64) -> bool {
-        limit.allows(value, bios) && self.write(Write::Lower(limit, value))
+    /// `bios`: what the register held before Pulse. This, `set_offset` and `set_current` are the only ways to change a setting of the processor.
+    pub fn set_limit(&self, limit: Limit, value: u64, bios: u64) -> bool {
+        limit.allows(value, bios) && self.write(Write::Limit(limit, value))
     }
 
     /// Hold MailboxLock. `bios`: what VoltageOffset answered before Pulse. The caller reads it back: a BIOS may refuse without an error.
-    pub fn undervolt(&self, domain: u8, data: u32, bios: u32) -> bool {
-        undervolts(domain, data, bios) && self.exchange(Write::Undervolt(domain, data)).is_some()
+    pub fn set_offset(&self, domain: u8, data: u32, bios: u32) -> bool {
+        fits_offset(domain, data, bios) && self.exchange(Write::Offset(domain, data)).is_some()
+    }
+
+    /// Hold MailboxLock. `bios`: what IccMax answered before Pulse. The caller reads it back.
+    pub fn set_current(&self, regulator: u8, data: u32, bios: u32) -> bool {
+        fits_current(data, bios) && self.exchange(Write::Current(regulator, data)).is_some()
+    }
+
+    /// Hold MailboxLock. The voltage regulator that feeds the cores.
+    pub fn core_regulator(&self) -> Option<u8> {
+        self.oc_mailbox(Get::Topology, 0).map(|topology| (topology >> 8 & 15) as u8)
     }
 
     pub fn bar(&self, offset: u32) -> Option<u64> {
@@ -336,9 +364,9 @@ pub(crate) mod tests {
                         (0x150, 0x01) => 0x755,
                         (0x150, 0x04) => 0x300,
                         (0x150, 0x10) => written.iter().rev().find(|w| w.0 == 0x150 && w.1 >> 32 == last >> 32 | 1).map_or(0xF340_0000, |w| w.1 & 0xFFFF_FFFF),
-                        (0x150, 0x16) => 0x4D0,
+                        (0x150, 0x16) => written.iter().rev().find(|w| w.0 == 0x150 && w.1 >> 32 == last >> 32 | 1).map_or(0x4D0, |w| w.1 & 0xFFFF_FFFF),
                         (0x608, _) => 0x0400_0200,
-                        (0x610 | 0x1AD | 0x650, _) => written.iter().rev().chain(&self.first).find(|w| w.0 == index).map_or(0, |w| w.1),
+                        (0x610 | 0x1AD | 0x650 | 0x620, _) => written.iter().rev().chain(&self.first).find(|w| w.0 == index).map_or(0, |w| w.1),
                         _ => 0,
                     }, |f| f.1) as i64;
                 }
@@ -386,45 +414,67 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn only_lower_limits_are_written() {
+    fn only_sane_limits_are_written() {
         const POWER: u64 = 0x0042_87D0_00DF_87D0;
         let fake = Fake::default();
         let cpu = processor(&fake);
-        let power = |value| cpu.lower(Limit::Power, value, POWER);
-        assert!(power(POWER) && power(0x0042_87D0_00DF_83E8) && power(0x0042_8320_00DF_8320));
+        let power = |value| cpu.set_limit(Limit::Power, value, POWER);
+        assert!(power(POWER) && power(0x0042_87D0_00DF_83E8) && power(0x0042_8320_00DF_8320) && power(0x0042_8C80_00DF_8C80));
         fake.written.borrow_mut().clear();
-        // Higher, lower than 35 W, switched off, another time window, locked until the next start.
-        for value in [POWER + 1, POWER + (1 << 32), 0x0042_87D0_00DF_8117, POWER & !(1 << 15), POWER ^ 1 << 17, POWER | 1 << 63, 0] {
+        // Lower than 35 W, switched off, another time window, locked until the next start.
+        for value in [0x0042_87D0_00DF_8117, POWER & !(1 << 15), POWER ^ 1 << 17, POWER | 1 << 63, 0] {
             assert!(!power(value), "{value:X}");
         }
-        assert!(!cpu.lower(Limit::Power, (POWER | 1 << 63) - 8, POWER | 1 << 63));
-        let ratios = |value| cpu.lower(Limit::Performance, value, 0x3535_3535_3535_3636);
-        for value in [0x3535_3535_3535_3637, 0x3635_3535_3535_3636, 0x3535_3535_3535_350F, 0] {
+        assert!(!cpu.set_limit(Limit::Power, (POWER | 1 << 63) - 8, POWER | 1 << 63));
+        let ratios = |value| cpu.set_limit(Limit::Performance, value, 0x3535_3535_3535_3636);
+        for value in [0x3535_3535_3535_3642, 0xFF35_3535_3535_3636, 0x3535_3535_3535_350F, 0] {
             assert!(!ratios(value), "{value:X}");
         }
         assert!(fake.written.borrow().is_empty());
-        assert!(ratios(0x3232_3232_3232_3232) && cpu.lower(Limit::Efficient, 0x10, 0x2B) && fake.written.borrow().len() == 2);
+        assert!(ratios(0x3232_3232_3232_3232) && ratios(0x3636_3636_3636_3737) && cpu.set_limit(Limit::Efficient, 0x10, 0x2B) && fake.written.borrow().len() == 3);
     }
 
     #[test]
-    fn the_voltage_only_goes_below_the_factory() {
+    fn the_voltage_stays_in_its_bounds() {
         let fake = Fake::default();
         let cpu = processor(&fake);
         let data = |offset: i32| (offset << 21) as u32 | 48; // the ratio beside it stays
         let bios = data(-112);
-        for offset in [-154, -113, -50, 0] {
-            assert!(cpu.undervolt(2, data(offset), bios), "{offset}");
+        for offset in [-512, -113, 102, 0] {
+            assert!(cpu.set_offset(2, data(offset), bios), "{offset}");
         }
         assert_eq!(fake.written.borrow()[3], (0x150, 0x8000_0211_0000_0030));
         fake.written.borrow_mut().clear();
-        for offset in [-155, -1024, 1, 1023] {
-            assert!(!cpu.undervolt(0, data(offset), bios), "{offset}");
+        for offset in [-513, -1024, 103, 1023] {
+            assert!(!cpu.set_offset(0, data(offset), bios), "{offset}");
         }
         // Another ratio, a fixed voltage, a domain that is not the cores.
-        assert!(!cpu.undervolt(0, data(-50) + 1, bios) && !cpu.undervolt(0, data(-50) | 1 << 20, bios) && !cpu.undervolt(0, data(-50) | 1 << 20, bios | 1 << 20));
-        assert!([1, 3, 4, 5].iter().all(|&domain| !cpu.undervolt(domain, data(-50), bios)) && fake.written.borrow().is_empty());
+        assert!(!cpu.set_offset(0, data(-50) + 1, bios) && !cpu.set_offset(0, data(-50) | 1 << 20, bios) && !cpu.set_offset(0, data(-50) | 1 << 20, bios | 1 << 20));
+        assert!(cpu.set_offset(5, data(-50), bios) && fake.written.borrow_mut().pop().is_some());
+        assert!([1, 3, 4, 6].iter().all(|&domain| !cpu.set_offset(domain, data(-50), bios)) && fake.written.borrow().is_empty());
         // What the BIOS itself set can always come back.
-        assert!(cpu.undervolt(0, data(20), data(20)));
+        assert!(cpu.set_offset(0, data(200), data(200)));
+    }
+
+    #[test]
+    fn ring_and_current_stay_sane() {
+        let fake = Fake::default();
+        let cpu = processor(&fake);
+        let ring = |value| cpu.set_limit(Limit::Ring, value, 0x0830);
+        assert!(ring(0x0830) && ring(0x082D) && ring(0x0810) && ring(0x0832));
+        let current = |data| cpu.set_current(3, data, 0x4CC);
+        assert!(current(0x4CC) && current(1000) && current(400) && current(0x7FF) && cpu.set_current(3, 1000, UNLIMITED | 0x4CC));
+        assert_eq!(fake.written.borrow()[5], (0x150, 0x8000_0317_0000_03E8));
+        fake.written.borrow_mut().clear();
+        // Out of reach, too low, the lowest ratio changed, nothing at all.
+        for value in [0x0842, 0x080F, 0x072D, 0x0A2D, 0] {
+            assert!(!ring(value), "{value:X}");
+        }
+        assert!(!cpu.set_limit(Limit::Ring, 0x1E1D, 0x1E30)); // below the lowest ratio of the BIOS
+        for data in [399, 0, UNLIMITED | 1000, 1000 | 1 << 11] {
+            assert!(!current(data), "{data:X}");
+        }
+        assert!(fake.written.borrow().is_empty());
     }
 
     #[test]

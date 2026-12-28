@@ -80,45 +80,17 @@ aside { overflow-y:auto; scrollbar-width:thin; scrollbar-color:#474354 transpare
 .extras small,.toolRow small,.infoCards span,#startCount,.copyRow small{color:var(--muted);font-size:13px}
 .infoCards {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,340px),1fr));gap:12px}
 .infoCards h3,.copyGroup b {color:#d3b3fc;margin-bottom:10px;font-size:15px}
-.infoCards .wide{grid-column:1/-1}
-#systemData,#healthData {user-select:text;cursor:text}
+#healthData {user-select:text;cursor:text}
 .infoCards ::selection {background:#7245b4;color:white}
-#systemData {grid-template-columns:repeat(auto-fit,minmax(min(100%,410px),1fr));font-variant-numeric:tabular-nums}
-#systemData .card {min-width:0}
-#systemData .card:not(.wide):last-of-type {grid-column:1/-1}
-#systemData .ramSummary {display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:16px;padding:4px 0 16px}
-#systemData .ramSummary.timings {grid-template-columns:repeat(auto-fit,minmax(104px,1fr));border-top:1px solid var(--line);padding-top:14px}
-#systemData .ramCard h4 {margin:0 0 4px;font-size:12px;font-weight:500;color:var(--muted)}
-#systemData .sensorNote {margin:12px 0 0;font-size:12px;color:var(--muted);line-height:1.5}
-@container (max-width:800px) {#systemData .ramSummary {grid-template-columns:repeat(2,minmax(0,1fr))}}
-#systemData .ramSummary .studioLine {display:grid;gap:3px;border:0;padding:0}
-#systemData .ramSummary b {font-size:16px;max-width:100%;text-align:left}
-.ramTable {width:100%;border-collapse:collapse;text-align:left;font-size:13px}
-.ramTable td,.ramTable th {padding:9px 8px;border-top:1px solid var(--line);overflow-wrap:anywhere}
-.ramTable th {font-size:12px;color:var(--muted);font-weight:500}
-.ramTable td:first-child,.ramTable th:first-child {padding-left:0}
-.ramTable td:first-child {color:#d3b3fc;font-weight:600}
-.ramTable td:last-child,.ramTable th:last-child {text-align:right;padding-right:0}
-.ramCard {container-type:inline-size}
-@container (max-width:870px) {
-  .ramTable thead {display:none}
-  .ramTable,.ramTable tbody {display:block}
-  .ramTable tbody {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(250px,100%),1fr));gap:18px}
-  .ramTable tr {display:block}
-  .ramTable td {display:flex;gap:12px;justify-content:space-between;text-align:right;padding:6px 0}
-  .ramTable td::before {content:attr(data-label);color:var(--muted);font-weight:400}
-}
-.monitorBar {display:flex;align-items:center;flex-wrap:wrap;gap:8px 18px;margin-bottom:12px}
+.monitorBar {display:flex;align-items:center;flex-wrap:wrap;gap:10px 18px;margin-bottom:18px}
 .monitorBar label {display:flex;align-items:center;gap:10px;font-size:13px}
 .monitorBar .ghost {padding:8px 14px;font-size:13px}
 #monitorStatus {color:var(--muted);font-size:13px}
 #monitorStatus::before {content:"●";margin-right:6px;color:var(--faint)}
 #monitorStatus.live::before {color:var(--ok)}
 #monitorStatus.wait::before {color:var(--warn)}
-#systemInfo:not(.monitoring) .monitorOnly,#systemInfo.monitoring #systemTime,#systemInfo.monitoring header .studioLine,#monitorData[hidden],#systemData[hidden] {display:none}
-#systemInfo.monitoring header.page {margin-bottom:16px}
-#monitorViews {margin-bottom:18px;flex-wrap:wrap}
-#systemInfo:not(.monitoring) #monitorViews {display:none}
+#systemInfo header.page {margin-bottom:16px}
+#monitorViews {flex-wrap:wrap}
 #monitorData {container-type:inline-size;font-size:14px;font-variant-numeric:tabular-nums;user-select:text;cursor:text}
 #monitorData ::selection {background:#7245b4;color:white}
 #monitorData .device {display:grid;gap:16px;min-width:0}

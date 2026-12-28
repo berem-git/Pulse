@@ -4,7 +4,6 @@ use crate::disk::Res;
 use crate::number::decimal;
 use crate::pawnio::{Driver, Get, MailboxLock, Registers};
 use crate::shared::{Hardware, Sensor, running};
-use crate::snapshot::MAP;
 use crate::whea::Errors;
 use crate::{drives, pcinfo};
 use serde_json::{Value, json};
@@ -19,6 +18,9 @@ use windows::Win32::System::Threading::{MUTEX_MODIFY_STATE, OpenMutexW, SYNCHRON
 use windows::core::{HSTRING, w};
 
 // HWiNFO reading types.
+/// The shared memory of HWiNFO.
+const MAP: &str = r"Global\HWiNFO_SENS_SM2";
+
 const TEMP: u32 = 1;
 const VOLT: u32 = 2;
 const FAN_RPM: u32 = 3;
@@ -519,8 +521,7 @@ fn fixed_cpu(registers: &Registers<impl Driver>) -> Vec<Fixed> {
         (5, "L2 E-core Voltage Offset", "Офсет L2 E-ядер"), (4, "SA Voltage Offset", "Офсет SA")]
         .map(|(domain, label, title)| (VOLT, label, "V", title, registers.oc_mailbox(Get::VoltageOffset, domain).map(voltage_offset))).into();
     // Which regulator feeds the cores.
-    let Some(topology) = registers.oc_mailbox(Get::Topology, 0) else { return list };
-    let address = (topology >> 8 & 15) as u8;
+    let Some(address) = registers.core_regulator() else { return list };
     // Bit 31: no limit set.
     if let Some(icc) = registers.oc_mailbox(Get::IccMax, address).filter(|icc| icc >> 31 == 0) {
         list.push((AMP, "IA IccMax", "A", "Лимит тока (IccMax)", Some((icc & 0x7FF) as f64 * 0.25)));
@@ -1003,19 +1004,5 @@ mod tests {
         }).join();
         assert_eq!(call("monitorPause", &Value::Null), Some(Ok(Value::Null)));
         assert_eq!(call("monitorSharing", &Value::Null), Some(Ok(false.into())));
-    }
-
-    #[test]
-    fn the_cards_read_what_is_published() {
-        let name = format!(r"Local\PulseTest-cards-{}", std::process::id());
-        let mut devices = vec![];
-        device(&mut devices, 1, "empty", 1, "".into());
-        device(&mut devices, 1, "CPU [#0]: test", 0, "".into()).set(WATT, "CPU Package Power", "W", Some(120.5), "");
-        let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs();
-        let map = section(&name).unwrap();
-        assert!(write(&map, &layout(&devices, now)));
-        let mut fields = vec![];
-        crate::snapshot::Snapshot::read(&name).cpu(&mut fields, false);
-        assert_eq!(fields.last().unwrap(), &("Потребление".to_string(), decimal(120.5, 1, 1) + " Вт"));
     }
 }

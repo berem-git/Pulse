@@ -78,7 +78,6 @@ pub fn run() -> i32 {
     let admin = unsafe { IsUserAnAdmin() }.as_bool();
     match args[..] {
         ["--selftest"] => return report(selftest()),
-        ["--check-system"] => return report(core("systemCards", json!({})).map(|cards| serde_json::to_string(&tools::ordered(cards)).unwrap_or_default())),
         ["--check-tools"] => return report(check_tools()),
         // The workers run with the rights of a normal user.
         ["--user-uninstall", identity] => return if admin { 5 } else { exit_code(core("appStart", json!({ "identity": identity }))) },
@@ -126,7 +125,7 @@ fn selftest() -> Res<String> {
             return Err(format!("selftest: нет файла wwwroot/{file}"));
         }
     }
-    for (op, m) in [("appList", json!({})), ("startupList", json!({ "folders": startup_folders() })), ("tweakRows", json!({})), ("programTopology", json!({})), ("systemCards", json!({}))] {
+    for (op, m) in [("appList", json!({})), ("startupList", json!({ "folders": startup_folders() })), ("tweakRows", json!({})), ("programTopology", json!({}))] {
         if core(op, m).map_err(|e| format!("selftest: {op}: {e}"))?.as_array().is_none() {
             return Err(format!("selftest: {op}: нет ответа"));
         }
@@ -135,11 +134,11 @@ fn selftest() -> Res<String> {
 }
 
 fn check_tools() -> Res<String> {
-    let (cards, drives) = (core("systemCards", json!({}))?, core("driveCards", json!({}))?);
+    let drives = core("driveCards", json!({}))?;
     let rows = |value: &Value| value.as_array().cloned().unwrap_or_default();
     let word = |value: &Value| value.as_str().map_or_else(|| if value.is_null() { String::new() } else { value.to_string() }, String::from);
-    let (cards, drives) = (rows(&cards), rows(&drives));
-    let mut text = format!("System cards: {}, drives: {}", cards.len(), drives.len());
+    let drives = rows(&drives);
+    let mut text = format!("Drives: {}", drives.len());
     for drive in &drives {
         let fields: Vec<_> = rows(&drive["fields"]).iter().map(|field| word(&field[1])).collect();
         text += &format!("\n{} · {}", word(&drive["title"]), fields.join(" · "));
@@ -148,7 +147,7 @@ fn check_tools() -> Res<String> {
     for group in rows(&found) {
         text += &format!("\n{}: {} files, {} bytes", word(&group["category"]), word(&group["count"]), word(&group["bytes"]));
     }
-    if cards.is_empty() || drives.is_empty() { Err(text) } else { Ok(text) }
+    if drives.is_empty() { Err(text) } else { Ok(text) }
 }
 
 fn startup_folders() -> Value {

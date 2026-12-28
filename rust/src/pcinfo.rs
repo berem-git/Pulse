@@ -1,20 +1,16 @@
-//! The cards of «Система» and «Состояние SSD».
+//! «Состояние SSD» and the questions to WMI.
 use crate::disk::Res;
-use crate::number::{decimal, grouped};
-use crate::snapshot::{Fields, MAP, Module, Snapshot, set};
-use crate::{cpu, drives};
-use serde::{Deserialize, Serialize};
+use crate::drives;
+use crate::number::grouped;
+use serde::Serialize;
 use serde_json::{Value, json};
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::HashMap;
 use std::thread::JoinHandle;
 use windows::Win32::Foundation::ERROR_TIMEOUT;
 use windows::Win32::System::Com::*;
 use windows::Win32::System::Rpc::{RPC_C_AUTHN_WINNT, RPC_C_AUTHZ_NONE};
-use windows::Win32::System::SystemInformation::GetTickCount64;
 use windows::Win32::System::Wmi::*;
 use windows::core::{BSTR, HSTRING, VARIANT};
-use winreg::RegKey;
-use winreg::enums::HKEY_LOCAL_MACHINE;
 
 pub(crate) const CIMV2: &str = r"root\cimv2";
 const STORAGE: &str = r"root\Microsoft\Windows\Storage";
@@ -22,20 +18,10 @@ const STORAGE: &str = r"root\Microsoft\Windows\Storage";
 const NVME: &str = "17";
 
 /// The fields travel as a list of pairs: their order is what the page shows.
-#[derive(Serialize, Deserialize)]
+#[derive(Serialize)]
 struct Card {
     title: String,
-    fields: Fields,
-    modules: Option<Vec<Module>>,
-    timings: Option<Vec<[String; 2]>>,
-}
-
-fn card(title: &str, fields: Fields) -> Card {
-    Card { title: title.into(), fields, modules: None, timings: None }
-}
-
-fn pairs<const N: usize>(fields: [(&str, String); N]) -> Fields {
-    fields.map(|(name, value)| (name.to_string(), value)).into()
+    fields: Vec<(String, String)>,
 }
 
 pub(crate) type Rows<const N: usize> = Res<Vec<[String; N]>>;
@@ -126,168 +112,6 @@ pub(crate) fn date(value: &str) -> String {
     if year > 0 && (1..=days).contains(&day) { format!("{day:02}.{month:02}.{year:04}") } else { "—".into() }
 }
 
-fn video_memory(model: &str) -> String {
-    let find = || {
-        let adapters = RegKey::predef(HKEY_LOCAL_MACHINE).open_subkey(r"SYSTEM\CurrentControlSet\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}").ok()?;
-        adapters.enum_keys().take(1 << 16).flatten().filter(|name| name.parse::<u32>().is_ok()).find_map(|name| {
-            let key = adapters.open_subkey(name).ok()?;
-            let same = key.get_value::<String, _>("DriverDesc").is_ok_and(|desc| desc.to_lowercase() == model.to_lowercase());
-            key.get_value::<u64, _>("HardwareInformation.qwMemorySize").ok().filter(|&bytes| same && bytes > 0)
-        })
-    };
-    find().map_or("—".into(), |bytes| size(bytes as f64))
-}
-
-/// "8 P-ядер · 16 E-ядер" when the processor has both kinds.
-fn core_kinds() -> Option<String> {
-    let cpus = cpu::topology().ok()?;
-    let mut classes: BTreeMap<u8, BTreeSet<u8>> = BTreeMap::new();
-    for c in &cpus {
-        classes.entry(c.efficiency).or_default().insert(c.core);
-    }
-    let [e, p] = classes.values().map(BTreeSet::len).collect::<Vec<_>>().try_into().ok()?;
-    cpu::hybrid(&cpus).then(|| format!("{p} P-ядер · {e} E-ядер"))
-}
-
-fn system_cards(snapshot: &Snapshot) -> Vec<Card> {
-    let processors = query(CIMV2, "Win32_Processor", ["Name", "NumberOfCores", "NumberOfLogicalProcessors", "L2CacheSize", "L3CacheSize", "SocketDesignation"]);
-    let adapters = query(CIMV2, "Win32_VideoController",
-        ["Name", "CurrentHorizontalResolution", "CurrentVerticalResolution", "CurrentRefreshRate", "DriverVersion", "DriverDate"]);
-    let boards = query(CIMV2, "Win32_BaseBoard", ["Product", "Manufacturer", "Version"]);
-    let bios = query(CIMV2, "Win32_BIOS", ["SMBIOSBIOSVersion", "ReleaseDate", "Manufacturer"]);
-    let systems = query(CIMV2, "Win32_OperatingSystem",
-        ["Caption", "Version", "BuildNumber", "OSArchitecture", "InstallDate", "TotalVisibleMemorySize", "FreePhysicalMemory"]);
-    let modules = query(CIMV2, "Win32_PhysicalMemory",
-        ["DeviceLocator", "SMBIOSMemoryType", "Manufacturer", "PartNumber", "Capacity", "ConfiguredClockSpeed", "ConfiguredVoltage"]);
-    let slots = query(CIMV2, "Win32_PhysicalMemoryArray WHERE Use=3", ["MemoryDevices"]);
-
-    let mut cards = vec![];
-    let processors = optional(processors);
-    for [name, cores, threads, l2, l3, socket] in &processors {
-        let mut fields = pairs([("Модель", field(name).replace("(R)", "").replace("(TM)", "")), ("Ядра / потоки", format!("{} / {}", field(cores), field(threads)))]);
-        for (name, kb) in [("Кеш L2", number(l2)), ("Кеш L3", number(l3))] {
-            if kb > 0.0 {
-                set(&mut fields, name, decimal(kb / 1024.0, 0, 2) + " МБ");
-            }
-        }
-        if ["LGA", "AM", "Socket"].iter().any(|kind| socket.starts_with(kind)) {
-            set(&mut fields, "Сокет", socket.clone());
-        }
-        if processors.len() == 1 {
-            let kinds = core_kinds();
-            let hybrid = kinds.is_some();
-            if let Some(kinds) = kinds {
-                set(&mut fields, "Типы ядер", kinds);
-            }
-            snapshot.cpu(&mut fields, hybrid);
-        }
-        cards.push(card("Процессор", fields));
-    }
-    for [name, width, height, rate, driver, released] in optional(adapters) {
-        let name = field(&name);
-        let mut fields = pairs([("Модель", name.clone()), ("Видеопамять", video_memory(&name))]);
-        if !width.is_empty() && !height.is_empty() {
-            set(&mut fields, "Разрешение", format!("{width} × {height}"));
-        }
-        if number(&rate) > 1.0 {
-            set(&mut fields, "Частота обновления", format!("{rate} Гц"));
-        }
-        snapshot.gpu(&mut fields, &name);
-        set(&mut fields, "Драйвер", field(&driver));
-        set(&mut fields, "Дата драйвера", date(&released));
-        cards.push(card("Видеокарта", fields));
-    }
-    let mut board = vec![];
-    if let Some([name, maker, version]) = optional(boards).first() {
-        board.extend(pairs([("Модель", field(name)), ("Производитель", field(maker)), ("Ревизия", field(version))]));
-    }
-    if let Some([version, released, maker]) = optional(bios).first() {
-        board.extend(pairs([("Версия BIOS", field(version)), ("Дата BIOS", date(released)), ("Разработчик BIOS", field(maker))]));
-    }
-    if !board.is_empty() {
-        cards.push(card("Материнская плата и BIOS", board));
-    }
-    let systems = optional(systems);
-    for [caption, version, build, architecture, installed, ..] in &systems {
-        let key = RegKey::predef(HKEY_LOCAL_MACHINE).open_subkey(r"SOFTWARE\Microsoft\Windows NT\CurrentVersion");
-        let revision = key.as_ref().ok().and_then(|key| key.get_value::<u32, _>("UBR").ok()).map_or(String::new(), |revision| format!(".{revision}"));
-        let minutes = unsafe { GetTickCount64() } / 60_000;
-        cards.push(card("Windows", pairs([
-            ("Редакция", field(caption)),
-            ("Версия", key.ok().and_then(|key| key.get_value("DisplayVersion").ok()).unwrap_or_else(|| field(version))),
-            ("Сборка", field(build) + &revision),
-            ("Архитектура", field(architecture)),
-            ("Дата установки", date(installed)),
-            ("Время работы", format!("{} дн. {} ч {} мин", minutes / 1440, minutes / 60 % 24, minutes % 60)),
-        ])));
-    }
-    let slots = optional(slots).iter().map(|[devices]| number(devices)).sum::<f64>() as usize;
-    cards.push(memory(snapshot, optional(modules), slots, systems.iter().map(|os| (number(&os[5]), number(&os[6])))));
-    cards
-}
-
-/// `systems` has the visible and the free memory in KB.
-fn memory(snapshot: &Snapshot, rows: Vec<[String; 7]>, slots: usize, systems: impl Iterator<Item = (f64, f64)>) -> Card {
-    let mut sizes: Vec<(f64, usize)> = vec![]; // and how many modules have it
-    let mut modules = vec![];
-    for [locator, kind, manufacturer, model, capacity, rate, voltage] in &rows {
-        let bytes = number(capacity);
-        match sizes.iter_mut().find(|s| s.0 == bytes) {
-            Some(same) => same.1 += 1,
-            None => sizes.push((bytes, 1)),
-        }
-        let slot = locator.to_ascii_lowercase().find("dimm").map_or(locator.as_str(), |at| &locator[at..]);
-        let mut module = Module {
-            slot: field(slot),
-            r#type: match kind.as_str() { "24" => "DDR3", "26" => "DDR4", "30" => "LPDDR4", "34" => "DDR5", "35" => "LPDDR5", _ => "—" }.into(),
-            manufacturer: field(manufacturer),
-            model: field(model),
-            capacity: size(bytes),
-            speed: if number(rate) > 0.0 { format!("{rate} MT/s") } else { "—".into() },
-            voltage: if number(voltage) > 0.0 { decimal(number(voltage) / 1000.0, 0, 3) + " В" } else { "—".into() },
-            ..Default::default()
-        };
-        snapshot.memory(&mut module);
-        modules.push(module);
-    }
-    modules.sort_by(|a, b| a.slot.cmp(&b.slot));
-    let mut fields = vec![];
-    if !rows.is_empty() {
-        fields = pairs([
-            ("Установлено", size(sizes.iter().map(|s| s.0 * s.1 as f64).sum())),
-            ("Конфигурация", sizes.iter().map(|s| format!("{} × {}", s.1, size(s.0))).collect::<Vec<_>>().join(" + ")),
-            ("Занято слотов", if slots >= rows.len() { format!("{} из {slots}", rows.len()) } else { rows.len().to_string() }),
-        ]);
-    }
-    for (total, free) in systems.filter(|s| s.0 > 0.0) {
-        set(&mut fields, "Используется", grouped((total - free) / 1_048_576.0, 1) + " ГБ");
-        set(&mut fields, "Доступно", grouped(free / 1_048_576.0, 1) + " ГБ");
-    }
-    if fields.is_empty() {
-        fields = pairs([("Состояние", "Нет данных".into())]);
-    }
-    Card { modules: Some(modules), timings: Some(snapshot.timings()), ..card("Оперативная память", fields) }
-}
-
-/// The same cards with fresh sensor values: no WMI, so it is cheap enough to repeat while the section is open.
-fn live(mut cards: Vec<Card>, snapshot: &Snapshot) -> Vec<Card> {
-    for card in &mut cards {
-        let value = |name: &str| card.fields.iter().find(|f| f.0 == name).map(|f| f.1.clone());
-        if card.title == "Процессор" && value("Потребление").is_some() {
-            let hybrid = value("Типы ядер").is_some();
-            snapshot.cpu(&mut card.fields, hybrid);
-        } else if card.title == "Видеокарта" {
-            let model = value("Модель").unwrap_or("—".into());
-            snapshot.gpu(&mut card.fields, &model);
-        }
-        card.modules.iter_mut().flatten().for_each(|m| snapshot.memory(m));
-        if card.timings.is_some() {
-            card.timings = Some(snapshot.timings());
-        }
-    }
-    cards
-}
-
 /// Number and model of every drive, by number.
 pub(crate) fn disks() -> Vec<(u32, String)> {
     let mut disks: Vec<_> = optional(query(CIMV2, "Win32_DiskDrive", ["Index", "Model"])).iter().map(|[index, model]| (number(index) as u32, field(model))).collect();
@@ -320,25 +144,21 @@ fn drive_card([id, bus, health, name, bytes]: &[String; 5], counted: Option<&[St
         _ => "—",
     };
     let total = |at: usize| log.map(|log| u64::from_le_bytes(log[at..at + 8].try_into().unwrap()) as f64);
-    card(&field(name), pairs([
-        (&format!("Диск {}", field(id)), format!("{bus} · {}", if bytes.is_empty() { "—".into() } else { size(number(bytes)) })),
+    let label = format!("Диск {}", field(id));
+    let fields = [
+        (label.as_str(), format!("{bus} · {}", if bytes.is_empty() { "—".into() } else { size(number(bytes)) })),
         ("Состояние", health.into()),
         ("Температура", temperature.filter(|t| (1..150).contains(t)).map_or("—".into(), |t| format!("{t} °C"))),
         ("Остаток ресурса", wear.map_or("—".into(), |wear| format!("{} %", (100 - wear).max(0)))),
         ("Записано", total(48).map_or("—".into(), |units| grouped(units * 512_000.0 / 1e12, 2) + " ТБ")),
         ("Время работы", total(128).map_or("—".into(), |hours| grouped(hours, 0) + " ч")),
-    ]))
+    ];
+    Card { title: field(name), fields: fields.map(|(name, value)| (name.to_string(), value)).into() }
 }
 
 /// The commands of the page for this part; None when `op` is not one of them.
-pub fn call(op: &str, m: &Value) -> Option<Res<Value>> {
-    let snapshot = || Snapshot::read(m["map"].as_str().unwrap_or(MAP)); // the name is given by tests
-    Some(match op {
-        "systemCards" => Ok(json!(system_cards(&snapshot()))),
-        "systemLive" => serde_json::from_value(m["cards"].clone()).map(|cards| json!(live(cards, &snapshot()))).map_err(|e| e.to_string()),
-        "driveCards" => drive_cards().map(|cards| json!(cards)),
-        _ => return None,
-    })
+pub fn call(op: &str, _: &Value) -> Option<Res<Value>> {
+    (op == "driveCards").then(|| drive_cards().map(|cards| json!(cards)))
 }
 
 #[cfg(test)]
@@ -351,18 +171,6 @@ mod tests {
         for (value, text) in [("20240229000000.000000+000", "29.02.2024"), ("20230229", "—"), ("2024", "—"), ("", "—"), ("********", "—"), ("20241301", "—"), ("+0240101", "—")] {
             assert_eq!(date(value), text);
         }
-    }
-
-    #[test]
-    fn memory_is_summed_up() {
-        let row = |slot: &str, bytes: u64| [slot, "34", "", "X", &bytes.to_string(), "6000", "1350"].map(String::from);
-        let rows = vec![row("Controller1-DIMMB2", 16 << 30), row("Controller0-DIMMA2", 32 << 30), row("DIMMC1", 16 << 30)];
-        let card = memory(&Snapshot::default(), rows, 4, [(0.0, 5.0)].into_iter());
-        assert_eq!(card.fields, pairs([("Установлено", "64 ГБ".into()), ("Конфигурация", "2 × 16 ГБ + 1 × 32 ГБ".into()), ("Занято слотов", "3 из 4".into())]));
-        let modules = card.modules.unwrap();
-        assert_eq!(modules.iter().map(|m| m.slot.as_str()).collect::<Vec<_>>(), ["DIMMA2", "DIMMB2", "DIMMC1"]);
-        assert_eq!((&*modules[0].r#type, &*modules[0].manufacturer, &*modules[0].speed, modules[0].voltage.clone()), ("DDR5", "—", "6000 MT/s", decimal(1.35, 0, 3) + " В"));
-        assert_eq!(memory(&Snapshot::default(), vec![], 0, [].into_iter()).fields, pairs([("Состояние", "Нет данных".into())]));
     }
 
     #[test]
