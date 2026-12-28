@@ -24,7 +24,7 @@
   }
   // What the picked tile holds, under the name its copy would get.
   const saved=()=>{const p=structuredClone(all().find(p=>p.id===picked));if(p&&!own(picked))p.name=picked==="factory"?"Мой профиль":p.name+" (мой)";return p};
-  let sent="",touched=false,fanCurve="",fanNumbers=false; // the draft that was applied last; a tile was pressed; the curve while «Драйвер» is chosen; the curve is shown as numbers
+  let sent="",touched=false,fanCurve=""; // the draft that was applied last; a tile was pressed; the curve while «Драйвер» is chosen
   const edited=()=>JSON.stringify(draft)!==JSON.stringify(saved());
   // Nothing goes to the card before «Применить».
   function changed(){
@@ -125,7 +125,8 @@
     scale={mv:x=>x0+(x-L)/(W-L-R)*(x1-x0),mhz:y=>y0+(1-(y-T)/(H-T-B))*(y1-y0)};
     svg.setAttribute("viewBox",`0 0 ${W} ${H}`);
     let g='<g class="grid">';
-    for(let mv=x0;mv<=x1;mv+=x1-x0>300?100:50)g+=`<line x1="${X(mv)}" x2="${X(mv)}" y1="${T}" y2="${H-B}"/><text x="${X(mv)}" y="${H-8}" text-anchor="middle">${mv}</text>`;
+    // A line every 25 mV; over a wide range only every second one has room for its number.
+    for(let mv=x0;mv<=x1;mv+=25)g+=`<line x1="${X(mv)}" x2="${X(mv)}" y1="${T}" y2="${H-B}"/>`+(mv%(x1-x0>300?50:25)?"":`<text x="${X(mv)}" y="${H-8}" text-anchor="middle">${mv}</text>`);
     for(let mhz=y0;mhz<=y1;mhz+=y1-y0>1500?500:250)g+=`<line x1="${L}" x2="${W-R}" y1="${Y(mhz)}" y2="${Y(mhz)}"/><text x="${L-8}" y="${Y(mhz)+3}" text-anchor="end">${mhz}</text>`;
     g+="</g>";
     for(const [name,points] of lines)g+=`<polyline class="${name}" points="${points.filter(p=>p[0]>=x0).map(p=>X(p[0])+","+Y(p[1])).join(" ")}"/>`;
@@ -182,12 +183,11 @@
     host.replaceChildren(...rows);
     $("#gpuFans").hidden=!limits.fan;
     if(limits.fan){
-      const view=!draft.fan?"driver":fanNumbers?"numbers":"curve";
-      $("#gpuFanMode").querySelectorAll("button").forEach(b=>{const on=b.dataset.v===view;b.classList.toggle("on",on);b.setAttribute("aria-pressed",String(on))});
-      $("#gpuFanCurve").style.display=$("#gpuFanText").style.display=view==="curve"?"":"none";
-      $("#gpuFanPoints").hidden=view!=="numbers";
-      $("#gpuFanHint").textContent={driver:"Обороты выбирает драйвер.",curve:"Точки можно двигать. Двойной щелчок добавляет или убирает точку.",numbers:"Скорость и температура каждой точки. Добавить или убрать точку можно на графике."}[view];
-      if(draft.fan){fans.set(parseCurve(draft.fan));numbers()}
+      $("#gpuFanMode").querySelectorAll("button").forEach(b=>{const on=(b.dataset.v==="curve")===!!draft.fan;b.classList.toggle("on",on);b.setAttribute("aria-pressed",String(on))});
+      $("#gpuFanCurve").style.display=draft.fan?"":"none";
+      $("#gpuFanPoints").hidden=!draft.fan;
+      $("#gpuFanHint").textContent=draft.fan?"Точки можно двигать или вписать числами. Двойной щелчок по графику добавляет или убирает точку.":"Обороты выбирает драйвер.";
+      if(draft.fan)fans.set(parseCurve(draft.fan));
     }
     $("#gpuName").value=draft.name;
     exporting();
@@ -195,28 +195,36 @@
     changed();
   }
   fans=curveEditor($("#gpuFanCurve"),[[40,30],[80,100]],{
-    paint:pts=>{$("#gpuFanText").textContent=fmtCurve(pts)},
+    paint:numbers,
     send:()=>{draft.fan=fmtCurve(fans.pts);changed()},
     now:()=>state?.temperature==null?null:[state.temperature,state.fan],
   });
-  // The same curve as numbers, the way Adrenalin shows it. A temperature stays between its neighbours, as on the graph.
-  function numbers(){
-    const pts=fans.pts,host=$("#gpuFanPoints");
-    const row=(title,at)=>[node("span",title),...pts.map((p,i)=>{
-      const input=node("input","","inp");
-      Object.assign(input,{type:"number",min:0,max:100,value:p[at]});
-      input.setAttribute("aria-label",title+", точка "+(i+1));
-      input.onchange=()=>{
-        const [low,high]=at?[0,100]:[i?pts[i-1][0]+1:0,i<pts.length-1?pts[i+1][0]-1:100];
-        input.value=p[at]=Math.min(Math.max(Math.round(+input.value)||0,low),high);
-        draft.fan=fmtCurve(pts);changed();
-      };
-      return input;
-    })];
-    host.style.setProperty("--n",pts.length);
-    host.replaceChildren(node("span"),...pts.map((_,i)=>node("b","P"+(i+1))),...row("Скорость, %",1),...row("Температура, °C",0));
+  // The same curve as numbers under the graph, the way Adrenalin shows it: the graph follows the fields and the fields follow the graph.
+  // A temperature stays between its neighbours, as on the graph.
+  function numbers(pts){
+    const host=$("#gpuFanPoints");
+    if(+host.dataset.n!==pts.length){
+      const row=(title,at)=>[node("span",title),...pts.map((_,i)=>{
+        const input=node("input","","inp");
+        Object.assign(input,{type:"number",min:0,max:100});
+        input.dataset.i=i;input.dataset.at=at;
+        input.setAttribute("aria-label",title+", точка "+(i+1));
+        input.oninput=()=>{
+          if(input.value==="")return; // an emptied field is not a zero
+          const pts=fans.pts,[low,high]=at?[0,100]:[i?pts[i-1][0]+1:0,i<pts.length-1?pts[i+1][0]-1:100];
+          pts[i][at]=Math.min(Math.max(Math.round(+input.value)||0,low),high);
+          draft.fan=fmtCurve(pts);fans.set(pts);changed();
+        };
+        input.onchange=()=>{input.value=fans.pts[i][at]};
+        return input;
+      })];
+      host.dataset.n=pts.length;host.style.setProperty("--n",pts.length);
+      host.replaceChildren(node("span"),...pts.map((_,i)=>node("b","P"+(i+1))),...row("Скорость, %",1),...row("Температура, °C",0));
+    }
+    // The field in the hand keeps what was typed until it is left.
+    host.querySelectorAll("input").forEach(input=>{if(input!==document.activeElement)input.value=pts[input.dataset.i][input.dataset.at]});
   }
-  $("#gpuFanMode").querySelectorAll("button").forEach(b=>b.onclick=()=>{fanCurve=draft.fan||fanCurve;fanNumbers=b.dataset.v==="numbers";draft.fan=b.dataset.v==="driver"?"":fanCurve||"40:30 60:45 75:70 85:100";editor()});
+  $("#gpuFanMode").querySelectorAll("button").forEach(b=>b.onclick=()=>{fanCurve=draft.fan||fanCurve;draft.fan=b.dataset.v==="curve"?fanCurve||"40:30 60:45 75:70 85:100":"";editor()});
 
   // ---- the whole page
   const MODES={off:"Pulse только показывает датчики.",yield:"Пока открыт MSI Afterburner, NV-UV или AMD Adrenalin, картой управляют они.",first:"Pulse управляет картой, даже если открыта другая программа."};

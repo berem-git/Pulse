@@ -750,7 +750,7 @@ fn change_tweak(id: Option<String>, undo: bool) {
         let row = rows.as_array().into_iter().flatten().find(|row| row["id"] == id.as_str()).ok_or("Неизвестный раздел")?;
         let question = if undo { "Восстановить исходное значение?" } else { "Применить для текущего пользователя?" };
         let word = |name: &str| row[name].as_str().unwrap_or_default();
-        if !confirm(format!("{}\n\n{}\n\n{question}", word("title"), word("hint")), "Pulse · Твики", MB_ICONQUESTION) {
+        if !confirm(format!("{}\n\n{}\n\n{question}", word("title"), word("hint")), "Pulse · Настройки Windows", MB_ICONQUESTION) {
             return Ok("");
         }
         core("tweakChange", json!({ "id": id, "undo": undo }))?;

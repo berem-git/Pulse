@@ -56,7 +56,7 @@ pub static EFFECTS: &[Effect] = &[
 /// JRAINBOW1-3 the ARGB headers the fans plug into.
 pub static TARGETS: &[LightZone] = &[
     zone("all",    "Всё вместе",              &[],           0,          false),
-    zone("board",  "Материнская плата",       &[11, 21],     SYNC_PIPES, false),
+    zone("board",  "Плата",                   &[11, 21],     SYNC_PIPES, false),
     zone("fans",   "Кулеры: все порты JARGB", &[31, 42, 53], SYNC_ARGB,  false),
     zone("jargb1", "Порт JARGB1",             &[31],         0x02,       false),
     zone("jargb2", "Порт JARGB2",             &[42],         0x04,       false),

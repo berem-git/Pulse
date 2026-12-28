@@ -4,15 +4,17 @@
   };
   const removal=$("#appRemoval"),rows=$("#appRows"),filter=$("#appFilter");
   let catalog, activeApp, leftovers=[], watchTimer, watching=false, deadline=0;
+  // The tab «Удаление» of «Программы» is on the screen.
+  const shown=()=>!removal.hidden && !!$("#programs.on");
   function watchRemoval(){
     clearTimeout(watchTimer);
-    if(!watching || document.hidden || !removal.open || !$("#cleanup.on"))return;
+    if(!watching || document.hidden || !shown())return;
     if(Date.now()>deadline){
       $("#appNotice").textContent="Если мастер завершил работу, нажмите «Проверить остатки».";
       return;
     }
     watchTimer=setTimeout(()=>{
-      if(!removal.inert && removal.open && !document.hidden && $("#cleanup.on"))post({type:"appProbe"});
+      if(!removal.inert && shown() && !document.hidden)post({type:"appProbe"});
       watchRemoval();
     },2000);
   }
@@ -51,7 +53,7 @@
     });
     if(!activeApp && catalog && !rows.childElementCount)rows.textContent="Программ не найдено";
   }
-  removal.ontoggle=()=>{if(removal.open && !catalog)requestApps("appResume");watchRemoval()};
+  for(const b of $("#appTabs").children)b.addEventListener("click",()=>{if(shown() && !catalog)requestApps("appResume");watchRemoval()});
   filter.oninput=showApps;
   $("#appRefresh").onclick=()=>requestApps("appList");
   $("#appInspect").onclick=()=>requestApps("appInspect");
@@ -78,7 +80,7 @@
     if(refresh)refresh.disabled=true;
     post(type==="cleanup"?{type,days:+$("#tempAge").value,oldCacheOnly:$("#cacheAge").value==="old"}:{type});
   }
-  $('nav [data-page="startups"]').addEventListener("click",()=>read("startups"));
+  $('#appTabs [data-tab="startups"]').addEventListener("click",()=>read("startups"));
   document.querySelectorAll("[data-reload]").forEach(b=>b.onclick=()=>read(b.dataset.reload));
   $("#driveHealth").ontoggle=e=>{if(e.target.open)read("health")};
   let liveTimer,justOpened=false; // a page just opened shows old values: its fresh ones are there half a second later

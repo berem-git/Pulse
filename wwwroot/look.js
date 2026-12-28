@@ -1,6 +1,6 @@
 (()=>{
   const panel=$("#look"),tabs=$("#lookTabs"),host=$("#lookBody"),GITHUB="https://raw.githubusercontent.com/ramensoftware/";
-  const SETS="Готовые образы",CURSORS="Курсор",UPDATES="Обновить программы";
+  const SETS="Готовые образы",CURSORS="Курсор";
   let state,view=SETS;
   // winget: what it found, what it does now, and the updates the user does not want.
   let programs,busy="";const skipped=new Set();
@@ -94,18 +94,21 @@
     const {on,before,size}=state.cursor,box=node("div","","card entries lookMod"),head=node("div","","toolRow"),text=node("div"),grid=node("div","","lookGrid lookCursors");
     text.append(node("b","Набор курсоров"),node("small","Нажмите на набор, и курсор сразу изменится. Pulse запомнит ваш прежний курсор и размер и вернёт их одной кнопкой."));
     head.append(text);
-    if(before!=null)head.append(button(before&&before!=="Windows"?"Вернуть «"+before+"»":"Вернуть прежний",()=>send("lookCursorBack")));
+    if(before!=null)head.append(button(before&&before!=="Windows"?"Вернуть «"+before+"»":"Вернуть как было",()=>send("lookCursorBack")));
     for(const pack of state.catalog.cursors){
       const b=tile(pack.title,"cursors/"+pack.id+".png",pack.title===on,()=>send("lookCursor",{id:pack.id}));
       b.append(node("small","Автор "+pack.author));grid.append(b);
     }
     box.append(head,range({title:"Размер курсора",min:1,max:15,normal:1},size,next=>send("lookCursorSize",{size:next})),grid);return box;
   }
+  // «Программы» → «Обновление».
   function winget(type,more,text){
-    busy=text;post({type,...more});render();
+    busy=text;post({type,...more});renderApps();
   }
+  const again=()=>{const b=button("Проверить",()=>winget("lookPrograms",{},"Проверяю…"));b.disabled=!!busy;return b};
   function updates(){
-    if(!programs||programs.error)return [];
+    if(!programs)return [];
+    if(programs.error)return [again()];
     const box=node("div","","card entries lookMod"),rows=programs.updates,all=node("button","","primary");
     if(!rows.length)return [node("p","Все программы из каталога winget обновлены.","diskNote")];
     const count=()=>{const n=rows.filter(row=>!skipped.has(row.id)).length;all.textContent="Обновить выбранные ("+n+")…";all.disabled=!n||!!busy};
@@ -118,30 +121,35 @@
       label.append(check,text);box.append(label);
     }
     count();
-    const line=node("div","","studioLine");line.append(all,button("Проверить снова",()=>winget("lookPrograms",{},"Проверяю…")));
+    const line=node("div","","studioLine");line.append(all,again());
     line.lastChild.disabled=!!busy;
     return [node("p","Снимите галочку с того, что трогать не нужно. Перед обновлением сохраните работу и закройте эти программы.","diskNote"),line,box];
   }
+  function renderApps(){
+    $("#appUpdatesStatus").textContent=busy||programs?.error||programs?.report||"";
+    $("#appUpdatesBody").replaceChildren(...updates());
+  }
+  $('#appTabs [data-tab="appUpdates"]').addEventListener("click",()=>{if(!programs&&!busy)winget("lookPrograms",{},"Ищу обновления…");else renderApps()});
   function render(){
-    const groups=[SETS,...new Set(state.catalog.mods.map(mod=>mod.group)),UPDATES],apps=view===UPDATES;
+    const groups=[SETS,...new Set(state.catalog.mods.map(mod=>mod.group))];
     tabs.replaceChildren(...groups.map(name=>{
-      const b=button(name,()=>{view=name;if(name===UPDATES&&!programs&&!busy)winget("lookPrograms",{},"Ищу обновления…");else render()},name===view?"on":"");
+      const b=button(name,()=>{view=name;render()},name===view?"on":"");
       b.setAttribute("aria-pressed",String(name===view));return b;
     }));
     const count=Object.values(state.mods).filter(own=>own.on).length;
-    $("#lookReset").disabled=!count&&state.cursor.before==null;$("#lookReset").hidden=apps;
-    $("#lookStatus").textContent=apps?busy||programs?.error||programs?.report||"":state.error||(count?"Включено: "+count:"");
-    $("#lookSetup").hidden=state.windhawk==="ready"||apps;
+    $("#lookReset").disabled=!count&&state.cursor.before==null;
+    $("#lookStatus").textContent=state.error||(count?"Включено: "+count:"");
+    $("#lookSetup").hidden=state.windhawk==="ready";
     $("#lookInstall").textContent=state.windhawk==="old"?"Обновить Windhawk…":"Установить Windhawk…";
-    host.replaceChildren(...(view===SETS?sets():apps?updates():[...(view===CURSORS?[cursors()]:[]),...state.catalog.mods.filter(mod=>mod.group===view).map(card)]));
+    host.replaceChildren(...(view===SETS?sets():[...(view===CURSORS?[cursors()]:[]),...state.catalog.mods.filter(mod=>mod.group===view).map(card)]));
   }
   $("#lookReset").onclick=()=>send("lookReset");
   $("#lookInstall").onclick=()=>send("lookWindhawk");
   const ask=()=>post({type:"look"});
   $('nav [data-page="look"]').addEventListener("click",ask);
   window.chrome?.webview?.addEventListener("message",({data:m})=>{
-    if(m.type==="lookProgress"){busy=m.text;if(state)render();return}
-    if(m.type==="lookPrograms"){busy="";programs=m;if(state)render();return}
+    if(m.type==="lookProgress"){busy=m.text;renderApps();return}
+    if(m.type==="lookPrograms"){busy="";programs=m;renderApps();return}
     if(m.type!=="look")return;
     panel.inert=false;state=m;render();
   });
@@ -149,6 +157,6 @@
   if(!window.chrome?.webview)fetch("../rust/src/look.json").then(r=>r.json()).then(catalog=>{
     state={catalog,windhawk:"",cursor:{on:"macOS, чёрный",size:2,before:"Мой курсор"},error:"",mods:{"windows-11-taskbar-styler":{on:true,values:{theme:"DockLike"}},"taskbar-icon-size":{on:true,values:{TaskbarHeight:56,IconSize:32,TaskbarButtonWidth:48}}}};
     programs={updates:[{id:"Git.Git",name:"Git",version:"2.55.0",available:"2.56.1.2"},{id:"Microsoft.VisualStudioCode",name:"Microsoft Visual Studio Code (User)",version:"1.129.1",available:"1.151.1"},{id:"OpenJS.NodeJS.24",name:"Node.js",version:"24.18.0",available:"24.22.3"}]};
-    render();
+    render();renderApps();
   }).catch(()=>{});
 })();

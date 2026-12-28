@@ -1,4 +1,4 @@
-//! «Драйвера» for the page, and the driver Pulse itself needs. Everything here waits for the network, a disk or the user: never
+//! «Драйверы и BIOS» for the page, and the driver Pulse itself needs. Everything here waits for the network, a disk or the user: never
 //! on the thread of the window.
 use super::page::{App, int, restart};
 use super::tools::{CANCELLED, Stop, background};

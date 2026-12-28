@@ -169,7 +169,7 @@
     const city=current?.city||"Бишкек";
     $("#weatherHint").textContent=library ?
       (on ? city+" · Включено · Погода и время суток меняют пейзаж" : "Включить пейзаж в конструкторе · "+city) :
-      (dirty ? "Для сохранения нажмите «Применить на экране»" : city+" · "+(on?"Погода и время суток":"Без погодных эффектов"));
+      (dirty ? "Чтобы сохранить, нажмите «Применить» внизу" : city+" · "+(on?"Погода и время суток":"Без погодных эффектов"));
     const strip=$("#weatherStrip");
     weatherTile($("#weatherThumb"), S.weatherIndex>=0 ? S.weatherIndex : 0, S.weatherIndex>=0 && S.weatherIce);
     if(!gallery.length && S.weatherSheet){
@@ -214,6 +214,8 @@
   function preview() {
     clearTimeout(delay);
     if (!editing()) return;
+    $("#lcdChangedText").textContent = dirty ? "Макет изменён, на экране его ещё нет." : S.lcd?.design?.enabled ? "Этот макет сейчас на экране." : "Виджеты выключены. «Применить» покажет этот макет на экране.";
+    $("#lcdReset").hidden = !dirty;
     const sample = !S.lcd?.design?.enabled || dirty;
     $("#previewInfo").textContent = (sample ? "Пример данных" : "Текущие данные") + " · Перетащите виджет на экране";
     post({type:"layoutPreview", layout:layout(), sample, city:draft.city});
@@ -323,7 +325,6 @@
       $("#"+b.dataset.studio).hidden = b.dataset.studio !== tab;
       b.classList.toggle("on",b.dataset.studio===tab);
     });
-    $("#applyLayout").hidden = tab==="library";
     renderLcd();
     if (tab!=="library") {
       anim.stop(); anim = {key:null,stop(){}};
@@ -372,6 +373,7 @@
   $("#mediaLink").onclick = () => changeTab("library");
   $("#weatherCity").oninput = e => {draft.city=e.target.value.trim();dirty=true;queuePreview();};
   $("#resetLayout").onclick = () => { draft.home=defaults(); dirty=true;render(); };
+  $("#lcdReset").onclick = () => { dirty=false; draft=structuredClone(S.lcd?.design||initial()); render(); };
   $("#applyLayout").onclick = () => {
     if (!draft.city && (lookup("weather")||layout().atmosphere)) return toast("Укажите город для погоды",true);
     if (!draft.city) draft.city = "Бишкек";

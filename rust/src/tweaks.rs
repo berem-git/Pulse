@@ -1,4 +1,4 @@
-//! «Твики»: known DWORD settings of the user and one of the whole PC, their journal, and the pages where Windows itself shows them. The page supplies only an id.
+//! «Настройки Windows»: known DWORD settings of the user and one of the whole PC, their journal, and the pages where Windows itself shows them. The page supplies only an id.
 use crate::disk::Res;
 use crate::programs::on_com_thread;
 use crate::removal::system_directory;

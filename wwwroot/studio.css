@@ -1,14 +1,8 @@
 #lcd [hidden], #disks [hidden] { display:none!important; }
 aside { overflow-y:auto; scrollbar-width:thin; scrollbar-color:#474354 transparent; }
 @media(max-height:830px){aside{padding:14px 16px}.brand{padding-bottom:8px}nav{gap:3px}nav button{padding-block:9px}.gauge{padding-top:6px}}
-@media(max-height:690px){nav button{padding-block:7px}.backup{margin-top:6px}}
 #designer small,.diskNote,.diskMeta,#diskCount { color:#a0a4bc;font-size:13px;display:block;margin-top:4px; }
-.studioTabs,.studioLine,.diskTools,.diskMeta,#diskPages { display:flex; align-items:center;gap:12px; justify-content:space-between; }
-.studioTabs { justify-content:start;gap:22px;border-bottom:1px solid var(--line);margin-bottom:18px;height:52px; }
-.studioTabs [data-studio]{height:100%;font-weight:600;color:var(--muted);position:relative;padding:0}
-.studioTabs .on { color:white }
-.studioTabs .on:after {content:"";position:absolute;bottom:0;height:3px;border-radius:5px;left:0;right:0;background:var(--accent)}
-.studioTabs .primary { margin-left:auto;padding:10px 18px;font-size:14px;margin-bottom:10px; }
+.studioLine,.diskTools,.diskMeta,#diskPages { display:flex; align-items:center;gap:12px; justify-content:space-between; }
 .studioGrid { display:grid;grid-template-columns: minmax(0,1.54fr) minmax(305px,1fr);gap:16px; }
 .stage,.inspector {padding:18px 20px;min-width:0}
 .stage {background:radial-gradient(ellipse at center,#5031695e,transparent 73%),radial-gradient(#ffffff0c 1px,transparent 1px) 0 0 / 16px 16px,#10111b;display:flex;flex-direction:column;justify-content:space-between;align-items:center;gap:24px}
@@ -18,7 +12,6 @@ aside { overflow-y:auto; scrollbar-width:thin; scrollbar-color:#474354 transpare
 #handles button { position:absolute;cursor:grab;touch-action:none;border-radius:6px; }
 #handles button:hover,#handles button.chosen {outline:1px dashed #fffd;outline-offset:-2px;background:#ffffff08}
 #handles button:active {cursor:grabbing}
-.inspector>.studioLine>b {font-size:16px}
 .inspector>.studioLine>button:not(.switch) {color:#c5a0fa;font-size:13px}
 #widgetList {margin:10px 0}
 #widgetList .studioLine {border-bottom:1px solid var(--line);min-height:42px}
@@ -128,6 +121,7 @@ aside { overflow-y:auto; scrollbar-width:thin; scrollbar-color:#474354 transpare
 .copyRow {font-size:13px;padding:7px 0}
 #copyData .studioLine {justify-content:center}
 @media(max-height:930px){aside{padding-block:12px}.brand{padding-bottom:6px}nav{gap:2px}nav button{padding-block:8px}}
+@media(max-height:720px){nav button{padding-block:7px}.navGroup[aria-label]::before{padding-block:3px 0}}
 #volumes {display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:10px}
 #volumes button {padding:16px;text-align:left;border-radius:14px;min-width:0}
 #volumes button:hover,#volumes button.active {border-color:#b579f4;background:#a64dff19}
@@ -196,9 +190,8 @@ aside { overflow-y:auto; scrollbar-width:thin; scrollbar-color:#474354 transpare
 #diskRename p {color:var(--muted);font-size:13px;overflow-wrap:anywhere;max-height:100px;overflow:auto;margin:10px 0 16px}
 #diskRename input {width:100%}
 #diskRename .studioLine {justify-content:flex-end;margin-top:20px}
-@media(max-width:1120px){ main:has(#lcd.on),main:has(#disks.on){padding:20px 24px 36px}.stage,.inspector{padding:14px}.studioTabs{gap:14px}.studioTabs .primary{font-size:13px;padding:10px}.studioGrid{gap:10px} }
+@media(max-width:1120px){ main:has(#lcd.on),main:has(#disks.on){padding:20px 24px 36px}.stage,.inspector{padding:14px}.studioGrid{gap:10px} }
 
-#appRows{max-height:42vh;overflow:auto;padding-right:8px}
 #appRemoval .toolRow button{flex:0 0 auto;text-align:center}
 #appRemoval .toolRow div,#appNotice,#appTarget{user-select:text;overflow-wrap:anywhere}
 #appNotice{font-size:13px;color:var(--muted)}
@@ -222,7 +215,6 @@ nav [hidden],.gauge [hidden],#rgb [hidden]{display:none!important}
 @media(max-width:970px){#tweaks .toolRow{flex-wrap:wrap;gap:6px 18px}#tweaks .toolRow>div{flex-basis:100%}}
 #tweakGroup{width:245px;min-width:0;max-width:100%;text-overflow:ellipsis}
 @media(max-width:1290px){#tweakModes{flex-basis:100%}#tweakModes button{flex:auto}}
-#appRows{scrollbar-width:thin;scrollbar-color:#474354 transparent}
 #appRows .openWindows{font-size:13px;color:var(--muted);padding:10px 4px}
 #appRows .ghost{padding:9px 16px}
 #appRows .toolRow{flex-wrap:wrap}
@@ -236,13 +228,15 @@ body.mini {grid-template-columns:72px 1fr}
 .mini aside {padding-inline:10px}
 .mini .brand {flex-direction:column;gap:10px;padding-inline:0}
 .mini .brand img {width:36px;height:36px}
-.mini .brand>div,.mini .autorun,.mini .backup,.mini .pill.ok {display:none}
+.mini .brand>div,.mini .navGroup::before {display:none}
 .mini #menuToggle {margin:0}
 .mini nav button {justify-content:center;gap:0;padding-inline:0;font-size:0}
 .mini nav button.on::before {left:0}
 .mini .gauge {justify-items:center}
-.mini .pill.bad {padding:5px 8px;font-size:0}
-.mini .pill.bad::before {margin:0;font-size:12px}
+#adminNote:not([hidden]) {display:block;padding:8px 12px}
+#adminNote::before {content:"●";color:var(--bad);font-size:12px;margin-right:8px}
+.mini #adminNote {padding:6px 0;border:0;font-size:0;text-align:center}
+.mini #adminNote::before {margin:0}
 .mini #release {padding:0;border:0}
 .mini #release>:not(.ghost) {display:none}
 .mini #release .ghost {padding:8px 0;font-size:10px}
@@ -333,9 +327,21 @@ body.mini {grid-template-columns:72px 1fr}
 .gpuHead{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin:24px 0 12px;min-height:36px}
 .gpuHead h3{font-size:16px;margin-right:auto}
 .gpuHead .ghost{padding:8px 14px;font-size:13px}
-#gpuChanged,#cpuChanged{display:flex;align-items:center;gap:12px;border-color:#a64dff;position:sticky;bottom:-44px;z-index:3;background:#241a38}
-#gpuChanged[hidden],#cpuChanged[hidden]{display:none}
-#gpuChanged p,#cpuChanged p{flex:1;color:var(--text)}
+/* What is chosen and not yet sent, the same on every page that writes to the hardware. */
+.applyBar{display:flex;align-items:center;gap:12px;border-color:#a64dff;position:sticky;bottom:-44px;z-index:3;background:#241a38}
+.applyBar[hidden]{display:none}
+.applyBar p{flex:1;color:var(--text)}
+.applyBar .primary{font-size:14px;padding:13px 18px}
+#rgbChanged,#lcdChanged{margin-top:16px}
+.pageTabs{margin-bottom:18px;flex-wrap:wrap}
+/* One look for the title of a block inside a card. */
+.extras summary,.stage>.studioLine>b,.inspector>.studioLine>b,.savedDesigns>b,#weatherPanel b,#gpuRest .toolRow>div>b,#cpuRest .toolRow>div>b,.lookMod>.toolRow>div>b,#settings .toolRow>div>b{font-size:15px;font-weight:650}
+#settings .card+.card{margin-top:14px}
+#settings .toolRow>button{flex:none}
+#appUpdatesStatus{color:var(--muted);font-size:13px;white-space:pre-line;margin-bottom:8px}
+#appUpdatesStatus:empty,#appRows:empty{display:none}
+#appUpdatesBody>.studioLine{justify-content:flex-start;margin-bottom:14px}
+#appUpdates label.toolRow{cursor:pointer}
 #gpu .toolRow .seg,#gpu .toolRow>.ghost{flex:none}
 .gpuGrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(max(200px,22%),1fr));gap:12px;margin-bottom:18px}
 .gpuTile{position:relative;display:flex;flex-direction:column;justify-content:flex-start;gap:4px;text-align:left;min-height:104px;padding:15px 16px;border-radius:14px;border:1px solid var(--line);background:var(--panel);transition:border-color .2s,background .2s}
@@ -371,7 +377,6 @@ body.mini {grid-template-columns:72px 1fr}
 .gpuLine{display:grid;grid-template-columns:130px minmax(80px,1fr) 92px 170px;align-items:center;gap:14px;padding:9px 0;color:#b5b2cb;font-size:13px}
 .gpuLine input[type=range]{width:100%}
 .gpuLine output{color:var(--muted);font-variant-numeric:tabular-nums}
-#gpuFanText{display:block;margin-top:6px;color:var(--muted)}
 #gpuFanCurve{height:240px}
 #gpuFanPoints{display:grid;grid-template-columns:130px repeat(var(--n,5),minmax(56px,92px));align-items:center;gap:10px 14px;padding:6px 0;color:#b5b2cb;font-size:13px}
 #gpuFanPoints b{text-align:center;color:var(--muted)}

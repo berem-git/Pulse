@@ -689,13 +689,9 @@ impl App {
                 let state = RgbState { effect: look.effect, speed: look.speed, brightness: look.brightness, color: format!("#{:02X}{:02X}{:02X}", color.0, color.1, color.2),
                     rainbow: look.rainbow, zone: zone.id.into() };
                 self.config.rgb_prev = self.config.rgb.replace(state);
-                let automatic = self.config.temp_color.enabled || self.config.weather_rgb;
                 self.set_weather_rgb(false);
                 self.config.temp_color.enabled = false; // a chosen effect wins over the temperature colour
-                self.save()?;
-                if automatic {
-                    self.send_init();
-                }
+                self.save_and_show()?; // the page compares what is chosen with what the board holds
                 web::toast(&format!("{}: {}", if zone.blocks.is_empty() { "Подсветка" } else { zone.name }, effect.name), false);
             }
             "weatherRgb" => {
