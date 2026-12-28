@@ -282,7 +282,13 @@ pub fn look_for_release(now: bool) {
             }
         }
         let release = with(|a| a.tools.updates.release.clone()).flatten();
-        post(move || web::send(json!({ "type": "release", "version": release::VERSION, "newer": release.as_ref().map(|r| &r.version), "page": release.as_ref().map(|r| &r.page) })));
+        let checked = with(|a| a.tools.updates.asked.is_some()).unwrap_or_default();
+        let mut message = json!({ "type": "release", "version": release::VERSION, "checked": checked });
+        if let Some(r) = &release {
+            (message["newer"], message["page"], message["news"]) = (r.version.as_str().into(), r.page.as_str().into(), r.news.as_str().into());
+            (message["date"], message["size"]) = (r.date.as_str().into(), r.size.into());
+        }
+        post(move || web::send(message));
         if now { answer } else { Ok(()) } // nobody has asked: the next time will do
     });
 }

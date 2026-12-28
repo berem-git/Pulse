@@ -1,7 +1,7 @@
 //! «Процессор» of a Ryzen: power, current and temperature limits and the Curve Optimizer of all cores. The limits are read from the table of
-//! the SMU; where they are in it is written down in RyzenAdj, ryzen_monitor and LibreHardwareMonitor. The commands and the bounds are in
-//! pawnio.rs. Nothing here was tried on a real processor.
-use crate::pawnio::{Driver, Family, MailboxLock, Module, Ryzen, Smu};
+//! the SMU; where they are in it is written down in RyzenAdj, ryzen_monitor, SMUDebugTool and LibreHardwareMonitor. The commands and the
+//! bounds are in pawnio.rs. Nothing here was tried on a real processor.
+use crate::pawnio::{Driver, Family, MailboxLock, Module, Registers, Ryzen, Smu};
 use crate::shared::Res;
 use serde::{Deserialize, Serialize};
 use std::arch::x86_64::__cpuid;
@@ -50,18 +50,25 @@ pub struct Memory {
 fn layout(version: u32) -> Option<[Option<usize>; 6]> {
     let at = |places: [i32; 6]| Some(places.map(|place| usize::try_from(place).ok()));
     match version {
-        // Ryzen 3000 and 5000 of the desktop (ryzen_monitor).
-        0x24_0803 | 0x24_0903 | 0x38_0804 | 0x38_0805 | 0x38_0904 | 0x38_0905 => at([-1, 0, -1, 2, 8, 4]),
+        // Ryzen 3000 and 5000 of the desktop (ryzen_monitor). SMUDebugTool has the power, 2 and 8 for all of these: the heat between stays too.
+        0x24_0802 | 0x24_0803 | 0x24_0902 | 0x24_0903 | 0x2D_0803 | 0x2D_0903 => at([-1, 0, -1, 2, 8, 4]),
+        0x38_0804 | 0x38_0805 | 0x38_0904 | 0x38_0905 | 0x38_0A04 | 0x38_0A05 | 0x38_0B04 | 0x38_0B05 => at([-1, 0, -1, 2, 8, 4]),
         // Mobile Ryzen 2000 and 3000 (RyzenAdj, as all the laptops below).
         0x1E_0001..=0x1E_0005 | 0x1E_000A | 0x1E_0101 => at([0, 2, 4, 6, 10, 22]),
         // Ryzen 4000 to 8000 of laptops and the desktop ones with graphics.
         0x37_0000..=0x37_0005 | 0x40_0001..=0x40_0005 | 0x45_0004 | 0x45_0005 | 0x4C_0006..=0x4C_0009 => at([0, 2, 4, 8, 12, 16]),
-        // Ryzen AI 300: where the peak current is, nobody knows.
-        0x5D_0008 | 0x5D_0009 | 0x5D_000B | 0x65_0005 => at([0, 2, 4, 12, -1, 16]),
-        0x64_020C => at([0, 2, 4, -1, -1, 22]),
-        // Ryzen 7000 (RyzenAdj; LibreHardwareMonitor reads the values beside these limits) and 9000 (LibreHardwareMonitor).
-        0x54_0004 | 0x54_0104 | 0x54_0208 => at([0, 2, 4, 8, -1, 10]),
-        0x62_0205 | 0x62_1202 => at([0, 2, 4, 8, 63, 10]),
+        // Ryzen AI 300: only SMUDebugTool tells where the peak current is, RyzenAdj doubts its own place. The versions RyzenAdj does not have
+        // are laid out as their neighbours there, but for the heat of the last.
+        0x5D_0008..=0x5D_000B | 0x65_0004..=0x65_0006 => at([0, 2, 4, 12, -1, 16]),
+        0x65_0007 => at([0, 2, 4, 12, -1, -1]),
+        0x64_010C | 0x64_020C => at([0, 2, 4, -1, -1, 22]),
+        // Ryzen 7000 and 9000. The third digit from the right is 1 for one die, 0 or 2 for two: the head of the table is the same for both.
+        // Power and current: SMUDebugTool; RyzenAdj, LibreHardwareMonitor and the dump of a 9800X3D in gnr-smu have some of the versions, also
+        // the heat. It is not known for the first two versions of the 7000: their table is shorter.
+        0x54_0002 | 0x54_0003 | 0x54_0102 | 0x54_0103 => at([-1, 2, -1, 8, 55, -1]),
+        0x54_0004 | 0x54_0005 | 0x54_0207 | 0x54_0104 | 0x54_0105 | 0x54_0107 => at([0, 2, 4, 8, 61, 10]),
+        0x54_0108 | 0x54_0208 => at([0, 2, 4, 8, 62, 10]),
+        0x62_0103..=0x62_0106 | 0x62_0203..=0x62_0206 | 0x62_1101 | 0x62_1102 | 0x62_1201 | 0x62_1202 => at([0, 2, 4, 8, 63, 10]),
         _ => None,
     }
 }
@@ -79,7 +86,8 @@ fn near(i: usize, a: i32, b: i32) -> bool {
 pub struct Engine<D = Module> {
     smu: Smu<D>,
     pub family: Family,
-    cores: u32,
+    /// The places of the working cores. Empty: not known, then there is no curve.
+    cores: Vec<u32>,
     lock: fn() -> Option<MailboxLock>,
     places: [Option<usize>; 6],
     pub memory: Memory,
@@ -103,12 +111,13 @@ pub fn open(memory: Memory, boot: u32) -> Res<Engine> {
         .ok_or("Настройка есть для настольных Ryzen 3000, 5000, 7000 и 9000 и для ноутбуков от Ryzen 2000 до Ryzen AI 300. Этот процессор Pulse настраивать не умеет.")?;
     // The threads of the processor by those of one core.
     let cores = ((__cpuid(0x8000_0008).ecx & 0xFF) + 1) / ((__cpuid(0x8000_001E).ebx >> 8 & 0xFF) + 1);
-    Engine::new(Smu::load(), family, cores, bus, memory, boot)
+    let registers = Registers::load_msr();
+    Engine::new(Smu::load(), family, cores, |address| registers.smn(address), bus, memory, boot)
 }
 
 impl<D: Driver> Engine<D> {
-    fn new(smu: Smu<D>, family: Family, cores: u32, lock: fn() -> Option<MailboxLock>, old: Memory, boot: u32) -> Res<Self> {
-        let version = lock().and_then(|_held| smu.table_version()).ok_or("Процессор не отвечает: нужен драйвер PawnIO и права администратора.")?;
+    fn new(smu: Smu<D>, family: Family, cores: u32, smn: impl Fn(u32) -> Option<u32>, lock: fn() -> Option<MailboxLock>, old: Memory, boot: u32) -> Res<Self> {
+        let (version, cores) = lock().and_then(|_held| Some((smu.table_version()?, family.places(cores, smn).unwrap_or_default()))).ok_or("Процессор не отвечает: нужен драйвер PawnIO и права администратора.")?;
         let places = layout(version).ok_or_else(|| format!("Pulse не знает, где этот процессор хранит свои лимиты (таблица версии {version:X}, она зависит от BIOS), и менять их не будет."))?;
         let mut engine = Self { smu, family, cores, lock, places, memory: Memory::default() };
         let now = engine.read();
@@ -120,11 +129,10 @@ impl<D: Driver> Engine<D> {
         Ok(engine)
     }
 
-    /// The same for all cores. None: the BIOS gave each core its own, a core did not answer, or this processor is not asked.
+    /// The same for all cores. None: the BIOS gave each core its own, a core did not answer, this processor is not asked, or it is not known
+    /// where its working cores are: a place without a core answers as well (linux-corecycler saw it on a Ryzen 5 5600X).
     fn curve(&self) -> Option<i32> {
-        // shortcut: the cores are taken to fill each die from its first place, as on every Ryzen of these families; read the map of the cores when one does not.
-        let dies = if self.cores > 8 { 2 } else { 1 };
-        let mut margins = (0..dies).flat_map(|die| (0..self.cores / dies).map(move |core| die * 8 + core)).map(|core| self.smu.margin(&self.family, core));
+        let mut margins = self.cores.iter().map(|&core| self.smu.margin(&self.family, core));
         // More than the SMU takes is no answer to this question.
         let first = margins.next()?.filter(|margin| (-60..=60).contains(margin))?;
         margins.all(|margin| margin == Some(first)).then_some(first)
@@ -284,8 +292,13 @@ mod tests {
             ..Default::default() }
     }
 
+    /// One die with all of its cores, wherever this processor keeps its map.
+    fn whole_die(address: u32) -> Option<u32> {
+        Some(if address >> 20 == 0 { 0x0040_0000 } else { 0 })
+    }
+
     fn engine(soc: &Soc, id: u32, cores: u32) -> Engine<&Soc> {
-        Engine::new(smu(soc), Family::of(id, 0, false).unwrap(), cores, lock, Memory::default(), 7).unwrap()
+        Engine::new(smu(soc), Family::of(id, 0, false).unwrap(), cores, whole_die, lock, Memory::default(), 7).unwrap()
     }
 
     const X3D: u32 = 0xA2_0F12;
@@ -339,10 +352,15 @@ mod tests {
         soc.sent.borrow_mut().clear();
         cpu.release();
         assert!(changes(&soc) == [(0x36, 0)] && soc.table.borrow()[0] == 120.0 && *soc.margins.borrow() == [0; 8]);
-        // Twelve cores on two dies are asked one by one.
-        let two = Soc { margins: vec![-5, -5, -5, -5, -5, -5, 0, 0, -5, -5, -5, -5, -5, -5].into(), ..desktop() };
-        assert_eq!(engine(&two, X3D, 12).rows()[CURVE], Some([-5, -30, 0]));
-        assert_eq!(two.sent.borrow().iter().map(|sent| sent.1 >> 20).collect::<Vec<_>>(), [0, 1, 2, 3, 4, 5, 0x100, 0x101, 0x102, 0x103, 0x104, 0x105]);
+        // The twelve cores of a Ryzen 9 5900X are asked one by one, the four places without a core are not: they answer with anything.
+        let two = Soc { margins: vec![0, -5, -5, -5, -5, -5, -5, 0, -5, -5, 0, 0, -5, -5, -5, -5].into(), ..desktop() };
+        let map = |address| Some(match address { 0x5_D218 => 0x00C0_0000, 0x3008_1D98 => 0b1000_0001, 0x3208_1D98 => 0b1100, other => panic!("{other:X}") });
+        let on = |soc: &Soc, cores| Engine::new(smu(soc), Family::of(X3D, 0, false).unwrap(), cores, map, lock, Memory::default(), 7).unwrap().rows()[CURVE];
+        assert_eq!(on(&two, 12), Some([-5, -30, 0]));
+        assert_eq!(two.sent.borrow().iter().map(|sent| sent.1 >> 20).collect::<Vec<_>>(), [1, 2, 3, 4, 5, 6, 0x100, 0x101, 0x104, 0x105, 0x106, 0x107]);
+        // The map does not agree with the cores there are: nobody is asked, there is no curve.
+        two.sent.borrow_mut().clear();
+        assert!(on(&two, 16).is_none() && two.sent.borrow().is_empty());
         // The BIOS gave each core its own curve, or a core does not answer: Pulse leaves all of them alone.
         for margins in [vec![-5, -5, -12, -5, -5, -5, -5, -5], vec![-5; 7], vec![99; 8]] {
             let own = Soc { margins: margins.into(), ..desktop() };
@@ -350,15 +368,40 @@ mod tests {
             cpu.apply(&Settings { fast: 120, curve: Some(-20), ..Default::default() }, |_| Ok(())).unwrap();
             assert!(cpu.rows()[CURVE].is_none() && changes(&own) == [(0x53, 120_000)]);
         }
-        // A Ryzen 7 7800X3D takes fifty counts, through the mailbox of the module. Where it keeps the peak current is not known: it is not set.
-        let new = Soc { version: 0x54_0104, table: table(&[(2, 162.0), (8, 120.0), (10, 89.0), (63, 180.0)]), margins: vec![-10; 8].into(),
-            commands: vec![(true, 0x3E, Does::Limit(2, 1000.0)), (true, 0x3C, Does::Limit(8, 1000.0)), (true, 0x3F, Does::Limit(10, 1.0)), (false, 0x07, Does::SetCurve), (false, 0xD5, Does::AskCurve)], ..desktop() };
-        let mut cpu = engine(&new, 0xA6_0F12, 8);
-        assert_eq!(cpu.rows(), [None, Some([162, 35, 1000]), None, Some([120, 20, 120]), None, Some([89, 60, 89]), Some([-10, -50, 0])]);
-        cpu.apply(&Settings { fast: 120, edc: 100, curve: Some(-60), ..Default::default() }, |_| Ok(())).unwrap();
-        assert_eq!(changes(&new), [(0x3E, 120_000), (0x07, 0xFFCE)]);
-        cpu.restore();
-        assert!(changes(&new)[2..] == [(0x3E, 162_000), (0x07, 0xFFF6)] && cpu.is_reset());
+        // A Ryzen 7 7800X3D, one with a newer BIOS and a 9800X3D take fifty counts, through the mailbox of the module. Each keeps its peak
+        // current somewhere else; the numbers of the last are those a real one gave (gnr-smu).
+        for (version, id, edc, heat) in [(0x54_0104, 0xA6_0F12, 61, 89), (0x54_0108, 0xA6_0F12, 62, 89), (0x62_0105, 0xB4_0F40, 63, 88)] {
+            let new = Soc { version, table: table(&[(2, 162.0), (3, 28.0), (8, 120.0), (9, 9.3), (10, heat as f32), (11, 45.0), (edc, 180.0)]), margins: vec![-10; 8].into(),
+                commands: vec![(true, 0x3E, Does::Limit(2, 1000.0)), (true, 0x3C, Does::Limit(8, 1000.0)), (true, 0x3D, Does::Limit(edc, 1000.0)), (true, 0x3F, Does::Limit(10, 1.0)), (false, 0x07, Does::SetCurve), (false, 0xD5, Does::AskCurve)], ..desktop() };
+            let mut cpu = engine(&new, id, 8);
+            assert_eq!(cpu.rows(), [None, Some([162, 35, 1000]), None, Some([120, 20, 120]), Some([180, 20, 180]), Some([heat, 60, heat]), Some([-10, -50, 0])], "{version:X}");
+            cpu.apply(&Settings { fast: 120, edc: 100, curve: Some(-60), ..Default::default() }, |_| Ok(())).unwrap();
+            assert_eq!(changes(&new), [(0x3E, 120_000), (0x3D, 100_000), (0x07, 0xFFCE)]);
+            cpu.restore();
+            assert!(changes(&new)[3..] == [(0x3E, 162_000), (0x3D, 180_000), (0x07, 0xFFF6)] && cpu.is_reset());
+        }
+    }
+
+    #[test]
+    fn every_version_of_a_table_has_its_places() {
+        let places = |version: u32| layout(version).unwrap_or_else(|| panic!("{version:X}")).map(|place| place.map_or(-1, |place| place as i32));
+        // Ryzen 3000 and 5000: the current at 2 and 8 whatever the BIOS (SMUDebugTool), so the heat between them stays as well.
+        for version in [0x24_0802, 0x24_0803, 0x24_0902, 0x24_0903, 0x2D_0803, 0x2D_0903, 0x38_0804, 0x38_0905, 0x38_0A05, 0x38_0B05] {
+            assert_eq!(places(version), [-1, 0, -1, 2, 8, 4], "{version:X}");
+        }
+        // Ryzen 7000 and 9000 with one die and with two. The first tables of the 7000 do not tell where the heat is.
+        for (versions, edc) in [(&[0x54_0004, 0x54_0005, 0x54_0104, 0x54_0105, 0x54_0107, 0x54_0207][..], 61), (&[0x54_0108, 0x54_0208], 62),
+            (&[0x62_0105, 0x62_0106, 0x62_0205, 0x62_0206, 0x62_1101, 0x62_1102, 0x62_1201, 0x62_1202], 63)] {
+            for &version in versions {
+                assert_eq!(places(version), [0, 2, 4, 8, edc, 10], "{version:X}");
+            }
+        }
+        assert!(places(0x54_0003) == [-1, 2, -1, 8, 55, -1] && places(0x54_0102) == places(0x54_0003));
+        // Ryzen AI 300 and Strix Halo.
+        assert!(places(0x5D_000A) == places(0x5D_0009) && places(0x65_0004) == places(0x65_0005) && places(0x65_0006) == places(0x65_0005) && places(0x64_010C) == places(0x64_020C));
+        assert_eq!(places(0x65_0007), [0, 2, 4, 12, -1, -1]);
+        // Tables that are known to be laid out differently, or were seen by nobody.
+        assert!([0x54_0001, 0x54_0106, 0x54_0204, 0x62_0102, 0x62_1200, 0x5D_000C, 0x65_0008, 0x64_020D, 0x4C_0005, 0x3F_0000].iter().all(|&version| layout(version).is_none()));
     }
 
     #[test]
@@ -398,7 +441,7 @@ mod tests {
         let mut first = engine(&soc, X3D, 8);
         first.apply(&Settings { fast: 100, curve: Some(-15), ..Default::default() }, |_| Ok(())).unwrap();
         let memory: Memory = serde_json::from_str(&serde_json::to_string(&first.memory).unwrap()).unwrap();
-        let again = |memory: &Memory, boot| Engine::new(smu(&soc), Family::of(X3D, 0, false).unwrap(), 8, lock, memory.clone(), boot).unwrap().rows();
+        let again = |memory: &Memory, boot| Engine::new(smu(&soc), Family::of(X3D, 0, false).unwrap(), 8, whole_die, lock, memory.clone(), boot).unwrap().rows();
         // Killed and started again.
         assert_eq!((again(&memory, 7)[1], again(&memory, 7)[CURVE]), (Some([142, 35, 1000]), Some([0, -30, 0])));
         // After a restart of Windows the processor holds what the BIOS set, whatever the file says.
@@ -411,10 +454,9 @@ mod tests {
     #[test]
     fn what_is_not_known_is_not_touched() {
         // A table nobody described, no driver, a table without a single limit.
-        let unknown = |soc: &Soc| Engine::new(smu(soc), Family::of(X3D, 0, false).unwrap(), 8, lock, Memory::default(), 7).err().unwrap();
+        let unknown = |soc: &Soc| Engine::new(smu(soc), Family::of(X3D, 0, false).unwrap(), 8, whole_die, lock, Memory::default(), 7).err().unwrap();
         assert!(unknown(&Soc { version: 0x38_0806, ..desktop() }).contains("версии 380806"));
         assert!(unknown(&Soc::default()).contains("PawnIO") && unknown(&Soc { table: table(&[(1, 60.0)]), margins: vec![].into(), ..desktop() }).contains("не отдал"));
-        assert!(layout(0x54_0204).is_none() && layout(0x4C_0005).is_none() && layout(0x3F_0000).is_none());
         // Numbers that are no limits: an empty place, a heat of 9 °C, a current of 30000 A. Only the power can be set then.
         let odd = Soc { table: table(&[(0, 88.0), (4, 9.0), (8, 30000.0)]), ..desktop() };
         let mut cpu = engine(&odd, X3D, 8);
@@ -424,6 +466,6 @@ mod tests {
         // Another tool holds the bus: nothing is known, nothing is given up, nothing is written.
         cpu.lock = || None;
         assert!(cpu.holds() && cpu.apply(&Settings::default(), |_| Ok(())).is_err() && changes(&odd).len() == 1);
-        assert!(Engine::new(smu(&odd), Family::of(X3D, 0, false).unwrap(), 8, || None, Memory::default(), 7).is_err());
+        assert!(Engine::new(smu(&odd), Family::of(X3D, 0, false).unwrap(), 8, whole_die, || None, Memory::default(), 7).is_err());
     }
 }

@@ -21,12 +21,21 @@ const OLD: &str = "update-old";
 pub struct Release {
     pub version: String,
     pub page: String,
+    pub news: String, // «Что нового» of its notes, in Markdown
+    pub date: String, // when it came out, as GitHub writes it
+    pub size: u64,    // of the archive, bytes
     url: String,
     sha256: String,
 }
 
 fn numbers(version: &str) -> Option<Vec<u32>> {
     version.split('.').map(|part| part.parse().ok()).collect::<Option<Vec<_>>>().filter(|numbers| numbers.len() == 3)
+}
+
+/// What the notes of a release say between «Что нового» and the next heading.
+fn news(notes: &str) -> String {
+    let lines: Vec<_> = notes.lines().skip_while(|line| !line.starts_with("### Что нового")).skip(1).take_while(|line| !line.starts_with("### ")).collect();
+    lines.join("\n").trim().into()
 }
 
 /// The release GitHub describes, when it is newer than `own`.
@@ -41,7 +50,9 @@ fn newer(answer: &Value, own: &str) -> Res<Option<Release>> {
     let url = asset["browser_download_url"].as_str().filter(|url| url.starts_with(PAGES)).ok_or("Неизвестный адрес архива.")?;
     let sha256 = asset["digest"].as_str().and_then(|text| text.strip_prefix("sha256:")).filter(|hash| hash.len() == 64)
         .ok_or("GitHub не назвал контрольную сумму архива. Скачайте его со страницы релиза.")?;
-    Ok(Some(Release { version: version.into(), page: format!("{PAGES}tag/v{version}"), url: url.into(), sha256: sha256.to_uppercase() }))
+    let text = |field: &str| answer[field].as_str().unwrap_or_default();
+    Ok(Some(Release { version: version.into(), page: format!("{PAGES}tag/v{version}"), news: news(text("body")), date: text("published_at").into(),
+        size: asset["size"].as_u64().unwrap_or_default(), url: url.into(), sha256: sha256.to_uppercase() }))
 }
 
 pub fn latest() -> Res<Option<Release>> {
@@ -125,6 +136,16 @@ mod tests {
             broken["assets"][0][field] = value;
             assert!(newer(&broken, "2.0.0").is_err(), "{field}");
         }
+    }
+
+    #[test]
+    fn a_release_comes_with_its_news() {
+        let mut full = answer("2.10.0");
+        full["body"] = "Вступление\r\n### Что нового\r\n\r\n**Графики**\r\n\r\n- Первый\r\n- Второй\r\n\r\n### Важно: что не проверено\r\n\r\n- Не новость".into();
+        (full["published_at"], full["assets"][0]["size"]) = ("2026-12-28T16:29:57Z".into(), 11_003_222.into());
+        let found = newer(&full, "2.9.0").unwrap().unwrap();
+        assert_eq!((found.news.as_str(), found.date.as_str(), found.size), ("**Графики**\n\n- Первый\n- Второй", "2026-12-28T16:29:57Z", 11_003_222));
+        assert_eq!(newer(&answer("2.10.0"), "2.9.0").unwrap().unwrap().news, ""); // notes written in another way: the offer stays
     }
 
     #[test]

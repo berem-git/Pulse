@@ -328,12 +328,14 @@ const LAPTOP: Mailbox = [0x3B1_0528, 0x3B1_0578, 0x3B1_0998];
 const NEW_LAPTOP: Mailbox = [0x3B1_0928, 0x3B1_0978, 0x3B1_0998];
 const DESKTOP: Mailbox = [0x3B1_0530, 0x3B1_057C, 0x3B1_09C4];
 
-/// Set for all cores, ask one core, the deepest the processor takes.
+/// Set for all cores, ask one core, the deepest the processor takes. `map`: the registers that tell which dies there are and which cores of
+/// the first die are switched off, those of the second are 1 << 25 further.
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Curve {
     set: (Via, u8),
     get: (Via, u8),
     deepest: i32,
+    map: [u32; 2],
 }
 
 /// The commands of one kind of Ryzen. Every number is in two of RyzenAdj, ZenStates-Core, the notes of ryzen_smu and the script
@@ -360,24 +362,24 @@ impl Family {
             0x1711 | 0x1718 | 0x1720 => laptop(OLD_LAPTOP, [0x1A, 0x1B, 0x1C, 0x20, 0x22, 0x1F]),
             // Renoir, Lucienne, Cezanne.
             0x1760 | 0x1768 | 0x1950 => laptop(OLD_LAPTOP, APU),
-            // Rembrandt, Phoenix, Hawk Point.
-            0x1944 | 0x1974 | 0x1975 | 0x1978 => laptop(LAPTOP, APU),
-            // Strix Point, Krackan Point, Strix Halo.
-            0x1A20 | 0x1A24 | 0x1A60 | 0x1A70 => laptop(NEW_LAPTOP, APU),
+            // Rembrandt, Phoenix, Hawk Point. The last one is not in RyzenAdj.
+            0x1944 | 0x1974 | 0x1975 | 0x1978 | 0x197C => laptop(LAPTOP, APU),
+            // Strix Point, Krackan Point, Strix Halo, and the small Krackan Point, that is not in RyzenAdj.
+            0x1A20 | 0x1A24 | 0x1A60 | 0x1A70 | 0x1A68 => laptop(NEW_LAPTOP, APU),
             // Desktop Ryzen 3000 (Matisse) and 5000 (Vermeer): one power limit, the PPT. Only the 5000 has a curve.
             number @ (0x1771 | 0x1920 | 0x1921) => Self {
                 mailbox: DESKTOP,
                 via: Via::Module,
                 limits: [0, 0x53, 0, 0x54, 0x55, 0x56],
-                curve: (number != 0x1771).then_some(Curve { set: (Via::Mailbox, 0x36), get: (Via::Mailbox, 0x48), deepest: -30 }),
+                curve: (number != 0x1771).then_some(Curve { set: (Via::Mailbox, 0x36), get: (Via::Mailbox, 0x48), deepest: -30, map: [0x5_D218, 0x3008_1D98] }),
                 desktop: true,
             },
             // Ryzen 7000 and 9000: Raphael and Granite Ridge on the desktop, Dragon Range and Fire Range (package 1) in laptops.
-            0x1961 | 0x1A44 => Self {
+            number @ (0x1961 | 0x1A44) => Self {
                 mailbox: DESKTOP,
                 via: Via::Mailbox,
                 limits: [0x4F, 0x3E, 0x5F, 0x3C, 0x3D, 0x3F],
-                curve: Some(Curve { set: (Via::Module, 0x07), get: (Via::Module, 0xD5), deepest: -50 }),
+                curve: Some(Curve { set: (Via::Module, 0x07), get: (Via::Module, 0xD5), deepest: -50, map: [0x5_D3BC, if number == 0x1961 { 0x3008_1CD0 } else { 0x304A_03DC }] }),
                 desktop: package != 1 && !battery,
             },
             _ => return None,
@@ -394,6 +396,21 @@ impl Family {
             Ryzen::Heat => 60..=bios,
             Ryzen::Curve => self.curve.map_or(0, |curve| curve.deepest)..=0,
         }
+    }
+
+    /// Where the working cores are, eight places to a die, as `Smu::margin` counts them. `cores`: how many Windows sees. None: the map does
+    /// not say the same, so some are switched off in the BIOS or this is no map. Hold the lock of the PCI bus.
+    pub fn places(&self, cores: u32, smn: impl Fn(u32) -> Option<u32>) -> Option<Vec<u32>> {
+        let [dies, first] = self.curve?.map;
+        let dies = smn(dies)?;
+        // Two bits from 22: the die is there, from 30: it is switched off.
+        let working = dies >> 22 & !(dies >> 30);
+        let mut places = vec![];
+        for die in (0..2).filter(|die| working >> die & 1 == 1) {
+            let off = smn(first + (die << 25))?;
+            places.extend((0..8).filter(|core| off >> core & 1 == 0).map(|core| die * 8 + core));
+        }
+        (places.len() == cores as usize).then_some(places)
     }
 
     pub fn has(&self, what: Ryzen) -> bool {
@@ -677,15 +694,37 @@ pub(crate) mod tests {
             assert_eq!(known(id, 0), laptop([0x3B1_0528, 0x3B1_0578, 0x3B1_0998], APU)); // Ryzen 7 6800H, 7840HS
         }
         assert_eq!(known(0xB2_0F40, 0), laptop([0x3B1_0928, 0x3B1_0978, 0x3B1_0998], APU)); // Ryzen AI 9 HX 370
+        // The small Hawk Point and the small Krackan Point: ZenStates-Core gives them the commands of their larger brothers.
+        assert!(known(0xA7_0FC0, 0) == known(0xA7_0F41, 0) && known(0xB6_0F80, 0) == known(0xB2_0F40, 0));
         let old = Family { mailbox: [0x3B1_0530, 0x3B1_057C, 0x3B1_09C4], via: Via::Module, limits: [0, 0x53, 0, 0x54, 0x55, 0x56], curve: None, desktop: true };
         assert_eq!(known(0x87_0F10, 2), old); // Ryzen 5 3600
-        assert_eq!(known(0xA2_0F12, 2), Family { curve: Some(Curve { set: (Via::Mailbox, 0x36), get: (Via::Mailbox, 0x48), deepest: -30 }), ..old }); // Ryzen 7 5800X3D
-        let new = Family { via: Via::Mailbox, limits: [0x4F, 0x3E, 0x5F, 0x3C, 0x3D, 0x3F], curve: Some(Curve { set: (Via::Module, 0x07), get: (Via::Module, 0xD5), deepest: -50 }), ..old };
-        assert!(known(0xA6_0F12, 0) == new && known(0xB4_0F40, 0) == new); // Ryzen 7 7800X3D, 9800X3D
+        assert_eq!(known(0xA2_0F12, 2), Family { curve: Some(Curve { set: (Via::Mailbox, 0x36), get: (Via::Mailbox, 0x48), deepest: -30, map: [0x5_D218, 0x3008_1D98] }), ..old }); // Ryzen 7 5800X3D
+        let new = |cores| Family { via: Via::Mailbox, limits: [0x4F, 0x3E, 0x5F, 0x3C, 0x3D, 0x3F], curve: Some(Curve { set: (Via::Module, 0x07), get: (Via::Module, 0xD5), deepest: -50, map: [0x5_D3BC, cores] }), ..old };
+        assert!(known(0xA6_0F12, 0) == new(0x3008_1CD0) && known(0xB4_0F40, 0) == new(0x304A_03DC)); // Ryzen 7 7800X3D, 9800X3D
         // The same processor in a laptop is known by its package or by the battery. Socket AM4 was never in one.
         assert!(!known(0xA6_0F12, 1).desktop && !Family::of(0xB4_0F40, 0, true).unwrap().desktop && Family::of(0x87_0F10, 2, true).unwrap().desktop);
         // Ryzen 7 1700 and 2700X, a Threadripper, an FX, a Core i7-13700KF.
         assert!([0x80_0F11, 0x80_0F82, 0x83_0F10, 0x60_0F20, 0xB_0671].iter().all(|&id| Family::of(id, 0, false).is_none()));
+    }
+
+    #[test]
+    fn a_ryzen_tells_where_its_working_cores_are() {
+        // The registers as ZenStates-Core and linux-corecycler read them. The words with the dies are of real processors, from the notes of the first.
+        let places = |id, cores, registers: &[(u32, u32)]| Family::of(id, 0, false).unwrap().places(cores, |address| registers.iter().find(|r| r.0 == address).map(|r| r.1));
+        // Ryzen 5 5600X: one die, two cores of it switched off, anywhere on it.
+        let six = [(0x5_D218, 0x8040_0000), (0x3008_1D98, 0b0100_0010)];
+        assert_eq!(places(0xA2_0F12, 6, &six), Some(vec![0, 2, 3, 4, 5, 7]));
+        // Ryzen 5 9600X: only the first die is there.
+        assert_eq!(places(0xB4_0F40, 6, &[(0x5_D3BC, 0x024B_EBA3), (0x304A_03DC, 0b11)]), Some(vec![2, 3, 4, 5, 6, 7]));
+        // Ryzen 9 7950X, and a 7900X: the other die has its own cores off. What is above the eighth bit is about something else.
+        let sixteen = [(0x5_D3BC, 0x00E9_7051), (0x3008_1CD0, 0xFF00), (0x3208_1CD0, 0)];
+        assert_eq!(places(0xA6_0F12, 16, &sixteen), Some((0..16).collect()));
+        assert_eq!(places(0xA6_0F12, 12, &[(0x5_D3BC, 0x00E9_7051), (0x3008_1CD0, 0b11), (0x3208_1CD0, 0b1000_0001)]), Some(vec![2, 3, 4, 5, 6, 7, 9, 10, 11, 12, 13, 14]));
+        // The first die is switched off, only the second works.
+        assert_eq!(places(0xA6_0F12, 8, &[(0x5_D3BC, 0x40C0_0000), (0x3208_1CD0, 0)]), Some((8..16).collect()));
+        // Cores switched off in the BIOS, a register that does not answer or reads as all ones: no map. A processor without a curve needs none.
+        assert!(places(0xA6_0F12, 8, &sixteen).is_none() && places(0xA2_0F12, 6, &six[..1]).is_none() && places(0xA2_0F12, 6, &[]).is_none());
+        assert!(places(0xA2_0F12, 8, &[six[0], (0x3008_1D98, u32::MAX)]).is_none() && places(0x87_0F10, 6, &six).is_none());
     }
 
     #[test]

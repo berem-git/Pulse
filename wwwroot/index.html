@@ -710,7 +710,12 @@
     </div>
     <div class="card entries">
       <div class="toolRow"><div><b>Копия настроек</b><small>Профили, кривые, подсветка и картинки экрана — в один файл.</small></div><button class="ghost" id="bkSave">Сохранить…</button><button class="ghost" id="bkLoad">Восстановить…</button></div>
-      <div class="toolRow"><div><b id="version">Версия Pulse</b><small>Новая версия скачивается с GitHub. Настройки сохраняются.</small></div><button class="ghost" id="releaseCheck">Проверить обновление</button></div>
+      <div class="toolRow"><div><b id="version">Версия Pulse</b><small id="versionNote">Новая версия скачивается с GitHub. Настройки сохраняются.</small></div><button class="ghost" id="releaseCheck">Проверить обновление</button></div>
+    </div>
+    <div class="card" id="releaseCard" role="region" aria-labelledby="releaseTitle" hidden>
+      <div class="releaseHead"><img src="icon.png" alt=""><div><b id="releaseTitle"></b><small></small></div><button class="primary">Обновить</button></div>
+      <div class="releaseNews" tabindex="0" aria-label="Что нового"></div>
+      <p>Pulse скачает новую версию, проверит её и перезапустится. Настройки сохранятся. <button class="link">Страница релиза ↗</button></p>
     </div>
   </section>
 </main>

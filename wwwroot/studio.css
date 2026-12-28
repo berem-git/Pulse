@@ -375,6 +375,25 @@ body.mini {grid-template-columns:72px 1fr}
 .extras summary,.stage>.studioLine>b,.inspector>.studioLine>b,.savedDesigns>b,#weatherPanel b,#gpuRest .toolRow>div>b,#cpuRest .toolRow>div>b,.lookMod>.toolRow>div>b,#settings .toolRow>div>b{font-size:15px;font-weight:650}
 #settings .card+.card{margin-top:14px}
 #settings .toolRow>button{flex:none}
+/* A new version of Pulse, with the colours of its icon on the edge. */
+#releaseCard{padding:22px 24px;border-color:transparent;background:radial-gradient(70% 90% at 0 0,rgba(166,77,255,.16),transparent 70%) padding-box,linear-gradient(#13141c,#13141c) padding-box,linear-gradient(110deg,#ff3d81,#a64dff 45%,#3db8ff) border-box;animation:releaseIn .35s ease-out}
+#releaseCard[hidden]{display:none}
+@keyframes releaseIn{from{opacity:0;transform:translateY(10px)}}
+.releaseHead{display:flex;align-items:center;gap:16px}
+.releaseHead img{width:52px;height:52px;flex:none}
+.releaseHead div{flex:1;min-width:0}
+.releaseHead b{display:block;font-size:22px;line-height:1.25}
+.releaseHead small,#releaseCard p{color:var(--muted);font-size:13px}
+.releaseHead .primary{flex:none}
+.releaseNews{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,340px),1fr));gap:18px 32px;max-height:380px;overflow:auto;scrollbar-width:thin;scrollbar-color:#474354 transparent;margin:20px 0 18px;padding:18px 0;border:solid var(--line);border-width:1px 0;font-size:14px;line-height:1.5;user-select:text}
+.releaseNews[hidden]{display:none}
+.releaseNews:focus-visible{outline:2px solid #c497ff;outline-offset:4px;border-radius:8px}
+.releaseNews h3{margin:0 0 8px;font-size:15px}
+#releaseCard .releaseNews p{margin:0 0 8px;font-size:14px}
+.releaseNews ul{margin:0 0 8px;padding-left:18px;color:#c9ccdb}
+.releaseNews li{margin:4px 0}
+.releaseNews li::marker{color:#b277fb}
+#releaseCard>p{margin:0}
 #appUpdatesStatus{color:var(--muted);font-size:13px;white-space:pre-line;margin-bottom:8px}
 #appUpdatesStatus:empty,#appRows:empty{display:none}
 #appUpdatesBody>.studioLine{justify-content:flex-start;margin-bottom:14px}
@@ -431,5 +450,5 @@ body.mini {grid-template-columns:72px 1fr}
 #gpuSlots button small{flex:none}
 @media(max-width:1000px){#gpuSlots{grid-template-columns:repeat(auto-fit,minmax(130px,1fr))}}
 .gpuNameLine{grid-template-columns:130px minmax(80px,360px);border-top:1px solid var(--line);margin-top:16px;padding-top:16px}
-@media(prefers-reduced-motion:reduce){.gpuTile,#gpuEditor summary::after,#monitorCharts summary::after{transition:none}}
+@media(prefers-reduced-motion:reduce){.gpuTile,#gpuEditor summary::after,#monitorCharts summary::after{transition:none}#releaseCard{animation:none}}
 #gpuGraphBox{padding-top:12px}

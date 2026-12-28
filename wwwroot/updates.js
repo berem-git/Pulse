@@ -84,18 +84,53 @@
   $("#updateTabs").onclick=e=>{if(e.target.dataset.view){view=e.target.dataset.view;render()}};
   $("#updatePick").onclick=()=>post({type:"updateFolder"});
   $("#updateOpen").onclick=()=>post({type:"updateOpen"});
-  let page="";
-  $("#releaseCheck").onclick=()=>post({type:"updateSelfCheck"});
-  $("#releaseInstall").onclick=()=>post({type:"updateSelf"});
-  $("#releasePage").onclick=()=>window.open(page,"_blank","noopener,popup,width=1200,height=850");
+  let page="",asked=false;
+  const offer=$("#releaseCard");
+  $("#releaseCheck").onclick=()=>{asked=true;post({type:"updateSelfCheck"})};
+  $("#releaseInstall").onclick=offer.querySelector(".primary").onclick=()=>post({type:"updateSelf"});
+  $("#releasePage").onclick=offer.querySelector(".link").onclick=()=>window.open(page,"_blank","noopener,popup,width=1200,height=850");
+  // The notes of a release: a block for every heading in bold, with its paragraphs and lists. Text only, whatever GitHub sends.
+  function news(text){
+    const blocks=[];
+    const rich=(tag,line)=>{
+      const n=node(tag);
+      line.replace(/\[([^\]]*)\]\([^)]*\)/g,"$1").replaceAll("`","").split("**").forEach((part,i)=>n.append(i%2?node("b",part):part));
+      return n;
+    };
+    for(const line of text.split("\n").map(line=>line.trim()).filter(Boolean)){
+      const title=line.match(/^\*\*([^*]+)\*\*$/);
+      if(title||!blocks.length)blocks.push(node("div"));
+      const block=blocks.at(-1);
+      if(title)block.append(node("h3",title[1]));
+      else if(!line.startsWith("- "))block.append(rich("p",line));
+      else{
+        if(block.lastChild?.tagName!=="UL")block.append(node("ul"));
+        block.lastChild.append(rich("li",line.slice(2)));
+      }
+    }
+    return blocks;
+  }
+  function showRelease(m){
+    page=m.page;$("#version").textContent="Версия "+m.version;
+    $("#versionNote").textContent=m.newer?"Вышла версия "+m.newer+".":m.checked?"У вас последняя версия.":"Новая версия скачивается с GitHub. Настройки сохраняются.";
+    $("#release").hidden=offer.hidden=!m.newer;
+    if(m.newer){
+      $("#release span").textContent="Вышла версия "+m.newer;
+      $("#releaseTitle").textContent="Pulse "+m.newer;
+      const day=new Date(m.date);
+      offer.querySelector("small").textContent=["Вышло обновление",isNaN(day)?"":day.toLocaleDateString("ru-RU",{day:"numeric",month:"long"}),m.size?(m.size/1048576).toFixed(1).replace(".",",")+" МБ":"","у вас "+m.version].filter(Boolean).join(" · ");
+      const list=offer.querySelector(".releaseNews");
+      list.replaceChildren(...news(m.news||""));list.hidden=!list.firstChild;
+      if(asked)offer.scrollIntoView({block:"nearest",behavior:matchMedia("(prefers-reduced-motion:reduce)").matches?"auto":"smooth"});
+    }
+    asked=false;
+  }
   $("#pawnioInstall").onclick=()=>post({type:"updatePawnio"});
   // The files may have been moved or installed meanwhile.
   document.addEventListener("visibilitychange",()=>{if(!document.hidden&&$("#updates.on"))ask(false)});
   window.chrome?.webview?.addEventListener("message",({data:m})=>{
     if(m.type==="updates"){state=m;render()}
-    if(m.type==="release"){
-      page=m.page;$("#version").textContent="Версия "+m.version;
-      $("#release").hidden=!m.newer;$("#release span").textContent="Вышла версия "+m.newer;
-    }
+    if(m.type==="release")showRelease(m);
+    if(m.type==="work")offer.querySelector(".primary").disabled=m.rows.length>0;
   });
 })();
