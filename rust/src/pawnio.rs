@@ -350,6 +350,8 @@ pub(crate) mod tests {
         pub fixed: Vec<(u32, u64)>,
         /// What the limits hold until they are written.
         pub first: Vec<(u32, u64)>,
+        /// Another answer to Get::Capabilities.
+        pub capabilities: Option<u64>,
     }
 
     impl Driver for &Fake {
@@ -361,7 +363,7 @@ pub(crate) mod tests {
                 "ioctl_read_msr" | "ioctl_read_smn" | "ioctl_read_dword" => {
                     let last = written.iter().rev().find(|w| w.0 == index).map_or(0, |w| w.1);
                     output[0] = self.fixed.iter().find(|f| f.0 == index).map_or_else(|| match (index, last >> 32 & 0xFF) {
-                        (0x150, 0x01) => 0x755,
+                        (0x150, 0x01) => self.capabilities.unwrap_or(0x755),
                         (0x150, 0x04) => 0x300,
                         (0x150, 0x10) => written.iter().rev().find(|w| w.0 == 0x150 && w.1 >> 32 == last >> 32 | 1).map_or(0xF340_0000, |w| w.1 & 0xFFFF_FFFF),
                         (0x150, 0x16) => written.iter().rev().find(|w| w.0 == 0x150 && w.1 >> 32 == last >> 32 | 1).map_or(0x4D0, |w| w.1 & 0xFFFF_FFFF),

@@ -143,12 +143,16 @@ impl Keeper {
                 Err(e) => self.error = Some(e),
             }
         }
+        if let Some(engine) = &self.engine {
+            self.settings = engine.possible(&self.settings);
+        }
         self.engine.as_mut()
     }
 
     fn write(&mut self) {
+        self.open();
         let settings = self.settings;
-        let Some(engine) = self.open() else { return };
+        let Some(engine) = &mut self.engine else { return };
         let done = fs::write(mark(), "").map_err(|e| e.to_string()).and_then(|()| engine.apply(&settings, keep));
         let risky = done.is_ok() && engine.risky(&settings);
         self.trial = Some(if risky { i64::MAX } else { ticks() + TRIAL });
@@ -179,14 +183,16 @@ impl Keeper {
     }
 
     fn show(&mut self) {
+        self.open();
         let mut message = json!({ "type": "limits", "settings": self.settings, "least": LEAST, "most": MOST });
-        if let Some(engine) = self.open() {
+        if let Some(engine) = &self.engine {
             let ([long, short, performance, efficient, ring, amperes], [power, ratios, current]) = (engine.bios(), engine.open_to());
             message["bios"] = json!({ "long": long, "short": short, "performance": performance, "efficient": efficient, "ring": ring, "current": amperes });
             let [cores, cache, l2] = engine.offsets(); // of the BIOS, the lowest, the highest
             message["offsets"] = json!({ "offset": cores, "cache": cache, "l2": l2 });
             message["power"] = power.into();
             message["ratios"] = ratios.into();
+            message["faster"] = engine.faster.into();
             message["current"] = current.into();
         }
         message["error"] = json!(self.error);

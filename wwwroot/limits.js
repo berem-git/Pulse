@@ -35,7 +35,7 @@
     const [watts,ratio,amperes]=state.least.map((least,i)=>[least,state.most[i]]),fill=(id,open,closed,lines)=>{const box=$(id).lastElementChild;box.replaceChildren(...(open?lines():[node("p",closed,"diskNote")]))};
     rows=[];const add=(...a)=>{const row=line(...a);rows.push(row);return row};
     fill("#cpuPower",state.power||state.current,"BIOS запрещает менять мощность из Windows.",()=>[...(state.power?[add("Длительная","long",...watts,[0,400],()=>"Вт"),add("Короткая","short",...watts,[0,400],()=>"Вт")]:[]),...(state.current?[add("Ток (IccMax)","current",...amperes,[0,400],()=>"А")]:[])]);
-    fill("#cpuRatios",state.ratios||state.bios.ring,"BIOS или процессор не дают менять множители.",()=>[["P-ядра","performance"],["E-ядра","efficient"],["Ring (кэш L3)","ring"]].filter(([,key])=>state.bios[key]&&(state.ratios||key==="ring")).map(([title,key])=>add(title,key,...ratio,[0,own(key)+6],v=>"= "+v*100+" МГц")));
+    fill("#cpuRatios",state.ratios||state.bios.ring,"BIOS или процессор не дают менять множители.",()=>[["P-ядра","performance"],["E-ядра","efficient"],["Ring (кэш L3)","ring"]].filter(([,key])=>state.bios[key]&&(state.ratios||key==="ring")).map(([title,key])=>add(title,key,ratio[0],state.faster?ratio[1]:own(key),[0,own(key)+6],v=>"= "+v*100+" МГц")).concat(state.faster?[]:node("p","Плата или процессор не дают поднимать частоту выше BIOS, её можно только снизить. Разгон открыт на платах Z690 и Z790 с процессорами K.","diskNote")));
     const offsets=[["Ядра","offset"],["Кэш L3 (Ring)","cache"],["Кэш L2 E-ядер","l2"]].filter(([,key])=>volts(key));
     fill("#cpuVolts",offsets.length,"BIOS или процессор не дают менять напряжение, либо в BIOS задано постоянное.",()=>offsets.map(([title,key])=>add(title,key,...volts(key).slice(1),[-250,100],()=>"мВ")));
     show();
@@ -72,5 +72,5 @@
     if(m.type==="monitor"&&m.data&&panel.classList.contains("on"))live(m.data.groups);
   });
   // A plain browser shows an example.
-  else receive({settings:{long:125,short:180,performance:0,efficient:0,ring:0,current:0,offset:null,cache:null,l2:null},offsets:{offset:[-50,-500,100],cache:[-50,-500,100],l2:[0,-500,100]},least:[35,16,100],most:[4095,65,511],bios:{long:250,short:250,performance:54,efficient:43,ring:48,current:307},current:true,power:true,ratios:true,active:true});
+  else receive({settings:{long:125,short:180,performance:0,efficient:0,ring:0,current:0,offset:null,cache:null,l2:null},offsets:{offset:[-50,-500,100],cache:[-50,-500,100],l2:[0,-500,100]},least:[35,16,100],most:[4095,65,511],bios:{long:250,short:250,performance:54,efficient:43,ring:48,current:307},current:true,power:true,ratios:true,faster:true,active:true});
 })();

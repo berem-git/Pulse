@@ -93,7 +93,7 @@ pub fn run() -> i32 {
         return if started.0 as isize > 32 { 0 } else { 1 };
     }
     match args[..] {
-        ["--check-sensors"] => return report(Ok(format!("{}\n{}", board::check(), cards::check()))),
+        ["--check-sensors"] => return report(Ok(format!("{}\n{}\n{}", board::check(), cards::check(), crate::radeon_tuning::check()))),
         ["--gpu-guard", process] => return gpu::guard(|| if let Ok(process) = process.parse() { wait_for_exit(process, INFINITE); }),
         ["--lcdprobe", file] => return screen::probe(Path::new(file)),
         ["--after-exit", process, ..] => if let Ok(process) = process.parse() && !wait_for_exit(process, 30_000) {

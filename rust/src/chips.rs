@@ -1,7 +1,7 @@
 //! The Super I/O chips of other boards. Ported from LibreHardwareMonitorLib 0.9.6 (MPL-2.0): LpcIO, Nct677X, IT87XX. The fan registers were
 //! compared with Linux (nct6775, nct6683, it87); a chip on which the two disagree is only read. None of this was tried on a real board, so
 //! nothing is driven until the owner has tried the headers (`Fans::trial_step`) and switched them on; `Ports::write` is the only place that writes.
-//! Voltages are left out: every board has its own dividers, and a wrong voltage is worse than none.
+//! Of the voltages only Vcore is read, and only where the divider of the board is known or likely, see `vcore`: a wrong voltage is worse than none.
 use crate::board::{Bus, DUTY, Held, Pages, TEMPERATURES, Taken, get, possible, put, sensor};
 use crate::shared::{Header, Res, Sensor};
 use serde::{Deserialize, Serialize};
@@ -106,6 +106,46 @@ pub(crate) struct Trusted {
     pub(crate) mode: u8,
 }
 
+// Boards of ASUS and ASRock with an NCT67xx and what Vcore has to be multiplied by, from SuperIOHardware.cs.
+const PLAIN: [&str; 48] = ["ASUS P8Z77-V", "ASUS TUF GAMING X570-PLUS (WI-FI)", "ASUS TUF GAMING B550M-PLUS (WI-FI)", "ASUS ROG CROSSHAIR VIII HERO",
+    "ASUS ROG CROSSHAIR VIII HERO (WI-FI)", "ASUS ROG CROSSHAIR VIII DARK HERO", "ASUS ROG CROSSHAIR VIII FORMULA", "ASUS ROG MAXIMUS XI FORMULA",
+    "ASUS ROG MAXIMUS XI HERO", "ASUS ROG MAXIMUS XI HERO (WI-FI)", "ASUS ROG MAXIMUS XII FORMULA", "ASUS ROG MAXIMUS Z690 FORMULA", "ASUS ROG MAXIMUS Z690 HERO",
+    "ASUS ROG MAXIMUS Z690 EXTREME GLACIAL", "ASUS ROG MAXIMUS Z790 DARK HERO", "ASUS ROG STRIX B760-I GAMING WIFI", "ASUS ROG ZENITH II EXTREME",
+    "ASUS TUF GAMING A620M-PLUS", "ASUS PRIME B650-PLUS", "ASUS ROG STRIX X870E-E GAMING WIFI", "ASUS ROG STRIX X870E-E GAMING WIFI7 R2",
+    "ASUS PROART X670E-CREATOR WIFI", "ASUS PRIME X870-P", "ASUS ROG STRIX X870-I GAMING WIFI", "ASUS ROG CROSSHAIR X870E HERO", "ASUS PROART X870E-CREATOR WIFI",
+    "ASUS PROART B760-CREATOR D4", "ASUS ROG STRIX B850-A GAMING WIFI", "ASUS TUF GAMING B850-BTF WIFI W", "ASUS TUF GAMING X870-PRO WIFI7 W NEO",
+    "ASUS ROG STRIX B850-E GAMING WIFI", "ASUS ROG STRIX B850-I GAMING WIFI", "ASUS TUF GAMING B850M-PLUS II", "ASRock Z690 Extreme WiFi 6E", "ASRock Z690 Extreme",
+    "ASRock Z690 Steel Legend WiFi 6E", "ASRock Z690 Steel Legend", "ASRock Z790 Pro RS", "ASRock Z790 Pro RS WiFi", "ASRock Z790 Nova WiFi", "ASRock B650M-C",
+    "ASRock B650M-CW", "ASRock B650M-CX", "ASRock B650M-CWX", "ASRock X870E Taichi", "ASRock X870E Taichi Lite", "ASRock X870E Nova WiFi", "ASRock B650M-HDV/M.2"];
+const DOUBLE: [&str; 27] = ["ASUS ROG MAXIMUS X APEX", "ASUS Z170-A", "ASUS B150M-C", "ASUS B150M-C D3", "ASUS ROG MAXIMUS X HERO (WI-FI AC)",
+    "ASUS ROG STRIX B550-F GAMING (WI-FI)", "ASUS ROG STRIX X670E-A GAMING WIFI", "ASUS ROG STRIX X670E-E GAMING WIFI", "ASUS ROG STRIX X670E-F GAMING WIFI",
+    "ASUS ROG STRIX B550-I GAMING", "ASUS ROG STRIX X570-I GAMING", "ASRock A320M-HDV", "ASRock AB350 Pro4", "ASRock AB350M Pro4", "ASRock AB350M",
+    "ASRock Fatal1ty AB350 Gaming K4", "ASRock AB350M-HDV", "ASRock B450 Steel Legend", "ASRock B450M Steel Legend", "ASRock B450 Pro4", "ASRock B450M Pro4",
+    "ASRock B450M Pro4 R2.0", "ASRock B550M Pro4", "ASRock X399 Phantom Gaming 6", "ASRock X570 Taichi", "ASRock B850M Steel Legend WiFi", "ASRock X570 Phantom Gaming 4"];
+const RAISED: [&str; 5] = ["ASUS TUF GAMING B760M-PLUS WIFI D4", "ASUS ROG CROSSHAIR X670E GENE", "ASUS ROG CROSSHAIR X670E HERO", "ASUS ROG CROSSHAIR X870E APEX",
+    "ASUS ROG CROSSHAIR X870E GLACIAL"];
+const VCORE: &str = "Vcore";
+/// The divider is that of similar boards.
+const VCORE_ABOUT: &str = "Vcore (about)";
+
+/// The name of the sensor and the volts of one step. MSI with an NCT668x is left out: on the MEG Z790 ACE the usual divider is wrong by a fifth.
+fn vcore(model: &Model, board: &str) -> Option<(&'static str, f32)> {
+    const RAISE: f32 = 1.0 + 15.0 / 136.0;
+    let on = |list: &[&str]| list.iter().any(|name| name.eq_ignore_ascii_case(board));
+    let has = |parts: &[&str]| parts.iter().any(|part| board.to_uppercase().contains(part));
+    let (name, scale) = match model.family {
+        Ite if board.starts_with("Gigabyte ") && matches!(model.name, "IT8620E" | "IT8628E" | "IT8686E" | "IT8688E" | "IT8689E" | "IT8696E") => return Some((VCORE, 0.012)),
+        Nuvoton if on(&PLAIN) => (VCORE, 1.0),
+        Nuvoton if on(&DOUBLE) => (VCORE, 2.0),
+        Nuvoton if on(&RAISED) => (VCORE, RAISE),
+        Nuvoton if has(&["TUF GAMING B760"]) => (VCORE_ABOUT, RAISE),
+        Nuvoton if board.starts_with("ASUS ") || board.starts_with("MSI ") => (VCORE_ABOUT, 1.0),
+        Nuvoton if board.starts_with("ASRock ") && has(&["Z690", "Z790", "B660", "B760", "H610", "H670", "H770"]) => (VCORE_ABOUT, 1.0),
+        _ => return None,
+    };
+    Some((name, 0.008 * scale))
+}
+
 const INDEX: u16 = 5; // offsets from the address of the chip
 const DATA: u16 = 6;
 const PAGE: u16 = 4; // NCT668x only
@@ -120,6 +160,7 @@ pub(crate) struct Found<B: Bus> {
     port: Option<u16>, // None: its sensors cannot be reached
     locked: bool, // by the BIOS
     fans: Vec<Driven>, // that can be set, in the order of the chip
+    vcore: Option<(&'static str, f32)>,
 }
 
 #[derive(Default)]
@@ -211,7 +252,10 @@ fn probe<B: Bus>(bus: B, slot: usize, board: &str) -> Res<Option<Found<B>>> {
         if sane { controls(model, board) } else { 0 }
     });
     drop(held);
-    Ok(found.map(|(id, model, port, locked)| Found { bus, slot, id, model, port, locked, fans: (0..count).map(|_| Driven::default()).collect() }))
+    Ok(found.map(|(id, model, port, locked)| {
+        let vcore = model.filter(|_| port.is_some()).and_then(|model| vcore(model, board));
+        Found { bus, slot, id, model, port, locked, fans: (0..count).map(|_| Driven::default()).collect(), vcore }
+    }))
 }
 
 type Answer = (u16, Option<&'static Model>, Option<u16>, bool);
@@ -295,6 +339,7 @@ impl<B: Bus> Found<B> {
         };
         (0..model.temperatures).map(|i| sensor(&hardware, "Temperature", i, &temperature(i), None))
             .chain((0..model.fans).map(|i| sensor(&hardware, "Fan", i, &format!("Fan #{}", before.1 + i + 1), None)))
+            .chain(self.vcore.map(|(name, _)| sensor(&hardware, "Voltage", 0, name, None)))
             .chain(self.trusted().map(|(i, fan)| sensor(&hardware, "Control", i, &self.fan_name(before.1 + i + 1, fan), None))).collect()
     }
 
@@ -333,7 +378,7 @@ impl<B: Bus> Found<B> {
 
     /// Of its sensors.
     fn count(&self) -> usize {
-        self.model.filter(|_| self.port.is_some()).map_or(0, |m| m.temperatures + m.fans + self.trusted().count())
+        self.model.filter(|_| self.port.is_some()).map_or(0, |m| m.temperatures + m.fans + self.vcore.iter().count() + self.trusted().count())
     }
 
     /// None: the bus is taken by another tool.
@@ -347,6 +392,10 @@ impl<B: Bus> Found<B> {
             Ite => chip.ite(model),
         };
         Some(read.and_then(|mut values| {
+            if let Some((_, step)) = self.vcore {
+                let volts = if model.family == Ite { chip.ite_read(model, 0x20)? } else { chip.banked(0x480)? } as f32 * step;
+                values.push((0.1..2.2).contains(&volts).then_some(volts));
+            }
             for (i, _) in self.trusted() {
                 values.push(chip.duty(model, i)?);
             }
@@ -452,7 +501,7 @@ fn rpm(count: u32) -> f32 {
 
 /// An input with nothing on it reads 0 or something far off.
 fn plausible(degrees: f32) -> Option<f32> {
-    (degrees != 0.0 && (-20.0..125.0).contains(&degrees)).then_some(degrees)
+    (degrees > 0.0 && degrees < 125.0).then_some(degrees)
 }
 
 impl<B: Bus> Ports<'_, B> {
@@ -819,6 +868,31 @@ mod tests {
         assert!(!fake.0.borrow().open && !fake.0.borrow().locked);
         fake.0.borrow_mut().registers.clear(); // locked again
         assert!(found.values(10).unwrap().is_err());
+    }
+
+    #[test]
+    fn reads_vcore_where_the_divider_is_known() {
+        let nuvoton = fake(0xD42B, Nuvoton, 0, &[&VENDOR[..], &[(0x480, 138), (0x001, 102)]].concat());
+        let read = |fake: &Fake, board: &str| {
+            let mut found = probe(fake, 0, board).unwrap().unwrap();
+            found.trust(&[trusted(&found.control(0), 0, false)]); // comes after it
+            let (sensors, values) = (found.sensors((0, 0), false), found.values(10).unwrap().unwrap());
+            assert_eq!((sensors.len(), found.count()), (values.len(), values.len()));
+            sensors.iter().zip(values).find(|s| s.0.kind == "Voltage").map(|(s, v)| (s.name.clone(), v.map(|v| (v * 1000.0).round())))
+        };
+        let is = |name: &str, millivolts: f32| Some((name.to_string(), Some(millivolts)));
+        assert_eq!(read(&nuvoton, "ASUS TUF GAMING B760M-PLUS WIFI D4"), is(VCORE, 1226.0));
+        assert_eq!(read(&nuvoton, "ASUS TUF GAMING B760M-PLUS II"), is(VCORE_ABOUT, 1226.0));
+        assert_eq!(read(&nuvoton, "ASUS ROG Maximus Z690 Hero"), is(VCORE, 1104.0));
+        assert_eq!(read(&nuvoton, "ASUS PRIME B660M-A"), is(VCORE_ABOUT, 1104.0));
+        assert_eq!((read(&nuvoton, "ASRock B650 Something"), read(&nuvoton, "")), (None, None));
+        nuvoton.0.borrow_mut().registers.insert(0x480, 70);
+        assert_eq!(read(&nuvoton, "ASRock B450M Pro4"), is(VCORE, 1120.0));
+        nuvoton.0.borrow_mut().registers.insert(0x480, 0);
+        assert_eq!(read(&nuvoton, "ASRock B450M Pro4"), Some((VCORE.into(), None)));
+        let ite = fake(0x8689, Ite, 0, &[(0x58, 0x90), (0x14, 0x80), (0x20, 100)]);
+        assert_eq!(read(&ite, "Gigabyte B760M DS3H DDR4"), is(VCORE, 1200.0));
+        assert_eq!(read(&fake(NCT6687D, Embedded, 0, &[]), "MSI PRO B760M-A"), None);
     }
 
     #[test]

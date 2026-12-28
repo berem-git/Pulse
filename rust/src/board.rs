@@ -739,12 +739,17 @@ fn number(control: &str) -> Res<usize> {
     number.filter(|&n| n < FANS.len()).ok_or_else(|| format!("нет такого кулера: {control}"))
 }
 
+/// "ASUS TUF GAMING B760M-PLUS"
+pub fn name() -> String {
+    let bios = RegKey::predef(HKEY_LOCAL_MACHINE).open_subkey(r"HARDWARE\DESCRIPTION\System\BIOS");
+    let text = |name: &str| bios.as_ref().ok().and_then(|key| key.get_value::<String, _>(name).ok()).unwrap_or_default().trim().to_string();
+    board_name(&text("BaseBoardManufacturer"), &text("BaseBoardProduct"))
+}
+
 impl Board {
     /// `memory`: the file that remembers the chips of another board. None: look for them again, and leave all fans to the BIOS.
     pub fn open(memory: Option<&Path>) -> Self {
-        let bios = RegKey::predef(HKEY_LOCAL_MACHINE).open_subkey(r"HARDWARE\DESCRIPTION\System\BIOS");
-        let text = |name: &str| bios.as_ref().ok().and_then(|key| key.get_value::<String, _>(name).ok()).unwrap_or_default().trim().to_string();
-        let name = board_name(&text("BaseBoardManufacturer"), &text("BaseBoardProduct"));
+        let name = name();
         let (chip, mut others) = if name == BOARD { (Lpc::open().and_then(Chip::find), vec![]) } else { (None, chips::find(Lpc::open, &name, memory)) };
         let mut processor = Processor::new(Registers::load_msr());
         let trusted = memory.filter(|_| name != BOARD).map(|file| file.with_file_name("board-fans.json"));

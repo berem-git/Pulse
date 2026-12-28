@@ -551,8 +551,9 @@ fn vcore_scale(board: &str) -> f64 {
 }
 
 // The library knows this chip but not every board: inputs it calls «Voltage #1», «CPU I/O» and so on do not match here and are left out.
-const BOARD_NAMES: [(&str, &str, &str, &str); 9] = [
+const BOARD_NAMES: [(&str, &str, &str, &str); 10] = [
     ("Voltage", "Vcore", "Vcore", "Напряжение ядер (Vcore)"),
+    ("Voltage", "Vcore (about)", "Vcore", "Напряжение ядер (Vcore), примерно"),
     ("Voltage", "DIMM", "VDD2", "Контроллер памяти (VDD2)"),
     ("Voltage", "+12V", "+12V", "Линия +12 В"),
     ("Voltage", "+5V", "+5V", "Линия +5 В"),

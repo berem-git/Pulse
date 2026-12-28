@@ -62,14 +62,23 @@ pub struct Engine<D = Module> {
     lock: fn() -> Option<MailboxLock>,
     pub memory: Memory,
     ratios: bool,
+    pub faster: bool, // ratios above the BIOS
     volts: [bool; DOMAINS.len()],
+}
+
+/// Chipsets of these processors on which a ratio above the BIOS does nothing, even when the register takes it.
+fn locked(board: &str) -> bool {
+    let board = board.to_uppercase();
+    ["B660", "B760", "H610", "H670", "H770", "Q670"].iter().any(|chipset| board.contains(chipset))
 }
 
 pub fn open(memory: Memory, boot: u32) -> Res<Engine> {
     if !gen12_to_14() {
         return Err("Настройка есть только для Intel Core 12, 13 и 14 поколения.".into());
     }
-    Engine::new(Registers::load_msr(), MailboxLock::take, memory, boot)
+    let mut engine = Engine::new(Registers::load_msr(), MailboxLock::take, memory, boot)?;
+    engine.faster &= !locked(&crate::board::name());
+    Ok(engine)
 }
 
 impl<D: Driver> Engine<D> {
@@ -88,8 +97,22 @@ impl<D: Driver> Engine<D> {
         let held = lock();
         let volts = std::array::from_fn(|i| held.is_some() && bios[VOLTS + i].is_some_and(|v: u64| v >> 20 & 1 == 0)
             && registers.oc_mailbox(Get::Capabilities, DOMAINS[i]).is_some_and(|can| can >> 10 & 1 != 0));
+        // Bit 8: the processor and the board take higher ratios.
+        let faster = held.is_none() || registers.oc_mailbox(Get::Capabilities, DOMAINS[0]).is_none_or(|can| can >> 8 & 1 != 0);
         drop(held);
-        Ok(Self { registers, lock, memory: Memory { boot, bios, sent: now }, ratios, volts })
+        Ok(Self { registers, lock, memory: Memory { boot, bios, sent: now }, ratios, faster, volts })
+    }
+
+    /// Without the ratios this board cannot reach.
+    pub fn possible(&self, settings: &Settings) -> Settings {
+        let mut settings = *settings;
+        let [_, _, performance, efficient, ring, _] = self.bios();
+        for (asked, top) in [(&mut settings.performance, performance), (&mut settings.efficient, efficient), (&mut settings.ring, ring)] {
+            if !self.faster && top.is_some_and(|top| *asked > top) {
+                *asked = 0;
+            }
+        }
+        settings
     }
 
     /// The BIOS lets power limits, ratios and the current limit be changed. For the voltages see offsets().
@@ -122,6 +145,7 @@ impl<D: Driver> Engine<D> {
     }
 
     fn wanted(&self, settings: &Settings) -> Values {
+        let settings = &self.possible(settings);
         let [power, ratios, _] = self.open_to();
         let mut want = self.memory.bios;
         if let Some(bios) = want[0].filter(|_| power) {
@@ -325,6 +349,24 @@ mod tests {
         // The long limit is never above the short one, nothing gets lower than what still works.
         cpu.apply(&Settings { long: 200, short: 100, performance: 1, efficient: -5, ..Default::default() }, |_| Ok(())).unwrap();
         assert_eq!(changes(&fake), [(0x610, 0x0042_8320_00DF_8320), (0x1AD, 0x1010_1010_1010_1010), (0x650, 0x1010_1010_1010_1010)]);
+    }
+
+    #[test]
+    fn no_higher_ratio_on_a_locked_board() {
+        assert!(locked("ASUS TUF GAMING B760M-PLUS WIFI D4") && locked("MSI PRO H610M-E") && !locked("MSI MEG Z790 ACE (MS-7D86)") && !locked(""));
+        let board = fake(POWER, E);
+        let mut cpu = engine(&board);
+        assert!(cpu.faster);
+        cpu.faster = false;
+        let asked = Settings { long: 300, short: 300, performance: 56, efficient: 40, ring: 50, ..Default::default() };
+        assert_eq!(cpu.possible(&asked), Settings { performance: 0, ring: 0, ..asked });
+        cpu.apply(&asked, |_| Ok(())).unwrap();
+        // The power still goes up and the other ratio down.
+        assert_eq!(changes(&board), [(0x650, 0x2828_2828_2828_2828), (0x610, 0x0042_8960_00DF_8960)]);
+        // The processor itself says no.
+        let mut fixed = fake(POWER, E);
+        fixed.capabilities = Some(0x655);
+        assert!(!engine(&fixed).faster && engine(&fixed).offsets()[0].is_some());
     }
 
     #[test]

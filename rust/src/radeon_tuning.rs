@@ -92,8 +92,16 @@ impl Driver for Amd {
             let factory = take(list, count);
             let (mut count, mut list) = (SETTINGS as i32, std::ptr::null_mut());
             let second = self.adl.function::<Now>(c"ADL2_Overdrive8_Current_SettingX2_Get")?(context, adapter, &mut count, &mut list);
-            let now = take(list, count);
-            (status == 0 && second == 0).then_some((abilities, factory, now))
+            let mut now = if second == 0 { take(list, count) } else { vec![] };
+            if now.len() < factory.len() {
+                // The older question, a structure with the count in front. It may know more of them.
+                let mut data = [0; ROOM];
+                data[0] = SETTINGS as u32;
+                if self.ask(c"ADL2_Overdrive8_Current_Setting_Get", None, &mut data) && data[0] as usize > now.len() {
+                    now = data[1..].iter().take((data[0] as usize).min(SETTINGS)).map(|&v| v as i32).collect();
+                }
+            }
+            (status == 0).then_some((abilities, factory, now))
         }
     }
 }
@@ -121,6 +129,19 @@ pub fn open() -> Option<Res<Box<dyn Card>>> {
         answer = Some(card);
     }
     answer
+}
+
+/// For --check-sensors: what the driver tells about the settings of every Radeon. Only reads.
+pub fn check() -> Value {
+    let Some(adl) = Adl::open() else { return Value::Null };
+    let adapters = adl.adapters();
+    let list = adapters.iter().filter_map(|info| Some((adapter(info)?, hardware_id(info)))).filter_map(|((adapter, _, name), id)| {
+        let driver = Amd { adl: Adl::open()?, adapter, id };
+        let version = driver.adl.overdrive(adapter);
+        let settings = driver.settings().map(|(abilities, factory, now)| json!({ "abilities": format!("{abilities:X}"), "factory": factory, "now": now }));
+        Some(json!({ "name": name, "overdrive": version, "settings": settings }))
+    });
+    list.collect()
 }
 
 fn ok(status: i32, what: &str) -> Res<()> {
@@ -229,8 +250,13 @@ impl<D: Driver> Numbered<D> {
     }
 
     fn now(&self) -> Res<Vec<i32>> {
-        let (_, factory, now) = self.driver.settings().ok_or("драйвер AMD не отвечает")?;
-        if factory.len() == self.factory.len() && now.len() >= factory.len() { Ok(now) } else { Err("драйвер AMD сменил набор настроек, перезапустите Pulse".into()) }
+        let (_, _, mut now) = self.driver.settings().ok_or("драйвер AMD не отвечает")?;
+        if now.len() <= *FANS.end() {
+            return Err(format!("драйвер AMD показал только {} настроек карты из {}: обновите драйвер", now.len(), self.factory.len()));
+        }
+        // The two lists of the driver differ in length on some cards. What is missing counts as untouched: a write that cannot be read back is reported.
+        now.extend(self.factory.iter().skip(now.len()).map(|f| f[3]));
+        Ok(now)
     }
 
     fn set(&self, changes: &[(usize, i32)], what: &str) -> Res<()> {
@@ -240,7 +266,11 @@ impl<D: Driver> Numbered<D> {
         if self.abilities & POWER_MODE != 0 && now.get(MODE).is_some_and(|&mode| mode != MANUAL) {
             ok(self.driver.tell(SETTINGS_SET, &mut self.order(&[(MODE, MANUAL)])), "Режим карты")?;
         }
-        if let Some((number, value)) = changes.iter().find(|&&(number, value)| !(self.factory[number][1]..=self.factory[number][2]).contains(&value)) {
+        if let Some((number, value)) = changes.iter().find(|&&(number, value)| {
+            let [_, least, most, factory] = self.factory[number];
+            // What the card holds already is only sent along.
+            !(least..=most).contains(&value) && value != factory && value != now[number]
+        }) {
             return Err(format!("{what}: значение {value} вне пределов карты (настройка {number})"));
         }
         ok(self.driver.tell(SETTINGS_SET, &mut self.order(changes)), what)
@@ -248,7 +278,7 @@ impl<D: Driver> Numbered<D> {
 
     fn order(&self, changes: &[(usize, i32)]) -> Words {
         let mut data = [0; ROOM];
-        data[0] = self.factory.len() as u32;
+        data[0] = SETTINGS as u32; // the size of the structure, as in AMD's sample, not what this card has
         for &(number, value) in changes {
             // Value, "this one is asked for", "back to the factory".
             data[1 + number * 3..][..3].copy_from_slice(&[value as u32, 1, (value == self.factory[number][3] && number != MODE) as u32]);
@@ -599,13 +629,15 @@ mod tests {
             }
             match function {
                 f if f == SETTINGS_SET => {
-                    assert_eq!(data[0] as usize, pc.factory.len());
+                    assert_eq!(data[0] as usize, SETTINGS);
                     for number in 0..pc.factory.len() {
                         let [value, asked, back] = [0, 1, 2].map(|i| data[1 + number * 3 + i] as i32);
                         if asked == 1 {
                             let [_, least, most, factory] = pc.factory[number];
-                            assert!((least..=most).contains(&value) && (back == 0 || value == factory), "{number}: {value}");
-                            pc.now[number] = value;
+                            assert!(((least..=most).contains(&value) || value == factory || pc.now.get(number) == Some(&value)) && (back == 0 || value == factory), "{number}: {value}");
+                            if let Some(now) = pc.now.get_mut(number) {
+                                *now = value;
+                            }
                         }
                     }
                 }
@@ -734,6 +766,36 @@ mod tests {
         (engine.on, engine.active) = (true, Some(Profile { volts: -50, ..Default::default() }));
         engine.tick(0, false);
         assert!(engine.blocked.is_some() && engine.applied().is_none());
+    }
+
+    /// The driver of a real card gave lists of different lengths: nothing could be applied or imported.
+    #[test]
+    fn a_shorter_list_is_no_reason_to_stop() {
+        let wish = Profile { core: -100, volts: -60, memory: 40, power: 110, ..Default::default() };
+        let apply = |fake: &Fake| {
+            let mut engine = Engine::new(Box::new(Numbered::open(fake.clone(), "Radeon".into()).unwrap()), Box::new(|_| {}));
+            (engine.on, engine.active) = (true, Some(wish.clone()));
+            engine.tick(0, false);
+            engine.blocked.clone()
+        };
+        for (factory, now) in [(SETTINGS, SETTINGS - 2), (SETTINGS - 2, SETTINGS), (SETTINGS, OFFSET + 1)] {
+            let fake = rx_7800();
+            fake.0.borrow_mut().factory.truncate(factory);
+            fake.0.borrow_mut().now.truncate(now);
+            assert_eq!(apply(&fake), None);
+            assert_eq!([MOST, OFFSET, MEMORY, LIMIT].map(|n| fake.0.borrow().now[n]), [2465, -60, 2478, 10]);
+        }
+        // The voltage cannot be read back: it is not taken for set.
+        let blind = rx_7800();
+        blind.0.borrow_mut().now.truncate(OFFSET);
+        assert!(apply(&blind).unwrap().contains("не принял"));
+        let empty = rx_7800();
+        empty.0.borrow_mut().now.clear();
+        assert!(apply(&empty).unwrap().contains("только 0 настроек"));
+        // A lower end of the clock without a range is sent along as it is.
+        let bare = rx_7800();
+        (bare.0.borrow_mut().factory[LEAST], bare.0.borrow_mut().now[LEAST]) = ([0; 4], 500);
+        assert_eq!(apply(&bare), None);
     }
 
     #[test]
