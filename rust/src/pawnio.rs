@@ -19,6 +19,9 @@ const NVIDIA: &[u8] = include_bytes!("../../pawnio/Nvidia.bin");
 // Family 17h and newer. The same release 0.1.6 as LpcIO, SHA-256 099dc01d6db97ea997fec4a461e191cc64b9d7ce47c9d2153c451c56c2adcf50. It could
 // also write three registers: nothing here asks it to.
 const RYZEN: &[u8] = include_bytes!("../../pawnio/AMDFamily17.bin");
+// The mailboxes of the controller inside a Ryzen (SMU). Release 0.2.12, SHA-256 301d9ca397108e09f31bfbd5ac4c9bb4f352a5de68532c32db3ba7ddcde93450.
+// It sends any command it is given: here only Smu::send asks it to.
+const SMU: &[u8] = include_bytes!("../../pawnio/RyzenSMU.bin");
 // LpcIO is the older 0.1.6 the library itself loads: the fans were driven through exactly this one. Taken out of the resources of
 // LibreHardwareMonitorLib.dll 0.9.6, the same as in its repository; SHA-256 3dcf8b2bc80ff642d97c4608511a818642b5bf315ff53df3df393d043e71d101.
 const LPC: &[u8] = include_bytes!("../../pawnio/LpcIO.bin");
@@ -298,6 +301,185 @@ impl<D: Driver> Registers<D> {
     }
 }
 
+/// What the owner may change on a Ryzen, in the order of `Family::limits`: three power limits (a desktop Ryzen 3000 or 5000 has only the
+/// second, its PPT), the long and the peak current of the cores, the temperature limit, the Curve Optimizer of all cores.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Ryzen {
+    Stapm,
+    Fast,
+    Slow,
+    Tdc,
+    Edc,
+    Heat,
+    Curve,
+}
+
+/// The mailbox of the module itself (RSMU), or the MP1 mailbox, written register by register as RyzenAdj does.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Via {
+    Module,
+    Mailbox,
+}
+
+/// Message, response and first argument register of the MP1 mailbox.
+type Mailbox = [u32; 3];
+const OLD_LAPTOP: Mailbox = [0x3B1_0528, 0x3B1_0564, 0x3B1_0998];
+const LAPTOP: Mailbox = [0x3B1_0528, 0x3B1_0578, 0x3B1_0998];
+const NEW_LAPTOP: Mailbox = [0x3B1_0928, 0x3B1_0978, 0x3B1_0998];
+const DESKTOP: Mailbox = [0x3B1_0530, 0x3B1_057C, 0x3B1_09C4];
+
+/// Set for all cores, ask one core, the deepest the processor takes.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Curve {
+    set: (Via, u8),
+    get: (Via, u8),
+    deepest: i32,
+}
+
+/// The commands of one kind of Ryzen. Every number is in two of RyzenAdj, ZenStates-Core, the notes of ryzen_smu and the script
+/// Ryzen-5800x3d-linux-undervolting, except the question for the curve of a Ryzen 5000 (the script only) and of a 7000 or 9000
+/// (ZenStates-Core only). None was tried on a real processor. A wrong number is another command: add none without a source.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Family {
+    mailbox: Mailbox,
+    via: Via,
+    limits: [u8; 6], // in the order of Ryzen, 0: there is none
+    curve: Option<Curve>,
+    /// A desktop has wider bounds for its power than a laptop.
+    pub desktop: bool,
+}
+
+impl Family {
+    /// `id` is EAX of CPUID 1, `package` the bits 31:28 of EBX of CPUID 0x80000001, `battery`: the PC has one. None: no commands are known.
+    pub fn of(id: u32, package: u32, battery: bool) -> Option<Self> {
+        let family = (id >> 8 & 15) + (id >> 20 & 0xFF);
+        let laptop = |mailbox, limits| Self { mailbox, via: Via::Mailbox, limits, curve: None, desktop: false };
+        const APU: [u8; 6] = [0x14, 0x15, 0x16, 0x1A, 0x1C, 0x19];
+        Some(match family << 8 | id >> 4 & 15 | id >> 12 & 0xF0 {
+            // Mobile Ryzen 2000 and 3000: Raven Ridge, Picasso, Dali.
+            0x1711 | 0x1718 | 0x1720 => laptop(OLD_LAPTOP, [0x1A, 0x1B, 0x1C, 0x20, 0x22, 0x1F]),
+            // Renoir, Lucienne, Cezanne.
+            0x1760 | 0x1768 | 0x1950 => laptop(OLD_LAPTOP, APU),
+            // Rembrandt, Phoenix, Hawk Point.
+            0x1944 | 0x1974 | 0x1975 | 0x1978 => laptop(LAPTOP, APU),
+            // Strix Point, Krackan Point, Strix Halo.
+            0x1A20 | 0x1A24 | 0x1A60 | 0x1A70 => laptop(NEW_LAPTOP, APU),
+            // Desktop Ryzen 3000 (Matisse) and 5000 (Vermeer): one power limit, the PPT. Only the 5000 has a curve.
+            number @ (0x1771 | 0x1920 | 0x1921) => Self {
+                mailbox: DESKTOP,
+                via: Via::Module,
+                limits: [0, 0x53, 0, 0x54, 0x55, 0x56],
+                curve: (number != 0x1771).then_some(Curve { set: (Via::Mailbox, 0x36), get: (Via::Mailbox, 0x48), deepest: -30 }),
+                desktop: true,
+            },
+            // Ryzen 7000 and 9000: Raphael and Granite Ridge on the desktop, Dragon Range and Fire Range (package 1) in laptops.
+            0x1961 | 0x1A44 => Self {
+                mailbox: DESKTOP,
+                via: Via::Mailbox,
+                limits: [0x4F, 0x3E, 0x5F, 0x3C, 0x3D, 0x3F],
+                curve: Some(Curve { set: (Via::Module, 0x07), get: (Via::Module, 0xD5), deepest: -50 }),
+                desktop: package != 1 && !battery,
+            },
+            _ => return None,
+        })
+    }
+
+    /// What may be chosen beside the value of the BIOS itself, which can always come back: milliwatts, milliamperes, °C, counts of the curve.
+    /// The owner set these bounds on 28.12.2026: more power than the BIOS gave, never more current, heat or voltage. Do not widen them.
+    pub fn range(&self, what: Ryzen, bios: i32) -> std::ops::RangeInclusive<i32> {
+        match what {
+            Ryzen::Stapm | Ryzen::Fast | Ryzen::Slow if self.desktop => 35_000..=1_000_000,
+            Ryzen::Stapm | Ryzen::Fast | Ryzen::Slow => 5_000..=bios.saturating_mul(2),
+            Ryzen::Tdc | Ryzen::Edc => 20_000..=bios,
+            Ryzen::Heat => 60..=bios,
+            Ryzen::Curve => self.curve.map_or(0, |curve| curve.deepest)..=0,
+        }
+    }
+
+    pub fn has(&self, what: Ryzen) -> bool {
+        self.command(what).is_some()
+    }
+
+    fn command(&self, what: Ryzen) -> Option<(Via, u8)> {
+        match what {
+            Ryzen::Curve => self.curve.map(|curve| curve.set),
+            limit => Some((self.via, self.limits[limit as usize])).filter(|command| command.1 != 0),
+        }
+    }
+}
+
+/// The controller inside a Ryzen. Hold the lock of the PCI bus for everything here.
+pub(crate) struct Smu<D = Module>(D);
+
+impl Smu {
+    pub fn load() -> Self {
+        Self(load(SMU))
+    }
+}
+
+impl<D: Driver> Smu<D> {
+    /// Of the table in which the SMU keeps its limits. None: no driver, or a processor the module does not know.
+    pub fn table_version(&self) -> Option<u32> {
+        let mut found = [0; 2];
+        self.0.execute("ioctl_resolve_pm_table", &[], &mut found).then_some(found[0] as u32)
+    }
+
+    /// The first 128 numbers of the table, filled anew. Call table_version first.
+    pub fn table(&self) -> Option<Vec<f32>> {
+        // Asked again too soon the SMU refuses: RyzenAdj waits like this. The first table after a start of a Ryzen 2000 is empty.
+        for wait in [0, 10, 100] {
+            std::thread::sleep(Duration::from_millis(wait));
+            let mut raw = [0; 64];
+            if self.0.execute("ioctl_update_pm_table", &[], &mut []) && self.0.execute("ioctl_read_pm_table", &[], &mut raw) && raw.iter().any(|&pair| pair != 0) {
+                return Some(raw.iter().flat_map(|pair| [*pair as u32, (*pair >> 32) as u32]).map(f32::from_bits).collect());
+            }
+        }
+        None
+    }
+
+    /// The only place that sends a command to a Ryzen. Its answer, None: refused, unknown to this processor, or no answer.
+    fn send(&self, via: Via, mailbox: &Mailbox, command: u8, argument: u32) -> Option<u32> {
+        if via == Via::Module {
+            let mut answer = [0; 6];
+            return self.0.execute("ioctl_send_smu_command", &[command as i64, argument as i64, 0, 0, 0, 0, 0], &mut answer).then_some(answer[0] as u32);
+        }
+        const DONE: u32 = 1;
+        let [message, response, arguments] = *mailbox;
+        let write = |address: u32, value: u32| self.0.execute("ioctl_write_smu_register", &[address as i64, value as i64], &mut []);
+        // Zero: a command is still running, ours or that of another tool.
+        let answered = || {
+            for _ in 0..50 {
+                match read(&self.0, "ioctl_read_smu_register", response)? as u32 {
+                    0 => std::thread::sleep(Duration::from_millis(1)),
+                    state => return Some(state),
+                }
+            }
+            None
+        };
+        answered()?;
+        if !write(response, 0) || !(0..6).all(|i| write(arguments + 4 * i, if i == 0 { argument } else { 0 })) || !write(message, command as u32) {
+            return None;
+        }
+        if answered()? == DONE { read(&self.0, "ioctl_read_smu_register", arguments).map(|answer| answer as u32) } else { None }
+    }
+
+    /// `value` and `bios` as in `Family::range`, `bios`: what the processor held before Pulse. The only way to change a setting of a Ryzen.
+    /// The caller reads it back: the SMU may say yes and keep its own number.
+    pub fn set(&self, family: &Family, what: Ryzen, value: i32, bios: i32) -> bool {
+        let Some((via, command)) = family.command(what) else { return false };
+        // The curve is sixteen bits with a sign, the rest is never negative.
+        let argument = if what == Ryzen::Curve { i16::try_from(value).map(|counts| counts as u16 as u32).ok() } else { u32::try_from(value).ok() };
+        let Some(argument) = argument.filter(|_| value == bios || family.range(what, bios).contains(&value)) else { return false };
+        self.send(via, &family.mailbox, command, argument).is_some()
+    }
+
+    /// The Curve Optimizer of one core: the die in the bits 31:28, the core on it in 23:20. None: this processor is not asked, or no answer.
+    pub fn margin(&self, family: &Family, core: u32) -> Option<i32> {
+        let (via, command) = family.curve?.get;
+        self.send(via, &family.mailbox, command, core / 8 << 28 | core % 8 << 20).map(|margin| margin as i32)
+    }
+}
+
 /// A mutex by which the tools agree who uses the hardware. Lock and unlock on the same thread.
 pub(crate) struct SharedMutex(OwnedHandle);
 
@@ -391,6 +573,164 @@ pub(crate) mod tests {
 
     pub(crate) fn processor(fake: &Fake) -> Registers<&Fake> {
         Registers { msr: fake, bar: fake, nvidia: fake }
+    }
+
+    /// What a command does to the fake Ryzen: sets the number at this place of the table, in these parts of a unit; sets the curve of all
+    /// cores; tells the curve of one.
+    #[derive(Clone, Copy)]
+    pub(crate) enum Does {
+        Limit(usize, f32),
+        SetCurve,
+        AskCurve,
+    }
+
+    /// A Ryzen that keeps its limits in the table and remembers every command. A command or a register the test did not name is a panic.
+    #[derive(Default)]
+    pub(crate) struct Soc {
+        pub version: u32,
+        pub mailbox: [u32; 3],
+        /// True: through the MP1 mailbox, false: through that of the module.
+        pub commands: Vec<(bool, u8, Does)>,
+        pub table: RefCell<Vec<f32>>,
+        /// The curve of every core there is.
+        pub margins: RefCell<Vec<i32>>,
+        pub sent: RefCell<Vec<(u8, u32)>>,
+        pub registers: RefCell<Vec<(u32, u32)>>,
+        /// Commands that are answered with yes and change nothing, and those that are refused.
+        pub deaf: Vec<u8>,
+        pub refused: Vec<u8>,
+    }
+
+    impl Soc {
+        fn run(&self, mailbox: bool, command: u8, argument: u32) -> Option<u32> {
+            let does = self.commands.iter().find(|known| known.0 == mailbox && known.1 == command).unwrap_or_else(|| panic!("nobody allowed the command {command:#X}")).2;
+            self.sent.borrow_mut().push((command, argument));
+            if self.refused.contains(&command) {
+                return None;
+            }
+            match does {
+                Does::AskCurve => {
+                    assert_eq!(argument & 0x0F0F_FFFF, 0, "only a die and a core");
+                    self.margins.borrow().get((argument >> 28) as usize * 8 + (argument >> 20 & 15) as usize).map(|&margin| margin as u32)
+                }
+                _ if self.deaf.contains(&command) => Some(0),
+                Does::Limit(place, parts) => Some(0).inspect(|_| self.table.borrow_mut()[place] = argument as f32 / parts),
+                Does::SetCurve => Some(0).inspect(|_| self.margins.borrow_mut().fill(argument as u16 as i16 as i32)),
+            }
+        }
+
+        fn register(&self, address: u32) -> u32 {
+            // After the start of the PC the last answer of the mailbox is a yes.
+            self.registers.borrow().iter().rev().find(|r| r.0 == address).map_or((address == self.mailbox[1]) as u32, |r| r.1)
+        }
+    }
+
+    impl Driver for &Soc {
+        fn execute(&self, function: &str, input: &[i64], output: &mut [i64]) -> bool {
+            let [message, response, arguments] = self.mailbox;
+            match function {
+                "ioctl_resolve_pm_table" if self.version != 0 => output[0] = self.version as i64,
+                "ioctl_update_pm_table" => {}
+                "ioctl_read_pm_table" => {
+                    for (pair, numbers) in output.iter_mut().zip(self.table.borrow().chunks(2)) {
+                        *pair = (numbers[0].to_bits() as u64 | (numbers.get(1).map_or(0, |n| n.to_bits()) as u64) << 32) as i64;
+                    }
+                }
+                "ioctl_send_smu_command" => match self.run(false, input[0] as u8, input[1] as u32) {
+                    Some(answer) => output[0] = answer as i64,
+                    None => return false,
+                },
+                "ioctl_read_smu_register" => output[0] = self.register(input[0] as u32) as i64,
+                "ioctl_write_smu_register" => {
+                    let (address, value) = (input[0] as u32, input[1] as u32);
+                    assert!(address == message || address == response || (arguments..arguments + 24).contains(&address), "{address:X} is no register of the mailbox");
+                    if address == message {
+                        // As the SMU wants it: the old answer wiped, nothing left in the other arguments.
+                        assert!(self.register(response) == 0 && (1..6).all(|i| self.register(arguments + 4 * i) == 0));
+                        let answer = self.run(true, value as u8, self.register(arguments));
+                        self.registers.borrow_mut().extend([(arguments, answer.unwrap_or(0)), (response, if answer.is_some() { 1 } else { 0xFF })]);
+                    } else {
+                        self.registers.borrow_mut().push((address, value));
+                    }
+                }
+                _ => return false,
+            }
+            true
+        }
+    }
+
+    pub(crate) fn smu(soc: &Soc) -> Smu<&Soc> {
+        Smu(soc)
+    }
+
+    #[test]
+    fn every_ryzen_has_the_commands_of_its_sources() {
+        // EAX of CPUID 1, then the numbers as RyzenAdj (lib/api.c, lib/nb_smu_ops.c) and ZenStates-Core (Hardware/Smu/Settings) have them.
+        let known = |id, package| Family::of(id, package, false).unwrap();
+        let laptop = |mailbox, limits| Family { mailbox, via: Via::Mailbox, limits, curve: None, desktop: false };
+        const APU: [u8; 6] = [0x14, 0x15, 0x16, 0x1A, 0x1C, 0x19];
+        assert_eq!(known(0x81_0F10, 0), laptop([0x3B1_0528, 0x3B1_0564, 0x3B1_0998], [0x1A, 0x1B, 0x1C, 0x20, 0x22, 0x1F])); // Ryzen 5 2500U
+        for id in [0x86_0F01, 0xA5_0F00] {
+            assert_eq!(known(id, 0), laptop([0x3B1_0528, 0x3B1_0564, 0x3B1_0998], APU)); // Ryzen 7 4800H, 5800H
+        }
+        for id in [0xA4_0F41, 0xA7_0F41] {
+            assert_eq!(known(id, 0), laptop([0x3B1_0528, 0x3B1_0578, 0x3B1_0998], APU)); // Ryzen 7 6800H, 7840HS
+        }
+        assert_eq!(known(0xB2_0F40, 0), laptop([0x3B1_0928, 0x3B1_0978, 0x3B1_0998], APU)); // Ryzen AI 9 HX 370
+        let old = Family { mailbox: [0x3B1_0530, 0x3B1_057C, 0x3B1_09C4], via: Via::Module, limits: [0, 0x53, 0, 0x54, 0x55, 0x56], curve: None, desktop: true };
+        assert_eq!(known(0x87_0F10, 2), old); // Ryzen 5 3600
+        assert_eq!(known(0xA2_0F12, 2), Family { curve: Some(Curve { set: (Via::Mailbox, 0x36), get: (Via::Mailbox, 0x48), deepest: -30 }), ..old }); // Ryzen 7 5800X3D
+        let new = Family { via: Via::Mailbox, limits: [0x4F, 0x3E, 0x5F, 0x3C, 0x3D, 0x3F], curve: Some(Curve { set: (Via::Module, 0x07), get: (Via::Module, 0xD5), deepest: -50 }), ..old };
+        assert!(known(0xA6_0F12, 0) == new && known(0xB4_0F40, 0) == new); // Ryzen 7 7800X3D, 9800X3D
+        // The same processor in a laptop is known by its package or by the battery. Socket AM4 was never in one.
+        assert!(!known(0xA6_0F12, 1).desktop && !Family::of(0xB4_0F40, 0, true).unwrap().desktop && Family::of(0x87_0F10, 2, true).unwrap().desktop);
+        // Ryzen 7 1700 and 2700X, a Threadripper, an FX, a Core i7-13700KF.
+        assert!([0x80_0F11, 0x80_0F82, 0x83_0F10, 0x60_0F20, 0xB_0671].iter().all(|&id| Family::of(id, 0, false).is_none()));
+    }
+
+    #[test]
+    fn a_ryzen_takes_only_what_the_owner_allowed() {
+        let soc = Soc { mailbox: DESKTOP, commands: vec![(true, 0x3E, Does::Limit(2, 1000.0)), (true, 0x3C, Does::Limit(8, 1000.0)), (true, 0x3F, Does::Limit(10, 1.0)), (false, 0x07, Does::SetCurve)],
+            table: vec![0.0; 16].into(), ..Default::default() };
+        let (cpu, desktop) = (smu(&soc), Family::of(0xA6_0F12, 0, false).unwrap());
+        let set = |what, value, bios| cpu.set(&desktop, what, value, bios);
+        // Watts between 35 and 1000, amperes from 20 to those of the BIOS, the heat from 60 °C to that of the BIOS, the curve only down.
+        assert!(set(Ryzen::Fast, 35_000, 162_000) && set(Ryzen::Fast, 1_000_000, 162_000) && set(Ryzen::Tdc, 20_000, 120_000) && set(Ryzen::Heat, 60, 95) && set(Ryzen::Curve, -50, 0));
+        assert_eq!(*soc.sent.borrow(), [(0x3E, 35_000), (0x3E, 1_000_000), (0x3C, 20_000), (0x3F, 60), (0x07, 0xFFCE)]);
+        assert_eq!((soc.table.borrow()[2], soc.table.borrow()[8], soc.table.borrow()[10]), (1000.0, 20.0, 60.0));
+        // What the BIOS itself set can always come back.
+        assert!(set(Ryzen::Fast, 1_500_000, 1_500_000) && set(Ryzen::Tdc, 120_000, 120_000) && set(Ryzen::Heat, 95, 95) && set(Ryzen::Curve, 5, 5));
+        soc.sent.borrow_mut().clear();
+        for (what, value, bios) in [(Ryzen::Fast, 34_999, 162_000), (Ryzen::Fast, 1_000_001, 162_000), (Ryzen::Fast, -1, 162_000), (Ryzen::Tdc, 120_001, 120_000), (Ryzen::Tdc, 19_999, 120_000),
+            (Ryzen::Edc, 180_001, 180_000), (Ryzen::Heat, 96, 95), (Ryzen::Heat, 59, 95), (Ryzen::Curve, -51, 0), (Ryzen::Curve, 1, 0), (Ryzen::Curve, 70_000, 70_000)] {
+            assert!(!set(what, value, bios), "{what:?} {value}");
+        }
+        // A laptop: from 5 W to twice what its BIOS gave. It has no curve here, a desktop Ryzen 5000 only one power limit.
+        let laptop = Family::of(0xA7_0F41, 0, false).unwrap();
+        for watts in [4_999, 50_001] {
+            assert!(!cpu.set(&laptop, Ryzen::Slow, watts, 25_000), "{watts}");
+        }
+        assert_eq!((laptop.range(Ryzen::Fast, 25_000), laptop.range(Ryzen::Edc, 105_000), desktop.range(Ryzen::Curve, 0)), (5_000..=50_000, 20_000..=105_000, -50..=0));
+        assert!(!cpu.set(&laptop, Ryzen::Curve, -10, 0) && !cpu.set(&Family::of(0xA2_0F12, 2, false).unwrap(), Ryzen::Stapm, 88_000, 88_000) && !laptop.has(Ryzen::Curve) && desktop.has(Ryzen::Edc));
+        assert!(soc.sent.borrow().is_empty());
+    }
+
+    #[test]
+    fn the_mailbox_of_a_ryzen_is_asked_in_turn() {
+        let soc = Soc { mailbox: DESKTOP, commands: vec![(true, 0x3E, Does::Limit(2, 1000.0)), (true, 0x48, Does::AskCurve)], table: vec![0.0; 4].into(), margins: vec![-7; 12].into(),
+            refused: vec![0x3E], ..Default::default() };
+        let (cpu, old) = (smu(&soc), Family::of(0xA2_0F12, 2, false).unwrap());
+        // The second die, its fourth core; a core that is not there.
+        assert_eq!((cpu.margin(&old, 11), cpu.margin(&old, 12)), (Some(-7), None));
+        assert_eq!(*soc.sent.borrow(), [(0x48, 1 << 28 | 3 << 20), (0x48, 1 << 28 | 4 << 20)]);
+        // The SMU says no.
+        assert!(!cpu.set(&Family::of(0xA6_0F12, 0, false).unwrap(), Ryzen::Fast, 88_000, 88_000) && soc.table.borrow()[2] == 0.0);
+        // A command of somebody else is still running: nothing is written over it.
+        soc.registers.borrow_mut().clear();
+        soc.registers.borrow_mut().push((DESKTOP[1], 0));
+        assert!(cpu.margin(&old, 0).is_none() && soc.registers.borrow().len() == 1 && soc.sent.borrow().len() == 3);
+        // No driver, or another processor.
+        assert!(smu(&Soc::default()).table_version().is_none() && smu(&Soc::default()).table().is_none());
     }
 
     #[test]

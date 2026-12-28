@@ -224,7 +224,7 @@ impl App {
         let rules = self.config.fans.clone();
         self.fans.apply_rules(&rules, true);
         super::gpu::set(&self.config.gpu);
-        super::limits::set(&self.config.cpu);
+        super::limits::set(&self.config.cpu, &self.config.ryzen);
         self.config.lcd_media.clone().filter(|id| self.config.lcd_items.iter().any(|item| item.id == *id))
     }
 

@@ -29,6 +29,7 @@ mod radeon;
 mod radeon_tuning;
 mod release;
 mod removal;
+mod ryzen;
 mod screen;
 mod shared;
 mod startup;

@@ -1,7 +1,8 @@
 // «Процессор»: power and current limits, ratios and voltage offsets. What is sent is checked again by the app.
 (()=>{
-  const panel=$("#processor"),KEYS=["long","short","performance","efficient","ring","current","offset","cache","l2"],BIOS={long:0,short:0,performance:0,efficient:0,ring:0,current:0,offset:null,cache:null,l2:null};
-  let state,draft;
+  const panel=$("#processor");
+  // The settings of this processor by name, an Intel and a Ryzen have their own. «As in the BIOS» is 0, for a voltage and the curve null: there 0 is a value.
+  let state,draft,KEYS=[],BIOS={};
   const node=(tag,text,cls)=>{const n=document.createElement(tag);n.textContent=text||"";if(cls)n.className=cls;return n};
   // A limit the BIOS switched off has the end of its slider above every processor.
   const FREE={long:400,short:400,current:511},volts=key=>state.offsets[key];
@@ -36,6 +37,8 @@
   function build(){
     const [watts,ratio,amperes]=state.least.map((least,i)=>[least,state.most[i]]),fill=(id,open,closed,lines)=>{const box=$(id).lastElementChild;box.replaceChildren(...(open?lines():[node("p",closed,"diskNote")]))};
     rows=[];const add=(...a)=>{const row=line(...a);rows.push(row);return row};
+    // A Ryzen: the app says which cards and sliders there are.
+    if(state.cards){state.cards.forEach((card,i)=>{const id=["#cpuPower","#cpuRatios","#cpuVolts"][i],[title,note]=$(id).querySelectorAll("b,small");title.textContent=card.title;note.textContent=card.note;fill(id,card.rows.length,card.closed,()=>card.rows.map(r=>add(r.title,r.key,r.least,r.most,r.usual,()=>r.unit)))});show();return}
     fill("#cpuPower",state.power||state.current,"BIOS запрещает менять мощность из Windows.",()=>[...(state.power?[add("Длительная","long",...watts,[0,400],()=>"Вт"),add("Короткая","short",...watts,[0,400],()=>"Вт")]:[]),...(state.current?[add("Ток (IccMax)","current",...amperes,[0,400],()=>"А")]:[])]);
     fill("#cpuRatios",state.ratios||state.bios.ring,"BIOS или процессор не дают менять множители.",()=>[[state.bios.efficient?"P-ядра":"Ядра","performance"],["E-ядра","efficient"],["Ring (кэш L3)","ring"]].filter(([,key])=>state.bios[key]&&(state.ratios||key==="ring")).map(([title,key])=>add(title,key,ratio[0],state.faster?ratio[1]:own(key),[0,own(key)+6],v=>"= "+v*100+" МГц")).concat(state.faster?[]:node("p","Плата или процессор не дают поднимать частоту выше BIOS, её можно только снизить. Разгон открыт на платах серии Z с процессорами K.","diskNote")));
     const offsets=[["Ядра","offset"],["Кэш L3 (Ring)","cache"],["Кэш L2 E-ядер","l2"]].filter(([,key])=>volts(key));
@@ -49,6 +52,7 @@
     $("#cpuRest").hidden=!state.bios;
   }
   function receive(m){
+    KEYS=Object.keys(m.settings);BIOS=Object.fromEntries(KEYS.map(key=>[key,["offset","cache","l2","curve"].includes(key)?null:0]));
     const fresh=!draft||!edited()||JSON.stringify([state.bios,state.offsets])!==JSON.stringify([m.bios,m.offsets]);
     state=m;
     if(fresh)draft={...m.settings};

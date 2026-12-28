@@ -2,6 +2,7 @@
 use crate::fans::FanRule;
 use crate::limits;
 use crate::removal::system_directory;
+use crate::ryzen;
 use crate::screen::Layout;
 use crate::shared::{Moment, Res, date, day_ms};
 use crate::tuning;
@@ -51,6 +52,8 @@ pub struct Config {
     pub gpu: tuning::Settings,
     #[serde(default, deserialize_with = "or_default")]
     pub cpu: limits::Settings,
+    #[serde(default, deserialize_with = "or_default")]
+    pub ryzen: ryzen::Settings,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
