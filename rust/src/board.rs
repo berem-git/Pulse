@@ -429,7 +429,7 @@ fn model(vendor: &[u8], id: u32, name: &str) -> Option<Model> {
     let number = id >> 4 & 15 | id >> 12 & 0xF0;
     match (vendor, family) {
         (b"GenuineIntel", 6) => matches!(number,
-            0x8E | 0x9E | 0x7D | 0x7E | 0xA5 | 0xA6 // 8th–10th generation
+            0x4E | 0x5E | 0x8E | 0x9E | 0x7D | 0x7E | 0xA5 | 0xA6 // 6th–10th generation
             | 0x8C | 0x8D | 0xA7 // 11th
             | 0x97 | 0x9A | 0xBE | 0xB7 | 0xBA | 0xBF // 12th–14th
             | 0xAA | 0xAC | 0xB5 | 0xBD | 0xC5 | 0xC6 // Core Ultra: Meteor, Lunar and Arrow Lake
@@ -1291,8 +1291,8 @@ mod tests {
     #[test]
     fn knows_the_processors() {
         let intel = |id| model(b"GenuineIntel", id, "");
-        // i9-10900K, i9-11900K, i5-12400, i7-13700K, Core Ultra 7 155H, Core Ultra 9 285K.
-        for id in [0xA0655, 0xA0671, 0x90672, 0xB0671, 0xA06A4, 0xC0662] {
+        // i7-6700K, i9-10900K, i9-11900K, i5-12400, i7-13700K, Core Ultra 7 155H, Core Ultra 9 285K.
+        for id in [0x506E3, 0xA0655, 0xA0671, 0x90672, 0xB0671, 0xA06A4, 0xC0662] {
             assert_eq!(intel(id), Some(Model::Intel), "{id:X}");
         }
         assert_eq!(intel(0x306C3), None); // 4th generation

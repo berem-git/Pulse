@@ -194,6 +194,8 @@ impl Keeper {
             message["ratios"] = ratios.into();
             message["faster"] = engine.faster.into();
             message["current"] = current.into();
+            message["least"] = json!(engine.least());
+            message["unknownVolts"] = engine.unknown_voltage().into();
         }
         message["error"] = json!(self.error);
         message["stopped"] = json!(self.stopped);

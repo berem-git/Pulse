@@ -94,6 +94,9 @@ pub(crate) enum Get {
 const MAILBOX: u32 = 0x150;
 const LOAD_LINE: u32 = 0x607;
 const LOAD_LINE_DATA: u32 = 0x608;
+const POWER_INFO: u32 = 0x614; // the power the processor is built for in the bits 14:0
+/// Eighths of a watt, 35 W: no power limit has to be lower on a desktop.
+const LEAST_POWER: u64 = 35 * 8;
 
 /// Far above what any of these processors reaches: against a slip of the finger.
 pub(crate) const HIGHEST_RATIO: u8 = 65;
@@ -109,7 +112,8 @@ pub(crate) enum Limit {
 
 impl Limit {
     /// Not so low that the PC stands still, nothing else in the register touched. Above the BIOS is the choice of the owner.
-    fn allows(self, value: u64, bios: u64) -> bool {
+    /// `least_power`: eighths of a watt, see Registers::least_power.
+    fn allows(self, value: u64, bios: u64, least_power: u64) -> bool {
         if value == bios {
             return true;
         }
@@ -119,7 +123,7 @@ impl Limit {
                 const ON: u64 = 1 << 15;
                 (value | bios) >> 63 == 0 && (value ^ bios) & !((WATTS | ON) << 32 | WATTS | ON) == 0 && [0, 32].into_iter().all(|at| {
                     let (new, old) = (value >> at & (WATTS | ON), bios >> at & (WATTS | ON));
-                    new == old || new & ON != 0 && new & WATTS >= 35 * 8
+                    new == old || new & ON != 0 && new & WATTS >= least_power
                 })
             }
             Limit::Ring => (value ^ bios) & !0x7F == 0 && ((bios >> 8 & 0x7F).max(16)..=HIGHEST_RATIO as u64).contains(&(value & 0x7F)),
@@ -217,7 +221,14 @@ impl<D: Driver> Registers<D> {
 
     /// `bios`: what the register held before Pulse. This, `set_offset` and `set_current` are the only ways to change a setting of the processor.
     pub fn set_limit(&self, limit: Limit, value: u64, bios: u64) -> bool {
-        limit.allows(value, bios) && self.write(Write::Limit(limit, value))
+        limit.allows(value, bios, self.least_power()) && self.write(Write::Limit(limit, value))
+    }
+
+    /// Eighths of a watt, the lowest power limit: half of what the processor is built for, and 35 W for those built for 70 W and
+    /// more or that do not tell. The owner allowed this on 28.12.2026 for laptops; with less the PC is hardly usable.
+    pub fn least_power(&self) -> u64 {
+        // Nothing is built for less than 4 W: such a number tells nothing.
+        self.msr(POWER_INFO).map(|info| (info & 0x7FFF) / 2).filter(|&half| half >= 2 * 8).map_or(LEAST_POWER, |half| half.min(LEAST_POWER))
     }
 
     /// Hold MailboxLock. `bios`: what VoltageOffset answered before Pulse. The caller reads it back: a BIOS may refuse without an error.
@@ -428,6 +439,10 @@ pub(crate) mod tests {
             assert!(!power(value), "{value:X}");
         }
         assert!(!cpu.set_limit(Limit::Power, (POWER | 1 << 63) - 8, POWER | 1 << 63));
+        // A laptop built for 45 W goes down to half of that and not a step further.
+        let laptop = Fake { fixed: vec![(0x614, 45 * 8)], ..Default::default() };
+        let set = |eighths: u64| processor(&laptop).set_limit(Limit::Power, 0x0042_8230_00DD_8000 | eighths, 0x0042_8230_00DD_8168);
+        assert!(set(180) && !set(179) && laptop.written.borrow().len() == 1);
         let ratios = |value| cpu.set_limit(Limit::Performance, value, 0x3535_3535_3535_3636);
         for value in [0x3535_3535_3535_3642, 0xFF35_3535_3535_3636, 0x3535_3535_3535_350F, 0] {
             assert!(!ratios(value), "{value:X}");

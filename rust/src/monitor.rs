@@ -539,10 +539,25 @@ fn voltage_offset(data: u32) -> f64 {
     (data as i32 >> 21) as f64 / 1024.0
 }
 
+/// The model of a processor of family 6.
+fn family6() -> Option<u32> {
+    let id = std::arch::x86_64::__cpuid(1).eax;
+    (id >> 8 & 15 == 6).then_some(id >> 4 & 15 | id >> 12 & 0xF0)
+}
+
 /// Alder Lake and Raptor Lake, family 6. Other processors keep only what the library reads.
 pub(crate) fn gen12_to_14() -> bool {
-    let id = std::arch::x86_64::__cpuid(1).eax;
-    id >> 8 & 15 == 6 && matches!(id >> 4 & 15 | id >> 12 & 0xF0, 0x97 | 0x9A | 0xB7 | 0xBA | 0xBF)
+    matches!(family6(), Some(0x97 | 0x9A | 0xB7 | 0xBA | 0xBF))
+}
+
+/// Skylake to Rocket Lake, desktop and laptop: one kind of cores. limits.rs sets less on them.
+pub(crate) fn gen6_to_11() -> bool {
+    matches!(family6(), Some(0x4E | 0x5E | 0x8E | 0x9E | 0x7D | 0x7E | 0xA5 | 0xA6 | 0x8C | 0x8D | 0xA7))
+}
+
+/// Meteor, Lunar and Arrow Lake.
+pub(crate) fn core_ultra() -> bool {
+    matches!(family6(), Some(0xAA | 0xAC | 0xB5 | 0xBD | 0xC5 | 0xC6))
 }
 
 /// This board feeds Vcore to the chip through a divider the library does not know of: 1.014 V read is 1.217 V in HWiNFO, 0.660 is 0.792.

@@ -12,12 +12,14 @@
   // The slider covers the usual values, the field takes everything from `least` to `most`.
   function line(title,key,least,most,usual,note){
     const label=node("label",title,"gpuLine"),range=node("input"),number=node("input","","inp"),out=node("output"),unlimited=!volts(key)&&state.bios[key]==null;
-    const max=unlimited?own(key):Math.max(most,own(key)),low=Math.max(least,Math.min(usual[0],own(key))),high=Math.min(max,Math.max(usual[1],own(key)));
+    const max=unlimited?own(key):Math.max(most,own(key)),low=Math.min(own(key),Math.max(least,Math.min(usual[0],own(key)))),high=Math.min(max,Math.max(usual[1],own(key)));
     Object.assign(range,{type:"range",min:low,max:high,step:1});Object.assign(number,{type:"number",min:least,max,step:1,title:"От "+least+" до "+max});
     range.setAttribute("aria-label",title);
     label.show=()=>{range.value=value(key);if(document.activeElement!==number)number.value=value(key);range.style.setProperty("--p",(range.value-low)/(high-low||1)*100+"%");out.textContent=note(value(key))+(unlimited?", в BIOS без лимита":less(key)?", в BIOS "+own(key):", как в BIOS")};
     const set=v=>{
-      v=Math.min(Math.max(Number.isFinite(v)?Math.round(v):own(key),least),max);draft[key]=v===own(key)?BIOS[key]:v;
+      v=Number.isFinite(v)?Math.round(v):own(key);
+      // A laptop may have less than the lowest that can be chosen: asking for still less leaves it as the BIOS set it.
+      v=v<least&&own(key)<least?own(key):Math.min(Math.max(v,least),max);draft[key]=v===own(key)?BIOS[key]:v;
       // The long limit is never above the short one.
       if(key==="long"&&value("long")>value("short"))draft.short=draft.long;
       if(key==="short"&&value("short")<value("long"))draft.long=draft.short;
@@ -35,9 +37,9 @@
     const [watts,ratio,amperes]=state.least.map((least,i)=>[least,state.most[i]]),fill=(id,open,closed,lines)=>{const box=$(id).lastElementChild;box.replaceChildren(...(open?lines():[node("p",closed,"diskNote")]))};
     rows=[];const add=(...a)=>{const row=line(...a);rows.push(row);return row};
     fill("#cpuPower",state.power||state.current,"BIOS запрещает менять мощность из Windows.",()=>[...(state.power?[add("Длительная","long",...watts,[0,400],()=>"Вт"),add("Короткая","short",...watts,[0,400],()=>"Вт")]:[]),...(state.current?[add("Ток (IccMax)","current",...amperes,[0,400],()=>"А")]:[])]);
-    fill("#cpuRatios",state.ratios||state.bios.ring,"BIOS или процессор не дают менять множители.",()=>[["P-ядра","performance"],["E-ядра","efficient"],["Ring (кэш L3)","ring"]].filter(([,key])=>state.bios[key]&&(state.ratios||key==="ring")).map(([title,key])=>add(title,key,ratio[0],state.faster?ratio[1]:own(key),[0,own(key)+6],v=>"= "+v*100+" МГц")).concat(state.faster?[]:node("p","Плата или процессор не дают поднимать частоту выше BIOS, её можно только снизить. Разгон открыт на платах Z690 и Z790 с процессорами K.","diskNote")));
+    fill("#cpuRatios",state.ratios||state.bios.ring,"BIOS или процессор не дают менять множители.",()=>[[state.bios.efficient?"P-ядра":"Ядра","performance"],["E-ядра","efficient"],["Ring (кэш L3)","ring"]].filter(([,key])=>state.bios[key]&&(state.ratios||key==="ring")).map(([title,key])=>add(title,key,ratio[0],state.faster?ratio[1]:own(key),[0,own(key)+6],v=>"= "+v*100+" МГц")).concat(state.faster?[]:node("p","Плата или процессор не дают поднимать частоту выше BIOS, её можно только снизить. Разгон открыт на платах серии Z с процессорами K.","diskNote")));
     const offsets=[["Ядра","offset"],["Кэш L3 (Ring)","cache"],["Кэш L2 E-ядер","l2"]].filter(([,key])=>volts(key));
-    fill("#cpuVolts",offsets.length,"BIOS или процессор не дают менять напряжение, либо в BIOS задано постоянное.",()=>offsets.map(([title,key])=>add(title,key,...volts(key).slice(1),[-250,100],()=>"мВ")));
+    fill("#cpuVolts",offsets.length,state.unknownVolts?"На Core Ultra Pulse напряжение и лимит тока пока не меняет: как они там устроены, не проверено.":"BIOS или процессор не дают менять напряжение, либо в BIOS задано постоянное.",()=>offsets.map(([title,key])=>add(title,key,...volts(key).slice(1),[-250,100],()=>"мВ")));
     show();
   }
   function render(){
