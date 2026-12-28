@@ -621,6 +621,7 @@
       <button class="ghost" id="monitorReset">Сбросить мин / макс</button>
       <small id="monitorStatus" role="status"></small>
     </div>
+    <details class="card" id="monitorCharts" open hidden><summary><b>Графики</b><small>Последние 10 минут. Нажмите на плитку процессора или видеокарты, чтобы показать или убрать её график. Пунктир — Pulse был в трее и эти датчики не читал.</small></summary><div class="chartGrid"></div></details>
     <div id="monitorData">Чтение датчиков…</div>
   </section>
   <section id="tweaks" class="utility">
@@ -705,6 +706,7 @@
     <div class="card entries">
       <div class="toolRow"><div><b id="autorunTitle">Запускать вместе с Windows</b><small>Pulse стартует свёрнутой в трей при входе в Windows.</small></div><button class="switch" role="switch" id="autorun" aria-labelledby="autorunTitle"></button></div>
       <div class="toolRow" id="darkLockRow"><div><b id="darkLockTitle">Гасить подсветку и экран AIO при блокировке</b><small>При блокировке ПК (Win+L) и переходе в сон.</small></div><button class="switch" role="switch" id="darkLock" aria-labelledby="darkLockTitle"></button></div>
+      <div class="toolRow"><div><b id="alertsTitle">Предупреждать о неполадках железа</b><small>Уведомление у часов и звук, если остановилась помпа или кулер, процессор нагрелся до 95 °C или Windows записала ошибку железа (WHEA). Видеокарта — от 85 °C, пока открыто окно Pulse или в игре работает оверлей RivaTuner. При включении придёт пробное уведомление.</small></div><button class="switch" role="switch" id="alerts" aria-labelledby="alertsTitle"></button></div>
     </div>
     <div class="card entries">
       <div class="toolRow"><div><b>Копия настроек</b><small>Профили, кривые, подсветка и картинки экрана — в один файл.</small></div><button class="ghost" id="bkSave">Сохранить…</button><button class="ghost" id="bkLoad">Восстановить…</button></div>
@@ -886,6 +888,7 @@ $("#rgbReset").onclick = () => { Object.assign(ui, rgbApplied()); $("#rgbZone").
 $("#rainbow").onclick = () => { ui.rainbow = !ui.rainbow; syncRgb(); };
 $("#autorun").onclick = () => post({ type: "autostart", on: !S.autostart });
 $("#darkLock").onclick = () => post({ type: "darkLock", on: S.darkLock === false });
+$("#alerts").onclick = () => post({ type: "alerts", on: S.alerts === false });
 $("#bkSave").onclick = () => post({ type: "backup" });
 $("#bkLoad").onclick = () => confirm("Текущие настройки заменятся настройками из копии. Продолжить?") && post({ type: "restore" });
 $("#speed").oninput = e => { ui.speed = +e.target.value; syncRgb(false); }; // the board has 3 speeds: 0 / 50 / 100 %
@@ -1197,12 +1200,20 @@ function renderTempRgb() {
   if (document.activeElement !== $("#trMax")) $("#trMax").value = t.max;
   paintTempMarker();
 }
+const tempPart = (t, cpu) => Math.min(1, Math.max(0, (cpu - t.min) / Math.max(1, t.max - t.min)));
+const tempColor = (t, cpu) => `hsl(${220 * (1 - tempPart(t, cpu))} 100% 50%)`;
 function paintTempMarker() {
   const t = S.tempRgb, cpu = cpuNow();
   const i = $("#trNow"); if (!t || cpu == null) { i.style.display = "none"; return; }
-  const k = Math.min(1, Math.max(0, (cpu - t.min) / Math.max(1, t.max - t.min)));
-  Object.assign(i.style, { display: "", left: k * 100 + "%", background: `hsl(${220 * (1 - k)} 100% 50%)` });
+  Object.assign(i.style, { display: "", left: tempPart(t, cpu) * 100 + "%", background: tempColor(t, cpu) });
   $("#trNowVal").textContent = Math.round(cpu) + " °C";
+}
+// The colour the board shines with now; the app's purple when it has none of its own (a rainbow, no lighting).
+function lightColor() {
+  if (S.weatherRgb && S.weatherColor) return S.weatherColor;
+  const t = S.tempRgb, cpu = cpuNow(), rgb = S.rgb;
+  if (t?.enabled && cpu != null) return tempColor(t, cpu);
+  return rgb && rgb.effect !== 0 && !rgb.rainbow && fxOf(rgb.effect)?.hasColor ? rgb.color : "#a64dff";
 }
 const sendTempRgb = on => post({ type: "tempRgb", enabled: on, min: +$("#trMin").value, max: +$("#trMax").value });
 $("#trOn").onclick = () => sendTempRgb(!$("#trOn").classList.contains("on"));
@@ -1504,6 +1515,8 @@ function onInit(m) {
   $("#autorun").setAttribute("aria-checked", String(!!m.autostart));
   $("#darkLock").setAttribute("aria-checked",String(m.darkLock !== false));
   $("#darkLock").classList.toggle("on", m.darkLock !== false);
+  $("#alerts").setAttribute("aria-checked",String(m.alerts !== false));
+  $("#alerts").classList.toggle("on", m.alerts !== false);
   if (m.rgb && !edited) Object.assign(ui, { effect: m.rgb.effect, color: m.rgb.color.toLowerCase(), rainbow: m.rgb.rainbow, speed: m.rgb.speed, brightness: m.rgb.brightness, zone: m.rgb.zone ?? "all" });
   $("#rgbZone").replaceChildren(...(m.zones ?? []).map(z => new Option(z.name, z.id)));
   $("#rgbZone").value = ui.zone;

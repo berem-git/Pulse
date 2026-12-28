@@ -84,6 +84,43 @@ aside { overflow-y:auto; scrollbar-width:thin; scrollbar-color:#474354 transpare
 #monitorStatus.wait::before {color:var(--warn)}
 #systemInfo header.page {margin-bottom:16px}
 #monitorViews {flex-wrap:wrap}
+#monitorData [data-key] {cursor:pointer}
+#monitorData [data-key]:hover {background:rgba(255,255,255,.055)}
+#monitorData [data-key][aria-pressed="true"] {box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--chart) 55%,transparent)}
+/* The colour of the lighting, made lighter when it would be lost on the dark card. */
+#systemInfo {--chart:oklch(from var(--light,#a64dff) max(l,.62) c h)}
+#monitorCharts {padding:20px 22px;margin-bottom:16px}
+#monitorCharts[hidden] {display:none}
+#monitorCharts summary {position:relative;padding-right:34px;cursor:pointer;list-style:none}
+#monitorCharts summary::after {content:"";position:absolute;right:6px;top:7px;width:8px;height:8px;border:solid var(--muted);border-width:0 2px 2px 0;transform:rotate(45deg);transition:transform .2s}
+#monitorCharts[open] summary::after {top:12px;transform:rotate(-135deg)}
+#monitorCharts summary:focus-visible {outline:2px solid #c497ff;outline-offset:4px;border-radius:8px}
+#monitorCharts summary b {font-size:18px}
+#monitorCharts summary small {display:block;margin-top:4px;color:var(--muted);font-size:13px}
+#monitorCharts:not([open]) summary small {display:none}
+.chartGrid {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,360px),1fr));gap:22px 28px}
+.chartGrid:not(:empty) {margin-top:18px}
+.chart {min-width:0}
+.chart header {display:flex;align-items:baseline;gap:10px;margin-bottom:12px}
+.chart header span {flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:13px}
+.chart header small {color:var(--muted);font-size:12px}
+.chart header b {font-size:18px;white-space:nowrap}
+.plot {position:relative;height:130px;margin-left:46px;border-radius:4px;touch-action:pan-y}
+.plot svg {display:block;width:100%;height:100%;overflow:visible}
+.plot line,.plot path {vector-effect:non-scaling-stroke}
+.plot line {stroke:rgba(255,255,255,.09);stroke-width:1}
+.plot .line {fill:none;stroke:var(--chart);stroke-width:2;stroke-linejoin:round;stroke-linecap:round}
+.plot .gap {fill:none;stroke:color-mix(in srgb,var(--chart) 45%,transparent);stroke-width:1.5;stroke-dasharray:3 5}
+.plot .area {fill:color-mix(in srgb,var(--chart) 10%,transparent)}
+.ticks span {position:absolute;right:100%;margin-right:8px;transform:translateY(-50%);color:var(--muted);font-size:11px;white-space:nowrap;font-variant-numeric:tabular-nums}
+.plot .dot {position:absolute;width:8px;height:8px;margin:-4px;border-radius:50%;background:var(--chart);box-shadow:0 0 0 2px #13141a;pointer-events:none}
+.plot .cross {position:absolute;top:0;bottom:0;width:1px;background:rgba(255,255,255,.35);pointer-events:none}
+.plot .dot[hidden],.plot .cross[hidden],.plot .tip[hidden] {display:none}
+.plot .tip {position:absolute;z-index:2;transform:translate(-50%,-50%);display:flex;align-items:baseline;gap:8px;padding:5px 10px;border-radius:9px;background:#1d1f2e;border:1px solid var(--line);white-space:nowrap;pointer-events:none;font-variant-numeric:tabular-nums}
+.plot .tip span {color:var(--muted);font-size:12px}
+.plot .tip[data-side="left"] {transform:translate(0,-50%)}
+.plot .tip[data-side="right"] {transform:translate(-100%,-50%)}
+.chart .axis {display:flex;justify-content:space-between;margin:8px 0 0 46px;color:var(--muted);font-size:11px}
 #monitorData {container-type:inline-size;font-size:14px;font-variant-numeric:tabular-nums;user-select:text;cursor:text}
 #monitorData ::selection {background:#7245b4;color:white}
 #monitorData .device {display:grid;gap:16px;min-width:0}
@@ -394,5 +431,5 @@ body.mini {grid-template-columns:72px 1fr}
 #gpuSlots button small{flex:none}
 @media(max-width:1000px){#gpuSlots{grid-template-columns:repeat(auto-fit,minmax(130px,1fr))}}
 .gpuNameLine{grid-template-columns:130px minmax(80px,360px);border-top:1px solid var(--line);margin-top:16px;padding-top:16px}
-@media(prefers-reduced-motion:reduce){.gpuTile,#gpuEditor summary::after{transition:none}}
+@media(prefers-reduced-motion:reduce){.gpuTile,#gpuEditor summary::after,#monitorCharts summary::after{transition:none}}
 #gpuGraphBox{padding-top:12px}

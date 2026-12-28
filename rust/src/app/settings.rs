@@ -47,6 +47,8 @@ pub struct Config {
     pub rgb_base: Option<String>, // base64: the board report of the user's own look (zones may differ), put back after a temporary one
     #[serde(default = "yes")]
     pub rtss_feed: bool, // share the readings with RivaTuner
+    #[serde(default = "yes")]
+    pub alerts: bool, // warn near the clock about a fan that stood still, heat and hardware errors
     pub updates_folder: Option<String>, // where BIOS files and drivers are downloaded to
     #[serde(default, deserialize_with = "or_default")]
     pub gpu: tuning::Settings,

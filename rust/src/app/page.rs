@@ -3,6 +3,7 @@ use super::settings::{self, Config, Design, FanProfile, LcdItem, RgbState, TempR
 use super::tools::{self, Tools};
 use super::window::{self, TICK, app, ask, attempt, guard, handle, post, tray, visible, with};
 use super::{core, exe, folder, folders, updates, user, web};
+use crate::alerts::Alerts;
 use crate::board::Board;
 use crate::fans::{Check, FanRule, Fans, PRESETS, floor_curve};
 use crate::feeds::{self, Feed};
@@ -12,15 +13,17 @@ use crate::pawnio;
 use crate::programs::base64;
 use crate::removal::same;
 use crate::screen::{self, Folders, Layout, Player};
-use crate::shared::{Moment, PanelData, Res, date};
+use crate::shared::{Moment, PanelData, Res, date, ticks};
+use crate::whea::Errors;
 use serde::Serialize;
 use serde_json::{Value, json};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::thread;
-use windows::Win32::UI::Shell::{NIIF_ERROR, NIIF_NONE, NIM_MODIFY};
-use windows::Win32::UI::WindowsAndMessaging::{KillTimer, SetTimer};
+use windows::Win32::System::Diagnostics::Debug::MessageBeep;
+use windows::Win32::UI::Shell::{NIIF_ERROR, NIIF_NONE, NIIF_NOSOUND, NIIF_WARNING, NIM_MODIFY};
+use windows::Win32::UI::WindowsAndMessaging::{KillTimer, MB_ICONWARNING, SetTimer};
 use windows::core::{PCWSTR, w};
 
 pub struct App {
@@ -44,6 +47,8 @@ pub struct App {
     feed: u32,                // its number: late errors of an older one are dropped
     preview: u32,
     upload: Vec<(Vec<u8>, i32)>, // frames of a file being added, sent one by one from the page
+    alerts: Alerts,
+    whea: Option<Errors>, // the log of Windows, for the warnings
 }
 
 fn media() -> PathBuf {
@@ -114,6 +119,12 @@ fn led(value: u8) -> u8 {
     (255.0 * (value as f64 / 255.0).powf(2.2)).round_ties_even() as u8
 }
 
+/// A notification near the clock, with a sound of its own: Windows shows none over a game.
+fn alarm(title: &str, text: &str) {
+    let _ = unsafe { MessageBeep(MB_ICONWARNING) };
+    tray(NIM_MODIFY, Some((title, text, NIIF_WARNING | NIIF_NOSOUND)));
+}
+
 /// As DateTime.Ticks: new ids look like the old ones.
 fn new_id(letter: char) -> String {
     format!("{letter}{}", (Moment::now().local + 62_135_596_800_000) * 10_000)
@@ -141,6 +152,7 @@ impl App {
             rgb_dark: false, lcd_dark: false, before_dark: None, locked: false, asleep: false,
             accent: None, live: None, light_error: None,
             feeds: None, feed: 0, preview: 0, upload: vec![],
+            alerts: Alerts::default(), whea: None,
         };
         let shown = new.load_config();
         new.show_media(shown.as_deref());
@@ -303,7 +315,29 @@ impl App {
             web::toast(&format!("Расписание / подсветка: {e}"), true);
         }
         self.light_error = error;
+        if self.config.alerts {
+            self.warn(); // before the next read of the sensors starts: the last one is over by now
+        }
         self.send_readings();
+    }
+
+    /// Trouble with the hardware. Takes only what is read anyway, the card's temperature too: in the tray that is while RivaTuner draws over a program.
+    fn warn(&mut self) {
+        self.whea = self.whea.take().or_else(Errors::since_boot);
+        let errors = self.whea.as_mut().and_then(Errors::count);
+        if errors.is_none() {
+            self.whea = None; // subscribe anew on the next pass
+        }
+        let card = core("monitorCardHeat", json!({})).ok().and_then(|heat| heat.as_f64());
+        let fans = if self.fans.checking() { &[][..] } else { &self.fans.list[..] };
+        let told = self.alerts.pass(ticks(), fans, self.fans.cpu_temp(), card.map(|heat| heat as f32), errors).join("\n");
+        if told.is_empty() {
+            return;
+        }
+        alarm("Pulse: проверьте компьютер", &told);
+        if visible() {
+            web::toast(&told, true);
+        }
     }
 
     /// The next step of the fan check or of the trial of the headers.
@@ -366,6 +400,7 @@ impl App {
             "admin": self.admin,
             "autostart": config.autostart,
             "darkLock": config.dark_when_locked,
+            "alerts": config.alerts,
             "tempRgb": config.temp_color,
             "weatherRgb": config.weather_rgb,
             "weatherSheet": { "x": screen::WEATHER_X, "y": screen::WEATHER_Y },
@@ -875,6 +910,15 @@ impl App {
                 self.darkness()?;
                 self.save_and_show()?;
                 web::toast(if self.config.dark_when_locked { "Подсветка и экран будут гаснуть при блокировке и сне" } else { "При блокировке подсветка больше не гаснет" }, false);
+            }
+            "alerts" => {
+                self.config.alerts = flag(m, "on")?;
+                self.save_and_show()?;
+                if self.config.alerts { // the real thing: Windows may have the notifications of Pulse silenced
+                    alarm("Предупреждения включены", "Так Pulse сообщит о неполадке железа.");
+                } else {
+                    web::toast("Предупреждения о железе выключены", false);
+                }
             }
             "autostart" => {
                 let on = flag(m, "on")?;

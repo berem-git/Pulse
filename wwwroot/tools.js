@@ -91,8 +91,115 @@
   }
   // «Мониторинг»: the page asks every two seconds, as often as the sensors are read; nobody asks — nothing is read for it.
   // Only the sensors of the open page are read.
-  const askMonitor=()=>post({type:"monitor",view:monitorView});
+  const askMonitor=()=>post({type:"monitor",view:monitorView,charts:chartsCard.open?picked():[]});
   const monitorHost=$("#monitorData");
+  // Graphs of the last ten minutes, for the rows picked by a click on their tiles. Pulse keeps the past of every reading it takes for this page
+  // or for RivaTuner and sends it for these rows only. A row is known as "title of its device|its own title". Nothing picked yet: the two main temperatures.
+  const SPAN=600,chartsCard=$("#monitorCharts"),chartGrid=chartsCard.querySelector(".chartGrid"),charts=new Map();
+  let charted=JSON.parse(localStorage.getItem("monitorCharts")||"null");
+  const picked=()=>charted||(lastMonitor?.groups||[]).filter(g=>/^(Процессор|Видеокарта) · /.test(g.title)&&g.rows.some(r=>r.title==="Температура")).map(g=>g.title+"|Температура");
+  chartsCard.open=localStorage.getItem("monitorChartsFolded")!=="1";
+  chartsCard.ontoggle=()=>{
+    localStorage.setItem("monitorChartsFolded",chartsCard.open?"0":"1");
+    if(chartsCard.open&&lastMonitor)askMonitor(); // folded, their past is not sent
+  };
+  function toggleChart(key){
+    const now=picked();
+    charted=now.includes(key)?now.filter(k=>k!==key):[...now,key];
+    localStorage.setItem("monitorCharts",JSON.stringify(charted));
+    if(now.length<charted.length)chartsCard.open=true;
+    renderMonitor(lastMonitor);
+    justOpened=true;askMonitor();
+  }
+  // A step of the scale that gives about four lines: 1, 2 or 5 of some power of ten.
+  const nice=range=>{const raw=range/4,power=10**Math.floor(Math.log10(raw)),part=raw/power;return (part<=1?1:part<=2?2:part<=5?5:10)*power};
+  const plain=(v,digits)=>v.toFixed(digits).replace(".",",").replace("-","−");
+  const leftOf=t=>(t+SPAN)/SPAN*100;
+  function chartOf(key){
+    let c=charts.get(key);
+    if(c)return c;
+    const [device,title]=key.split("|"),root=node("div","","chart"),head=node("header"),name=node("span",title),value=node("b");
+    const plot=node("div","","plot"),ticks=node("div","","ticks"),axis=node("div","","axis");
+    name.append(node("small"," · "+device));
+    head.append(name,value);
+    plot.innerHTML='<svg viewBox="0 -4 600 108" preserveAspectRatio="none" aria-hidden="true"><g></g><path class="gap"/><path class="area"/><path class="line"/></svg><i class="dot"></i><i class="cross" hidden></i><div class="tip" hidden></div>';
+    plot.prepend(ticks);plot.tabIndex=0;plot.ariaLabel="График: "+title+". Стрелки влево и вправо показывают значения.";
+    axis.append(node("span","10 минут назад"),node("span","5 минут"),node("span","сейчас"));
+    root.append(head,plot,axis);
+    c={root,value,plot,ticks,points:[],at:-1,aim:null};
+    const nearest=t=>c.points.reduce((best,p,i)=>best<0||Math.abs(p[0]-t)<Math.abs(c.points[best][0]-t)?i:best,-1);
+    // The value under the pointer or, from the keyboard, at the point the arrows have reached.
+    c.show=()=>{
+      const i=c.aim===null?Math.min(c.at,c.points.length-1):nearest(c.aim),cross=plot.querySelector(".cross"),tip=plot.querySelector(".tip");
+      cross.hidden=tip.hidden=i<0;
+      if(i<0)return;
+      const [t,v]=c.points[i],left=leftOf(t);
+      tip.replaceChildren(node("b",plain(v,c.digits)+c.unit),node("span",new Date(Date.now()+t*1000).toLocaleTimeString("ru-RU")));
+      tip.style.top=v>c.middle?"84%":"16%"; // in the half the point is not in
+      cross.style.left=tip.style.left=left+"%";tip.dataset.side=left<12?"left":left>88?"right":"";
+    };
+    plot.onpointermove=e=>{const box=plot.getBoundingClientRect();c.aim=(e.clientX-box.left)/box.width*SPAN-SPAN;c.show()};
+    plot.onpointerleave=plot.onblur=()=>{c.aim=null;c.at=-1;c.show()};
+    plot.onfocus=()=>{c.at=c.points.length-1;c.show()};
+    plot.onkeydown=e=>{
+      const step={ArrowLeft:-1,ArrowRight:1}[e.key];
+      if(!step)return;
+      e.preventDefault();c.aim=null;
+      const last=c.points.length-1,from=c.at<0?last:Math.min(c.at,last);
+      c.at=Math.max(Math.min(from+step,last),0);c.show();
+    };
+    charts.set(key,c);
+    return c;
+  }
+  function drawChart(c,row){
+    const pts=c.points=row.past||[],[grid,gap,area,line]=c.plot.querySelector("svg").children,dot=c.plot.querySelector(".dot");
+    // As many digits as the tile shows.
+    c.digits=Math.max(...[row.value,row.min,row.max].map(text=>(text.match(/,(\d+)/)||["",""])[1].length));
+    c.unit=(row.max.match(/ \D+$/)||[""])[0];
+    c.value.textContent=row.value;
+    dot.hidden=!pts.length||pts.at(-1)[0]<-15;
+    if(!pts.length){grid.replaceChildren();c.ticks.replaceChildren();for(const path of [gap,area,line])path.setAttribute("d","");c.show();return}
+    let lo=Math.min(...pts.map(p=>p[1])),hi=Math.max(...pts.map(p=>p[1]));
+    // Not closer than this, or the trembling of a sensor by 0,2 °C fills the whole graph.
+    const least=[" °C"," %"," Вт"].includes(c.unit)?10:Math.abs(hi)*.05||1;
+    if(hi-lo<least){
+      let low=(lo+hi-least)/2;
+      if(c.unit===" %")low=Math.min(low,100-least);
+      if(lo>=0)low=Math.max(low,0);
+      lo=low;hi=low+least;
+    }
+    const step=nice(hi-lo),digits=Math.max(0,-Math.floor(Math.log10(step))),marks=[];
+    lo=Math.floor(lo/step)*step;hi=Math.ceil(hi/step)*step;
+    c.middle=(lo+hi)/2;
+    // The picture is 600 wide and 100 high, stretched over the plot; the numbers and the dot are text beside it, so they stay sharp.
+    const x=t=>(leftOf(t)*6).toFixed(1),y=v=>(100-(v-lo)/(hi-lo)*100).toFixed(1),top=v=>(+y(v)+4)/1.08+"%";
+    for(let v=lo;v<hi+step/2;v+=step)marks.push(v);
+    grid.innerHTML=marks.map(v=>'<line x2="600" y1="'+y(v)+'" y2="'+y(v)+'"/>').join("");
+    c.ticks.replaceChildren(...marks.map(v=>{const mark=node("span",plain(v,digits));mark.style.top=top(v);return mark}));
+    // A pause in the readings (Pulse was in the tray, the PC slept): dashes from the last value to the next one.
+    const runs=[];
+    for(const p of pts){const run=runs.at(-1);if(run&&p[0]-run.at(-1)[0]<=15)run.push(p);else runs.push([p])}
+    const path=run=>run.map((p,i)=>(i?"L":"M")+x(p[0])+" "+y(p[1])).join("");
+    line.setAttribute("d",runs.map(run=>path(run)+(run.length<2?"h.1":"")).join(""));
+    area.setAttribute("d",runs.filter(run=>run.length>1).map(run=>path(run)+"L"+x(run.at(-1)[0])+" 100L"+x(run[0][0])+" 100Z").join(""));
+    gap.setAttribute("d",runs.slice(1).map((run,i)=>path([runs[i].at(-1),run[0]])).join(""));
+    dot.style.left=leftOf(pts.at(-1)[0])+"%";dot.style.top=top(pts.at(-1)[1]);
+    c.show();
+  }
+  // `present`: the rows that have a tile on the open page.
+  function drawCharts(m,present){
+    chartsCard.hidden=!present.size;
+    $("#systemInfo").style.setProperty("--light",lightColor());
+    if(!chartsCard.open)return;
+    const rows=new Map(m.groups.flatMap(g=>g.rows.filter(r=>!r.fold).map(r=>[g.title+"|"+r.title,r])));
+    const keys=picked().filter(key=>present.has(key)&&rows.has(key));
+    for(const [key,c] of charts)if(!keys.includes(key)){c.root.remove();charts.delete(key)}
+    keys.forEach((key,i)=>{
+      const c=chartOf(key);
+      if(chartGrid.children[i]!==c.root)chartGrid.insertBefore(c.root,chartGrid.children[i]||null);
+      drawChart(c,rows.get(key));
+    });
+  }
   // What the overview shows of a device, in this order; its own page has everything.
   const mainRows={
     "Процессор":{"Температура":"Температура","Загрузка":"Загрузка","Напряжение ядер (Vcore)":"Vcore","Напряжение ядер (Vcore), примерно":"Vcore, примерно","Запрошенное напряжение (VID)":"VID","Частота P-ядер":"P-ядра","Частота E-ядер":"E-ядра","Частота ядер":"Ядра","Частота Ring/LLC (кэш L3)":"Ring","Мощность всего процессора":"Мощность"},
@@ -131,6 +238,7 @@
       tile.append(node("small",r.title),node("b",r.value),...(cls==="fixed"?[]:bar(r)));
       tile.title=cls==="main"?"мин – макс: "+range(r):r.from||r.title;
       if(!cls)tile.append(node("em",r.min===r.max?"":range(r)));
+      if(cls!=="fixed"&&r.key&&!r.fold)tile.dataset.key=r.key;
       host.append(tile);
     }
     return host;
@@ -160,7 +268,8 @@
     return [...processors,...simple("Видеокарта","Видеокарта"),...(memory.rows.length?[memory]:[]),...simple("Материнская плата","Плата")];
   }
   const mainOf=d=>Object.entries(mainRows[d.view]).flatMap(([from,title])=>d.rows.filter(r=>r.title===from).map(r=>({...r,title,from})));
-  const devicesOf=groups=>monitorDevices(groups.map(g=>{const [kind,...name]=g.title.split(" · ");return {...g,kind,name:name.join(" · ")}}));
+  const devicesOf=groups=>monitorDevices(groups.map(g=>{const [kind,...name]=g.title.split(" · ");return {...g,kind,name:name.join(" · "),rows:g.rows.map(r=>({...r,key:g.title+"|"+r.title}))}}))
+    .map(d=>["Процессор","Видеокарта"].includes(d.view)?d:{...d,rows:d.rows.map(r=>({...r,key:null}))}); // no graphs for the memory and the board, the owner's wish
   function overview(devices){
     const cards=devices.map(d=>{
       return monitorCard(d.view,node("p",d.name),tiles(mainOf(d),"main"));
@@ -224,12 +333,15 @@
     if(monitorView==="Обзор")fresh.append(overview(devices));
     else fresh.append(...shown.map(devicePage));
     if(!fresh.querySelector(".card"))fresh.textContent="Чтение датчиков…";
+    const pickable=[...fresh.querySelectorAll("[data-key]")],keys=picked();
+    for(const tile of pickable){tile.role="button";tile.tabIndex=0;tile.ariaPressed=String(keys.includes(tile.dataset.key))}
+    drawCharts(m,new Set(pickable.map(tile=>tile.dataset.key)));
     // Same rows: change only what differs, so a text selection and opened lists survive.
     const names=host=>[...host.querySelectorAll("h3,small,span,summary")].map(n=>n.firstChild?.data).join("|")+host.querySelectorAll("i").length,old=monitorHost.firstElementChild;
     if(old && old.dataset.view===monitorView && names(old)===names(fresh)){
       const now=fresh.querySelectorAll("b,i,em,.tiles>div");
       old.querySelectorAll("b,i,em,.tiles>div").forEach((n,i)=>{
-        if(n.tagName==="DIV"){n.title=now[i].title;return}
+        if(n.tagName==="DIV"){n.title=now[i].title;n.ariaPressed=now[i].ariaPressed;return}
         if(n.textContent!==now[i].textContent)n.textContent=now[i].textContent;
         n.className=now[i].className;
         if(n.tagName==="I")n.style.cssText=now[i].style.cssText;
@@ -247,7 +359,11 @@
     $("main").scrollTop=0;
   }
   $("#monitorViews").onclick=e=>{if(e.target.dataset.view)showMonitor(e.target.dataset.view)};
-  monitorHost.onclick=e=>{if(e.target.dataset.view&&e.target.tagName==="BUTTON"){showMonitor(e.target.dataset.view);$("#monitorViews .on").focus()}};
+  monitorHost.onclick=e=>{if(e.target.dataset.view&&e.target.tagName==="BUTTON"){showMonitor(e.target.dataset.view);$("#monitorViews .on").focus();return}
+    const tile=e.target.closest("[data-key]");
+    if(tile&&getSelection().isCollapsed)toggleChart(tile.dataset.key); // text of a tile can be selected: that is no click
+  };
+  monitorHost.onkeydown=e=>{if(e.target.dataset.key&&(e.key==="Enter"||e.key===" ")){e.preventDefault();toggleChart(e.target.dataset.key)}};
   monitorHost.addEventListener("toggle",e=>{if(e.target.isConnected)openFolds[e.target.open?"add":"delete"](e.target.dataset.group)},true);
   $("#monitorFeed").onclick=e=>{
     const on=!e.currentTarget.classList.contains("on");

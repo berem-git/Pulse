@@ -3,11 +3,11 @@
 use crate::disk::Res;
 use crate::number::decimal;
 use crate::pawnio::{Driver, Get, MailboxLock, Registers};
-use crate::shared::{Hardware, Sensor, running};
+use crate::shared::{Hardware, Sensor, running, ticks};
 use crate::whea::Errors;
 use crate::{drives, pcinfo};
 use serde_json::{Value, json};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::sync::{Mutex, MutexGuard, TryLockError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -36,6 +36,7 @@ pub const MEMORY: u64 = 4;
 pub const GPU: u64 = 8;
 pub const DISKS: u64 = 16;
 pub const ALL: u64 = 31;
+const PAST: u32 = 600; // seconds a graph of the page goes back
 
 /// What a page of «Мониторинг» shows: the drives are for RivaTuner only. Vcore of the processor page is measured by the board.
 pub fn parts_of(page: &str) -> u64 {
@@ -61,6 +62,7 @@ struct Reading {
     sum: f64,
     count: u32,
     pass: u64,
+    past: VecDeque<(u32, f32)>, // the second and the value then: the last ten minutes, for the graph on the page
 }
 
 struct Device {
@@ -79,7 +81,7 @@ impl Device {
     fn set_folded(&mut self, kind: u32, label: &str, unit: &'static str, value: Option<f64>, title: &str, fold: Option<&'static str>) {
         let Some(v) = value.filter(|v| v.is_finite()) else { return };
         let at = self.readings.iter().position(|r| r.kind == kind && r.label == label).unwrap_or_else(|| {
-            self.readings.push(Reading { kind, label: label.into(), unit, title: title.into(), fold, value: v, min: v, max: v, sum: 0.0, count: 0, pass: 0 });
+            self.readings.push(Reading { kind, label: label.into(), unit, title: title.into(), fold, value: v, min: v, max: v, sum: 0.0, count: 0, pass: 0, past: VecDeque::new() });
             self.readings.len() - 1
         });
         let r = &mut self.readings[at];
@@ -120,11 +122,12 @@ struct State {
     counters: BTreeMap<u32, [i64; 4]>,
     smart_at: Option<Instant>,
     errors: Option<Errors>,
+    remembered: Option<i64>, // the last pass that went into the graphs, ms
 }
 
 impl State {
     const NEW: State = State { devices: vec![], pass: 0, map: None, status: "", registers: Registers::NONE, loaded: false, fixed_cpu: None,
-        nvidia_bus: None, disks: None, counters: BTreeMap::new(), smart_at: None, errors: None };
+        nvidia_bus: None, disks: None, counters: BTreeMap::new(), smart_at: None, errors: None, remembered: None };
 
     /// One pass over sensors that are already updated, plus what the library does not read. Not on the UI thread.
     fn collect(&mut self, hardware: &[&Hardware], parts: u64, publish: bool, map_name: &str) {
@@ -158,7 +161,34 @@ impl State {
         self.publish(publish, map_name);
     }
 
-    fn snapshot(&self) -> Value {
+    /// Keeps the readings of this pass for the graphs: a point in two seconds at most, whatever the pace of the fan loop.
+    fn remember(&mut self, now: i64) {
+        if self.remembered.is_some_and(|last| now - last < 1500) {
+            return;
+        }
+        self.remembered = Some(now);
+        let (pass, second) = (self.pass, (now / 1000) as u32);
+        for r in self.devices.iter_mut().flat_map(|d| &mut d.readings).filter(|r| r.pass == pass && r.unit != "Yes/No") {
+            r.past.push_back((second, r.value as f32));
+            while r.past.front().is_some_and(|point| point.0 + PAST < second) {
+                r.past.pop_front();
+            }
+        }
+    }
+
+    /// The hottest graphics card of the last pass, for the warning near the clock. None when that pass did not read the cards or is long over.
+    fn card_heat(&self, now: i64) -> Option<f64> {
+        self.remembered.filter(|last| now - last < 5000)?;
+        self.devices.iter().filter(|d| d.title.starts_with("Видеокарта")).flat_map(|d| &d.readings)
+            .filter(|r| r.label == "GPU Temperature" && r.pass == self.pass).map(|r| r.value).reduce(f64::max)
+    }
+
+    /// `charts`: the rows the page draws a graph of, each as "title of the device|title of the row". They come with their past:
+    /// pairs of seconds before `now` (ms) and the value.
+    fn snapshot(&self, charts: &Value, now: i64) -> Value {
+        let second = now / 1000;
+        // Cores have the same titles in several folded lists: no graphs of those.
+        let charted = |d: &Device, r: &Reading| r.fold.is_none() && charts.as_array().is_some_and(|charts| charts.contains(&format!("{}|{}", d.title, r.title).into()));
         const ORDER: [&str; 7] = ["Процессор", "Оперативная память", "Планка", "Видеокарта", "Материнская плата", "SSD", "Ошибки Windows"];
         let fresh = |r: &Reading| self.pass - r.pass <= 20;
         let mut devices: Vec<_> = self.devices.iter().filter(|d| d.name != FRAMES_DEVICE).collect();
@@ -179,7 +209,13 @@ impl State {
                 // A reading that has not come for a while is a dash, not its last value.
                 "rows": d.readings.iter().map(|r| {
                     let value = if fresh(r) { text(r, r.value) } else { "—".into() };
-                    json!({ "title": r.title, "fold": r.fold, "value": value, "min": text(r, r.min), "max": text(r, r.max) })
+                    let mut row = json!({ "title": r.title, "fold": r.fold, "value": value, "min": text(r, r.min), "max": text(r, r.max) });
+                    if charted(d, r) {
+                        // Rounded: an f32 as it is would come with fifteen digits.
+                        row["past"] = r.past.iter().filter(|point| second - point.0 as i64 <= PAST as i64)
+                            .map(|point| json!([point.0 as i64 - second, (point.1 as f64 * 1000.0).round() / 1000.0])).collect();
+                    }
+                    row
                 }).collect::<Vec<_>>(),
             })
         }).collect()
@@ -778,19 +814,30 @@ fn state() -> MutexGuard<'static, State> {
 
 /// One pass over sensors that are already updated. Not on the UI thread, one at a time.
 pub fn collect(hardware: &[&Hardware], parts: u64, publish: bool) {
-    state().collect(hardware, parts, publish, MAP);
+    let mut state = state();
+    state.collect(hardware, parts, publish, MAP);
+    state.remember(ticks());
 }
 
 /// The other commands of «Мониторинг»; None when `op` is not one of them.
-pub fn call(op: &str, _: &Value) -> Option<Res<Value>> {
+pub fn call(op: &str, m: &Value) -> Option<Res<Value>> {
     Some(Ok(match op {
-        "monitorSnapshot" => state().snapshot(),
+        "monitorSnapshot" => state().snapshot(&m["charts"], ticks()),
         "monitorStatus" => state().status.into(),
         "monitorSharing" => state().map.is_some().into(),
         "monitorFrames" => rtss_frames().is_some().into(),
+        // Called from the UI thread, never waits: a pass in flight holds the state.
+        "monitorCardHeat" => match STATE.try_lock() {
+            Ok(state) => state.card_heat(ticks()),
+            Err(TryLockError::Poisoned(e)) => e.into_inner().card_heat(ticks()),
+            Err(TryLockError::WouldBlock) => None,
+        }.into(),
         "monitorReset" => {
             let mut state = state();
-            state.devices.clear();
+            // The graphs stay: they are about the last minutes, not about the reset.
+            for r in state.devices.iter_mut().flat_map(|d| &mut d.readings) {
+                (r.min, r.max, r.sum, r.count) = (r.value, r.value, r.value, 1);
+            }
             state.smart_at = None;
             Value::Null
         }
@@ -831,7 +878,47 @@ mod tests {
     fn a_pass_without_sensors() {
         let mut state = State::NEW;
         state.collect(&[], 0, false, "");
-        assert!(state.status == "Передача выключена" && state.map.is_none() && state.snapshot().is_array());
+        assert!(state.status == "Передача выключена" && state.map.is_none() && state.snapshot(&Value::Null, 0).is_array());
+    }
+
+    fn card(degrees: f32) -> Hardware {
+        let sensor = |kind, value| Sensor { kind, name: "GPU Core".into(), value: Some(value), ..Default::default() };
+        Hardware { kind: "GpuNvidia", name: "Card".into(), sensors: vec![sensor("Temperature", degrees), sensor("Load", 40.0)], ..Default::default() }
+    }
+
+    #[test]
+    fn the_hottest_card_counts_only_while_it_is_read() {
+        let mut state = State::NEW;
+        state.loaded = true; // without the registers of this PC
+        assert_eq!(state.card_heat(0), None);
+        state.collect(&[&card(50.0), &card(71.0)], GPU, false, "");
+        state.remember(2000);
+        assert_eq!(state.card_heat(4000), Some(71.0));
+        assert_eq!(state.card_heat(9000), None); // the window went to the tray: nobody reads the card any more
+        state.collect(&[], 0, false, "");
+        state.remember(10_000);
+        assert_eq!(state.card_heat(10_000), None);
+    }
+
+    #[test]
+    fn the_page_gets_the_last_ten_minutes_of_the_rows_it_charts() {
+        let mut state = State::NEW;
+        state.loaded = true;
+        let pass = |state: &mut State, second: i64, degrees| {
+            state.collect(&[&card(degrees)], GPU, false, "");
+            state.remember(second * 1000);
+        };
+        let past = |state: &State, second: i64, title: &str| {
+            let rows = state.snapshot(&json!(["Видеокарта · Card|Температура"]), second * 1000)[0]["rows"].clone();
+            rows.as_array().unwrap().iter().find(|row| row["title"] == title).unwrap()["past"].clone()
+        };
+        pass(&mut state, 0, 50.0);
+        pass(&mut state, 2, 51.5);
+        pass(&mut state, 3, 99.0); // too soon after the last one: the page asked out of turn
+        assert_eq!(past(&state, 4, "Температура"), json!([[-4, 50.0], [-2, 51.5]]));
+        assert!(past(&state, 4, "Загрузка").is_null()); // has its past, but no graph on the page
+        pass(&mut state, 700, 60.0);
+        assert_eq!(past(&state, 702, "Температура"), json!([[-2, 60.0]]));
     }
 
     #[test]

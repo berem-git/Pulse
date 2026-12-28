@@ -1,4 +1,5 @@
 //! Pulse: the fans, the lighting and the AIO screen of this PC. The window is in app, the page it shows in wwwroot.
+mod alerts;
 mod app;
 mod board;
 mod cards;

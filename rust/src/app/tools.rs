@@ -6,7 +6,7 @@ use super::{core, exe, folder, folders, gpu, known, limits, persona, startup_fol
 use crate::cards::Cards;
 use crate::cleanup;
 use crate::disk::DiskIndex;
-use crate::monitor::{self, ALL, GPU, MEMORY};
+use crate::monitor::{self, ALL, BOARD, CPU, GPU, MEMORY};
 use crate::number::grouped;
 use crate::programs::base64;
 use crate::shared::{Hardware, Res, ticks};
@@ -167,10 +167,11 @@ impl Tools {
 }
 
 impl App {
-    /// The page shows readings.
+    /// The page shows readings. While the window is open, the processor with its Vcore and the card are read on every page: their graphs have no holes then.
     fn page_wants(&self) -> u64 {
         let m = &self.tools.monitor;
-        if m.asked.is_some_and(|asked| ticks() - asked < 5000) { m.parts } else { 0 }
+        let asked = if m.asked.is_some_and(|asked| ticks() - asked < 5000) { m.parts } else { 0 };
+        if visible() { asked | CPU | GPU | BOARD } else { asked }
     }
 
     /// Or RivaTuner is drawing over a program at this moment.
@@ -215,11 +216,13 @@ impl App {
         }
     }
 
-    fn read_tools(&mut self, kind: &str, view: Option<&str>) {
+    /// `m`: the message of the page; «Мониторинг» names its page and the rows it draws graphs of.
+    fn read_tools(&mut self, kind: &str, m: &Value) {
+        let charts = m["charts"].clone();
         if kind == "monitor" {
             let before = self.wanted();
             self.tools.monitor.asked = Some(ticks());
-            self.tools.monitor.parts = monitor::parts_of(view.unwrap_or_default());
+            self.tools.monitor.parts = monitor::parts_of(m["view"].as_str().unwrap_or_default());
             if self.wanted() & !before != 0 { // something new: do not wait for the next tick
                 self.read_monitor();
             }
@@ -228,7 +231,7 @@ impl App {
         thread::spawn(move || {
             let data = attempt(|| match kind.as_str() {
                 "monitor" => Ok(json!({ "on": on, "status": core("monitorStatus", json!({}))?, "sharing": core("monitorSharing", json!({}))?,
-                    "groups": core("monitorSnapshot", json!({}))? })),
+                    "groups": core("monitorSnapshot", json!({ "charts": charts }))? })),
                 "health" => core("driveCards", json!({})),
                 _ => core("startupList", json!({ "folders": startup_folders() })),
             });
@@ -514,7 +517,7 @@ pub fn on_message(a: &mut App, kind: &str, m: &Value) -> Res<()> {
     let busy = a.tools.launching; // the profile is in use
     match kind {
         "monitorReset" => { thread::spawn(|| core("monitorReset", json!({}))); }
-        "monitor" | "health" | "startups" => a.read_tools(kind, m["view"].as_str()),
+        "monitor" | "health" | "startups" => a.read_tools(kind, m),
         "startupToggle" => {
             let entry = m["entry"].clone();
             thread::spawn(move || {
@@ -523,7 +526,7 @@ pub fn on_message(a: &mut App, kind: &str, m: &Value) -> Res<()> {
                     if let Err(e) = done {
                         web::toast(&e, true);
                     }
-                    a.read_tools("startups", None);
+                    a.read_tools("startups", &Value::Null);
                 });
             });
         }

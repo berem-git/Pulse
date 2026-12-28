@@ -13,7 +13,7 @@ const BUSY_SKIP: i64 = 10_000; // busy for longer is not a passing access: drive
 const SLEPT: i64 = 15_000; // no pass for longer: the PC was asleep (the longest stall measured was 10.6 s)
 const STEPS: [i32; 9] = [100, 70, 50, 35, 25, 15, 10, 5, 0];
 const TRIAL: [f32; 2] = [100.0, 50.0]; // never lower: any header of an unknown board may have the pump
-const SPINNING: f32 = 150.0; // RPM below this = standing (sensors read a little noise)
+pub const SPINNING: f32 = 150.0; // RPM below this = standing (sensors read a little noise)
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
