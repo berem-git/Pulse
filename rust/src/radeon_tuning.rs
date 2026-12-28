@@ -180,6 +180,7 @@ const CLOCK_LIMITS: u32 = 1;
 const CLOCK_POINTS: u32 = 1 << 1;
 const MEMORY_MOST: u32 = 1 << 2;
 const POWER_LIMIT: u32 = 1 << 3;
+const FAN_STOP: u32 = 1 << 9;
 const FAN_CURVE: u32 = 1 << 13;
 const POWER_MODE: u32 = 1 << 16;
 const VOLTAGE_OFFSET: u32 = 1 << 17;
@@ -190,6 +191,7 @@ const LEAST: usize = 1;
 const POINT: usize = 2; // three times a clock and its voltage
 const MEMORY: usize = 8;
 const LIMIT: usize = 9;
+const STOP: usize = 15; // 1: the fans stand still while the card is cool
 const FANS: std::ops::RangeInclusive<usize> = 19..=28; // five times a temperature and a speed
 const MEMORY_LEAST: usize = 34;
 const MODE: usize = 36;
@@ -279,9 +281,13 @@ impl<D: Driver> Numbered<D> {
     fn order(&self, changes: &[(usize, i32)]) -> Words {
         let mut data = [0; ROOM];
         data[0] = SETTINGS as u32; // the size of the structure, as in AMD's sample, not what this card has
-        for &(number, value) in changes {
+        let factory = |&(number, value): &(usize, i32)| value == self.factory[number][3];
+        // The fan curve goes back as a whole or not at all, as in AMD's sample. An RX 6800 did not follow one with only its temperatures going back.
+        let curve = changes.iter().filter(|change| FANS.contains(&change.0)).all(factory);
+        for change @ &(number, value) in changes {
             // Value, "this one is asked for", "back to the factory".
-            data[1 + number * 3..][..3].copy_from_slice(&[value as u32, 1, (value == self.factory[number][3] && number != MODE) as u32]);
+            let back = factory(change) && number != MODE && (curve || !FANS.contains(&number));
+            data[1 + number * 3..][..3].copy_from_slice(&[value as u32, 1, back as u32]);
         }
         data
     }
@@ -370,6 +376,10 @@ impl<D: Driver> Card for Numbered<D> {
     fn set_fans(&mut self, percent: u32) -> Res<()> {
         let [least, most] = self.limits.fan.ok_or("драйвер не даёт управлять кулерами карты")?;
         let percent = percent.clamp(least, most) as i32;
+        // A card that stops its fans does not look at the curve while it is cool (below 55 °C on an RX 6800). The curve is written even if the stop stays.
+        if self.abilities & FAN_STOP != 0 && self.now()?[STOP] != 0 {
+            let _ = self.set(&[(STOP, 0)], "Остановка кулеров");
+        }
         let changes: Vec<_> = FANS.map(|number| (number, if number % 2 == 0 { percent } else { self.factory[number][3] })).collect();
         self.set(&changes, "Кулеры карты")
     }
@@ -378,7 +388,11 @@ impl<D: Driver> Card for Numbered<D> {
         if self.limits.fan.is_none() {
             return Ok(());
         }
-        self.set(&FANS.map(|number| (number, self.factory[number][3])).collect::<Vec<_>>(), "Кулеры карты")
+        let curve = self.set(&FANS.map(|number| (number, self.factory[number][3])).collect::<Vec<_>>(), "Кулеры карты");
+        if self.abilities & FAN_STOP != 0 {
+            let _ = self.set(&[(STOP, self.factory[STOP][3])], "Остановка кулеров");
+        }
+        curve
     }
 }
 
@@ -630,6 +644,8 @@ mod tests {
             match function {
                 f if f == SETTINGS_SET => {
                     assert_eq!(data[0] as usize, SETTINGS);
+                    let back = FANS.filter(|number| data[1 + number * 3 + 2] == 1).count();
+                    assert!(back == 0 || back == FANS.count(), "{back} points of the fan curve go back");
                     for number in 0..pc.factory.len() {
                         let [value, asked, back] = [0, 1, 2].map(|i| data[1 + number * 3 + i] as i32);
                         if asked == 1 {
@@ -668,6 +684,7 @@ mod tests {
         for (i, number) in FANS.enumerate() {
             factory[number] = if number % 2 == 1 { [0, 25, 100, 40 + i as i32 * 5] } else { [0, 15, 100, 30 + i as i32 * 7] };
         }
+        factory[STOP] = [0, 0, 1, 1];
         settings.iter().for_each(|&(number, [least, most, value])| factory[number] = [0, least, most, value]);
         let now = factory.iter().map(|f| f[3]).collect();
         Fake(Rc::new(RefCell::new(Pc { abilities, factory, now, ..Default::default() })))
@@ -681,7 +698,7 @@ mod tests {
     }
 
     fn rx_7800() -> Fake {
-        numbered(CLOCK_LIMITS | MEMORY_MOST | POWER_LIMIT | FAN_CURVE | VOLTAGE_OFFSET,
+        numbered(CLOCK_LIMITS | MEMORY_MOST | POWER_LIMIT | FAN_STOP | FAN_CURVE | VOLTAGE_OFFSET,
             &[(MOST, [500, 3000, 2565]), (LEAST, [500, 3000, 500]), (MEMORY, [2400, 2600, 2438]), (MEMORY_LEAST, [97, 2600, 97]), (LIMIT, [-10, 15, 0]), (OFFSET, [-150, 0, 0])])
     }
 
@@ -796,6 +813,22 @@ mod tests {
         let bare = rx_7800();
         (bare.0.borrow_mut().factory[LEAST], bare.0.borrow_mut().now[LEAST]) = ([0; 4], 500);
         assert_eq!(apply(&bare), None);
+    }
+
+    /// A real RX 6800 took the undervolt and left its fans to the driver.
+    #[test]
+    fn the_fans_follow_pulse_also_on_a_cool_card() {
+        let fake = rx_7800();
+        let mut card = Numbered::open(fake.clone(), "Radeon".into()).unwrap();
+        let at = |number: usize| fake.0.borrow().now[number];
+        card.set_fans(55).unwrap();
+        assert_eq!((at(STOP), at(20), at(28), card.state().unwrap().fan), (0, 55, 55, Some(55)));
+        card.release_fans().unwrap();
+        assert_eq!((at(STOP), at(20), card.state().unwrap().fan), (1, 37, None));
+        // A card without the switch is driven all the same.
+        let (plain, mut card) = cards().remove(0);
+        card.set_fans(40).unwrap();
+        assert_eq!((plain.0.borrow().now[STOP], card.state().unwrap().fan), (1, Some(40)));
     }
 
     #[test]
