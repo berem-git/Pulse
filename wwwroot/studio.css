@@ -372,6 +372,10 @@ body.mini {grid-template-columns:72px 1fr}
 .gpuLine input[type=range]{width:100%}
 .gpuLine output{color:var(--muted);font-variant-numeric:tabular-nums}
 #gpuFanText{display:block;margin-top:6px;color:var(--muted)}
+#gpuFanCurve{height:240px}
+#gpuFanPoints{display:grid;grid-template-columns:130px repeat(var(--n,5),minmax(56px,92px));align-items:center;gap:10px 14px;padding:6px 0;color:#b5b2cb;font-size:13px}
+#gpuFanPoints b{text-align:center;color:var(--muted)}
+#gpuFanPoints .inp{width:100%;min-width:0;text-align:center}
 .gpuExport{display:flex;flex-wrap:wrap;align-items:center;gap:8px 14px;margin-top:14px}
 .gpuExport .ghost{padding:9px 14px;font-size:13px}
 .gpuExport small{flex:1 1 280px;color:var(--muted);font-size:12.5px;line-height:1.5}

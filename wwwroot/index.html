@@ -340,6 +340,7 @@
   .curve.dis { opacity: .3; }
   .curve .grid line { stroke: rgba(255, 255, 255, .06); }
   .curve text { fill: var(--faint); font-size: 10px; }
+  .curve .tip { fill: var(--text); font-size: 12px; font-weight: 600; paint-order: stroke; stroke: rgba(0, 0, 0, .7); stroke-width: 3px; pointer-events: none; }
   .curve .pt { fill: #fff; stroke: #a64dff; stroke-width: 3; cursor: grab; transition: r .15s; }
   .curve .pt:hover { r: 8; }
   .fan-foot { display: flex; justify-content: space-between; margin-top: 8px; font-size: 12px; color: var(--faint); gap: 10px; }
@@ -406,7 +407,7 @@
       <button data-page="cleanup"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"><path d="m3 15 10-11a2 2 0 0 1 3 0l5 5-11 12H8zM9 9l7 7m-6 5h12"/></svg>Очистка</button>
     </div>
     <div class="navGroup">
-      <button data-page="systemInfo"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><rect x="2" y="4" width="20" height="14" rx="2"/><path d="M12 18v3m-5 0h10"/></svg>Система</button>
+      <button data-page="systemInfo"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><rect x="2" y="4" width="20" height="14" rx="2"/><path d="M12 18v3m-5 0h10"/></svg>Мониторинг</button>
       <button data-page="tweaks"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M3 6h4m5 0h9M3 12h10m5 0h3M3 18h3m5 0h10"/><circle cx="9.5" cy="6" r="2.5"/><circle cx="15.5" cy="12" r="2.5"/><circle cx="8.5" cy="18" r="2.5"/></svg>Твики</button>
       <button data-page="look"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3a9 9 0 1 0 0 18c1.7 0 2-1.200 1.400-2.300-.8-1.500.1-2.700 1.700-2.700H18a3 3 0 0 0 3-3c0-5.500-4-10-9-10z"/><path d="M7.500 12h.01M9.500 7.800h.01M14.500 7.800h.01"/></svg>Персонализация</button>
       <button data-page="updates"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v11m-4-4 4 4 4-4M4 16v3a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-3"/></svg>Драйвера</button>
@@ -490,8 +491,8 @@
           <div class="gpuLegend"><span class="stock">заводская</span><span class="now">сейчас на карте</span><span class="wish">этот профиль</span><small id="gpuGraphHint"></small></div></div>
         <div id="gpuLines"></div>
         <div id="gpuFans"><div class="toolRow"><div><b>Кулеры видеокарты</b><small id="gpuFanHint">Точки можно двигать. Двойной щелчок добавляет или убирает точку.</small></div>
-          <div class="seg" id="gpuFanMode"><button data-v="driver">Авто</button><button data-v="curve">Своя кривая</button></div></div>
-          <svg id="gpuFanCurve" class="curve" viewBox="0 0 400 180" preserveAspectRatio="none"></svg><small id="gpuFanText"></small></div>
+          <div class="seg" id="gpuFanMode"><button data-v="driver">Авто</button><button data-v="curve">График</button><button data-v="numbers">Числа</button></div></div>
+          <svg id="gpuFanCurve" class="curve" viewBox="0 0 400 180" preserveAspectRatio="none"></svg><small id="gpuFanText"></small><div id="gpuFanPoints" role="group" aria-label="Точки кривой кулеров"></div></div>
         <label class="gpuLine gpuNameLine"><span>Имя профиля</span><input class="inp" id="gpuName" maxlength="40"></label>
         <div class="gpuExport" id="gpuExportBox"><b id="gpuExportTitle"></b><div id="gpuSlots" role="group" aria-labelledby="gpuExportTitle"></div><button class="ghost" id="gpuExport"></button><small id="gpuExportHint"></small></div>
         <p class="diskNote">Если игра вылетает или мигает экран, возьмите профиль помягче. Если экран погас, выключите компьютер кнопкой питания: после такого сбоя Pulse не включит профиль сам. Выше заводского напряжения Pulse не поднимает.</p>
@@ -608,7 +609,7 @@
     </div>
   </section>
   <section id="systemInfo" class="utility">
-    <header class="page"><h1>Система</h1></header>
+    <header class="page"><h1>Мониторинг</h1></header>
     <div class="monitorBar">
       <div class="seg" id="monitorViews"><button class="on" data-view="Обзор" aria-pressed="true">Обзор</button><button data-view="Процессор" aria-pressed="false">Процессор</button><button data-view="Видеокарта" aria-pressed="false">Видеокарта</button><button data-view="Память" aria-pressed="false">Память</button><button data-view="Плата" aria-pressed="false">Плата</button></div>
       <label for="monitorFeed">Передавать в RivaTuner <button class="switch" role="switch" id="monitorFeed" aria-checked="false"></button></label>
@@ -1043,25 +1044,29 @@ function pumpCard(f) {
 function curveEditor(svg, pts, on) {
   // curve editor: x = 20..100 °C, y = 0..100 %
   // Drawn in the pixels of the page: a stretched picture has flat points and letters.
-  let W = 400;
-  const H = 180, L = 30, R = 10, T = 12, B = 22;
+  let W = 400, H = 180;
+  const L = 30, R = 10, T = 12, B = 22;
   const X = t => L + (Math.min(Math.max(t, 20), 100) - 20) / 80 * (W - L - R), Y = p => T + (1 - p / 100) * (H - T - B);
   const fromX = x => 20 + (x - L) / (W - L - R) * 80, fromY = y => (1 - (y - T) / (H - T - B)) * 100;
   const local = e => { const r = svg.getBoundingClientRect(); return [(e.clientX - r.left) / r.width * W, (e.clientY - r.top) / r.height * H]; };
   const gid = "g" + Math.random().toString(36).slice(2);
   function paint() {
-    W = svg.clientWidth || W;
+    W = svg.clientWidth || W; H = svg.clientHeight || H;
     svg.setAttribute("viewBox", `0 0 ${W} ${H}`);
     const xs = [[20, pts[0][1]], ...pts, [100, pts[pts.length - 1][1]]];
     const line = xs.map(([t, p]) => `${X(t)},${Y(p)}`).join(" ");
     let g = `<defs><linearGradient id="${gid}" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#a64dff" stop-opacity=".45"/><stop offset="1" stop-color="#a64dff" stop-opacity="0"/></linearGradient>
       <linearGradient id="${gid}l" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="#2fd4ff"/><stop offset=".5" stop-color="#a64dff"/><stop offset="1" stop-color="#ff3d77"/></linearGradient></defs><g class="grid">`;
-    for (let t = 20; t <= 100; t += 20) g += `<line x1="${X(t)}" x2="${X(t)}" y1="${T}" y2="${H - B}"/><text x="${X(t)}" y="${H - 6}" text-anchor="middle">${t}°</text>`;
-    for (let p = 0; p <= 100; p += 25) g += `<line x1="${L}" x2="${W - R}" y1="${Y(p)}" y2="${Y(p)}"/><text x="${L - 6}" y="${Y(p) + 3}" text-anchor="end">${p}</text>`;
+    // A line every 10. On a small card only every second line has room for its number.
+    const wide = W - L - R >= 240, tall = H - T - B >= 180;
+    for (let t = 20; t <= 100; t += 10) g += `<line x1="${X(t)}" x2="${X(t)}" y1="${T}" y2="${H - B}"/>` + (wide || t % 20 === 0 ? `<text x="${X(t)}" y="${H - 6}" text-anchor="middle">${t}°</text>` : "");
+    for (let p = 0; p <= 100; p += 10) g += `<line x1="${L}" x2="${W - R}" y1="${Y(p)}" y2="${Y(p)}"/>` + (tall || p % 20 === 0 ? `<text x="${L - 6}" y="${Y(p) + 3}" text-anchor="end">${p}</text>` : "");
     g += `</g><polygon points="${X(20)},${Y(0)} ${line} ${X(100)},${Y(0)}" fill="url(#${gid})"/>
       <polyline points="${line}" fill="none" stroke="url(#${gid}l)" stroke-width="3" stroke-linejoin="round" stroke-linecap="round"/>
       <g data-k="now"></g>`;
     pts.forEach(([t, p], i) => g += `<circle class="pt" data-i="${i}" cx="${X(t)}" cy="${Y(p)}" r="6"/>`);
+    // The point in the hand says where it is.
+    if (drag >= 0) { const [t, p] = pts[drag]; g += `<text class="tip" x="${Math.min(Math.max(X(t), L + 34), W - R - 34)}" y="${Y(p) < T + 26 ? Y(p) + 24 : Y(p) - 13}" text-anchor="middle">${t}° · ${p} %</text>`; }
     svg.innerHTML = g;
     on.paint(pts);
     paintNow();
@@ -1097,7 +1102,7 @@ function curveEditor(svg, pts, on) {
     paint();
   });
   // A plain click is not a change: sending makes the app save and re-read all sensors.
-  svg.addEventListener("pointerup", () => { if (drag >= 0) { drag = -1; dragging = false; if (moved) on.send(); } });
+  svg.addEventListener("pointerup", () => { if (drag >= 0) { drag = -1; dragging = false; if (moved) { paint(); on.send(); } } });
   svg.addEventListener("dblclick", e => {
     const i = hit(e);
     if (i >= 0) {
