@@ -46,7 +46,7 @@
     show();
   }
   function render(){
-    const who=$("#cpuWho"),bad=state.error||state.stopped;
+    const who=$("#cpuWho"),bad=state.error||state.stopped||state.refused;
     who.textContent=bad||(state.active?"Действуют ваши настройки.":"Действуют настройки BIOS.");
     who.classList.toggle("bad",!!bad);who.classList.toggle("ok",!bad&&state.active);
     $("#cpuRest").hidden=!state.bios;

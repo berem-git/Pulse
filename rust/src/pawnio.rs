@@ -594,6 +594,8 @@ pub(crate) mod tests {
         pub first: Vec<(u32, u64)>,
         /// Another answer to Get::Capabilities.
         pub capabilities: Option<u64>,
+        /// The BIOS has locked the voltages: the write is no error, the offset stays.
+        pub locked_volts: bool,
     }
 
     impl Driver for &Fake {
@@ -607,6 +609,7 @@ pub(crate) mod tests {
                     output[0] = self.fixed.iter().find(|f| f.0 == index).map_or_else(|| match (index, last >> 32 & 0xFF) {
                         (0x150, 0x01) => self.capabilities.unwrap_or(0x755),
                         (0x150, 0x04) => 0x300,
+                        (0x150, 0x10) if self.locked_volts => 0xF340_0000,
                         (0x150, 0x10) => written.iter().rev().find(|w| w.0 == 0x150 && w.1 >> 32 == last >> 32 | 1).map_or(0xF340_0000, |w| w.1 & 0xFFFF_FFFF),
                         (0x150, 0x16) => written.iter().rev().find(|w| w.0 == 0x150 && w.1 >> 32 == last >> 32 | 1).map_or(0x4D0, |w| w.1 & 0xFFFF_FFFF),
                         (0x608, _) => 0x0400_0200,

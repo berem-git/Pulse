@@ -1,6 +1,6 @@
 //! «Процессор»: the thread that keeps the limits the user chose, the messages of the page.
 use super::page::App;
-use super::window::{attempt, lock, post};
+use super::window::{app, attempt, lock, post};
 use super::{folder, web};
 use crate::limits::{Engine, LEAST, MOST, Settings, open};
 use crate::ryzen;
@@ -132,10 +132,11 @@ impl Cpu {
         }
     }
 
-    fn apply(&mut self, chosen: &Chosen) -> Res<()> {
+    /// See Engine::apply of an Intel, a Ryzen takes everything or nothing.
+    fn apply(&mut self, chosen: &Chosen) -> Res<Option<(Chosen, String)>> {
         match self {
-            Cpu::Intel(cpu) => cpu.apply(&chosen.intel, |memory| keep(INTEL, memory)),
-            Cpu::Ryzen(cpu) => cpu.apply(&chosen.ryzen, |memory| keep(RYZEN, memory)),
+            Cpu::Intel(cpu) => Ok(cpu.apply(&chosen.intel, |memory| keep(INTEL, memory))?.map(|(intel, refused)| (Chosen { intel, ..*chosen }, refused))),
+            Cpu::Ryzen(cpu) => cpu.apply(&chosen.ryzen, |memory| keep(RYZEN, memory)).map(|()| None),
         }
     }
 
@@ -166,6 +167,7 @@ struct Keeper {
     engine: Option<Cpu>,
     error: Option<String>,   // nothing can be set on this PC
     stopped: Option<String>, // until the user presses «Применить»
+    refused: Option<String>, // the rest is in force
     trial: Option<i64>,      // when the mark goes
     rewrites: (u32, i64),
 }
@@ -173,7 +175,7 @@ struct Keeper {
 impl Keeper {
     fn new() -> Self {
         let stopped = mark().is_file().then(|| "В прошлый раз Pulse или компьютер завершились аварийно, поэтому ваши настройки не включены, действуют настройки BIOS. Если были сбои, выберите значения осторожнее.".into());
-        Self { settings: Chosen::default(), engine: None, error: None, stopped, trial: None, rewrites: (0, 0) }
+        Self { settings: Chosen::default(), engine: None, error: None, stopped, refused: None, trial: None, rewrites: (0, 0) }
     }
 
     fn active(&self) -> bool {
@@ -189,7 +191,7 @@ impl Keeper {
                 Ok(Order::Set(settings, user)) => {
                     self.settings = settings;
                     if user {
-                        self.stopped = None;
+                        (self.stopped, self.refused) = (None, None);
                         self.rewrites = (0, 0);
                     }
                     if user || self.active() {
@@ -232,14 +234,27 @@ impl Keeper {
     }
 
     fn write(&mut self) {
+        let asked = self.settings.intel; // as in config.json
         self.open();
-        let settings = self.settings;
         let Some(engine) = &mut self.engine else { return };
-        let done = fs::write(mark(), "").map_err(|e| e.to_string()).and_then(|()| engine.apply(&settings));
-        let risky = done.is_ok() && engine.risky(&settings);
+        let done = fs::write(mark(), "").map_err(|e| e.to_string()).and_then(|()| engine.apply(&self.settings));
+        if let Ok(Some((rest, _))) = &done {
+            self.settings = *rest;
+            let rest = rest.intel;
+            // What was refused must not come to life by itself after an update of the BIOS. Newer settings of the user stay.
+            post(move || {
+                let saved = app(|a| if a.config.cpu == asked { a.config.cpu = rest; a.save() } else { Ok(()) });
+                if let Some(Err(e)) = saved {
+                    web::toast(&e, true);
+                }
+            });
+        }
+        let risky = done.is_ok() && engine.risky(&self.settings);
         self.trial = Some(if risky { i64::MAX } else { ticks() + TRIAL });
-        if let Err(e) = done {
-            self.stopped = Some(e);
+        match done {
+            Ok(Some((_, refused))) => self.refused = Some(refused),
+            Ok(None) => {}
+            Err(e) => self.stopped = Some(e),
         }
     }
 
@@ -290,6 +305,7 @@ impl Keeper {
         }
         message["error"] = json!(self.error);
         message["stopped"] = json!(self.stopped);
+        message["refused"] = json!(self.refused);
         message["active"] = (self.active() && self.error.is_none()).into();
         post(move || web::send(message));
     }

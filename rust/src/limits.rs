@@ -252,25 +252,45 @@ impl<D: Driver> Engine<D> {
         self.differ(want, &now)
     }
 
-    /// `keep` stores the memory before anything is written.
-    pub fn apply(&mut self, settings: &Settings, keep: impl Fn(&Memory) -> Res<()>) -> Res<()> {
+    /// Returns what the processor did not take.
+    fn send(&mut self, settings: &Settings, keep: &impl Fn(&Memory) -> Res<()>) -> Res<Vec<usize>> {
         let want = self.wanted(settings);
         if self.differ(&want, &self.read()).is_empty() {
             self.memory.sent = want;
-            return keep(&self.memory);
+            return keep(&self.memory).map(|()| vec![]);
         }
         let memory = Memory { sent: want, ..self.memory.clone() };
         keep(&memory)?;
         self.memory = memory;
-        let left = self.settle(&want);
+        Ok(self.settle(&want))
+    }
+
+    /// `keep` stores the memory before anything is written. Something was refused: the settings that are in force without it, and a text for the user.
+    pub fn apply(&mut self, settings: &Settings, keep: impl Fn(&Memory) -> Res<()>) -> Res<Option<(Settings, String)>> {
+        let left = self.send(settings, &keep)?;
         if left.is_empty() {
-            return Ok(());
+            return Ok(None);
         }
         self.restore();
         let _ = keep(&self.memory);
         const NAMES: [&str; 8] = ["мощность", "частоту P-ядер", "частоту E-ядер", "частоту Ring", "напряжение ядер", "напряжение кэша L3", "напряжение кэша L2", "лимит тока"];
         let names: Vec<_> = left.iter().map(|&i| if i == 1 && self.memory.bios[2].is_none() { "частоту ядер" } else { NAMES[i] }).collect();
-        Err(format!("Процессор не принял {}: возможно, BIOS это закрывает или значение слишком большое. Действуют настройки BIOS.", names.join(", ")))
+        let refused = format!("Процессор не принял {}: возможно, BIOS это закрывает или значение слишком большое.", names.join(", "));
+        // A low voltage may only hold with the low ratio or the low power it was chosen with: ratios and voltages stay with everything or not at all.
+        let mut rest = Settings { long: settings.long, short: settings.short, current: settings.current, ..Settings::default() };
+        if left.contains(&0) {
+            (rest.long, rest.short) = (0, 0);
+        }
+        if left.contains(&CURRENT) {
+            rest.current = 0;
+        }
+        let kept: Vec<_> = self.differ(&self.wanted(&rest), &self.memory.bios).into_iter().map(|i| NAMES[i]).collect();
+        if kept.is_empty() || !self.send(&rest, &keep).is_ok_and(|left| left.is_empty()) {
+            self.restore();
+            let _ = keep(&self.memory);
+            return Err(format!("{refused} Действуют настройки BIOS."));
+        }
+        Ok(Some((rest, format!("{refused} Из ваших настроек включено только это: {}. Остальное как в BIOS.", kept.join(", ")))))
     }
 
     /// What the BIOS set.
@@ -518,9 +538,37 @@ mod tests {
         assert!(cpu.is_reset());
         // The one that is refused is named.
         let deaf = Fake { fixed: vec![(PLATFORM, 1 << 28), (UNITS, 3), (0x620, 0x0830)], first: vec![(0x610, POWER), (0x1AD, P)], ..Default::default() };
-        let refused = engine(&deaf).apply(&Settings { ring: 45, current: 250, ..Default::default() }, |_| Ok(())).unwrap_err();
-        assert!(refused.contains("не принял частоту Ring:"));
-        assert_eq!(changes(&deaf).last(), Some(&current(308))); // what was taken is given back
+        let (rest, refused) = engine(&deaf).apply(&Settings { ring: 45, current: 250, ..Default::default() }, |_| Ok(())).unwrap().unwrap();
+        assert!(refused.contains("не принял частоту Ring:") && refused.contains("только это: лимит тока.") && rest == Settings { current: 250, ..Default::default() });
+        assert_eq!(changes(&deaf).last(), Some(&current(250)));
+    }
+
+    #[test]
+    fn a_locked_laptop_keeps_its_power() {
+        const POWER: u64 = 0x0042_8640_00DD_8640; // 200 W
+        let laptop = |fixed: Vec<(u32, u64)>| Fake { fixed: [vec![(PLATFORM, 1 << 28), (UNITS, 3)], fixed].concat(), first: vec![(0x610, POWER), (0x1AD, 0x2A2A_2B2D), (0x620, 0x0828)], locked_volts: true, ..Default::default() };
+        fn new(fake: &Fake) -> Engine<&Fake> {
+            Engine::new(processor(fake), lock, Memory::default(), 7, OLDER).unwrap()
+        }
+        let asked = Settings { long: 190, short: 190, performance: 40, offset: Some(-150), cache: Some(-150), ..Default::default() };
+        let power = Settings { long: 190, short: 190, ..Default::default() };
+        let kept = std::cell::RefCell::new(Memory::default());
+        // Neither the ratios nor the voltages. Or the ratios are taken: they go back as well, one may only hold with the other.
+        let laptops = [(laptop(vec![(0x1AD, 0x2A2A_2B2D)]), "не принял частоту ядер, напряжение ядер, напряжение кэша L3:"), (laptop(vec![]), "не принял напряжение ядер, напряжение кэша L3:")];
+        for (fake, name) in &laptops {
+            let mut cpu = new(fake);
+            let (rest, refused) = cpu.apply(&asked, |memory| { *kept.borrow_mut() = memory.clone(); Ok(()) }).unwrap().unwrap();
+            assert!(rest == power && refused.contains(name) && refused.contains("только это: мощность."), "{refused}");
+            assert!(cpu.holds() && !cpu.is_reset() && *kept.borrow() == cpu.memory);
+            assert_eq!((processor(fake).msr(0x610), processor(fake).msr(0x1AD)), (Some(0x0042_85F0_00DD_85F0), Some(0x2A2A_2B2D)));
+            assert_eq!(cpu.apply(&rest, |_| Ok(())), Ok(None));
+            cpu.restore();
+            assert!(cpu.is_reset());
+        }
+        // The power is refused: an undervolt that was meant for less power does not stay either.
+        let fake = Fake { locked_volts: false, ..laptop(vec![(0x610, POWER)]) };
+        let mut cpu = new(&fake);
+        assert!(cpu.apply(&asked, |_| Ok(())).unwrap_err().contains("не принял мощность:") && cpu.is_reset());
     }
 
     #[test]
