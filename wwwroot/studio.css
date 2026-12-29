@@ -108,7 +108,10 @@ aside { overflow-y:auto; scrollbar-width:thin; scrollbar-color:#474354 transpare
 .plot .gap {fill:none;stroke:color-mix(in srgb,var(--chart) 45%,transparent);stroke-width:1.5;stroke-dasharray:3 5}
 .plot .area {fill:color-mix(in srgb,var(--chart) 10%,transparent)}
 .ticks span {position:absolute;right:100%;margin-right:8px;transform:translateY(-50%);color:var(--muted);font-size:11px;white-space:nowrap;font-variant-numeric:tabular-nums}
-.plot .dot {position:absolute;width:8px;height:8px;margin:-4px;border-radius:50%;background:var(--chart);box-shadow:0 0 0 2px #13141a;pointer-events:none}
+.plot .dot {position:absolute;left:100%;top:0;width:8px;height:8px;margin:-4px;border-radius:50%;background:var(--chart);box-shadow:0 0 0 2px #13141a;pointer-events:none}
+.plot .pane {position:absolute;inset:0;overflow-x:clip}
+.plot .sheet {position:absolute;inset:0;will-change:transform}
+#monitorCharts .railLine {grid-template-columns:auto minmax(80px,260px) 64px;justify-content:start;padding:14px 0 0}
 .plot .cross {position:absolute;top:0;bottom:0;width:1px;background:rgba(255,255,255,.35);pointer-events:none}
 .plot .dot[hidden],.plot .cross[hidden],.plot .tip[hidden] {display:none}
 .plot .tip {position:absolute;z-index:2;transform:translate(-50%,-50%);display:flex;align-items:baseline;gap:8px;padding:5px 10px;border-radius:9px;background:#1d1f2e;border:1px solid var(--line);white-space:nowrap;pointer-events:none;font-variant-numeric:tabular-nums}

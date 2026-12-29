@@ -23,7 +23,7 @@ pub const BOARD: u64 = 2;
 pub const MEMORY: u64 = 4;
 pub const GPU: u64 = 8;
 pub const ALL: u64 = 15;
-const PAST: u32 = 600; // seconds a graph of the page goes back
+const PAST: i64 = 620_000; // ms: a graph of the page goes back ten minutes and is drawn a little behind
 
 /// What a page of «Мониторинг» shows. Vcore and VDD2 of the memory controller are measured by the board.
 pub fn parts_of(page: &str) -> u64 {
@@ -47,7 +47,7 @@ struct Reading {
     min: f64,
     max: f64,
     pass: u64,
-    past: VecDeque<(u32, f32)>, // the second and the value then: the last ten minutes, for the graph on the page
+    past: VecDeque<(i64, f32)>, // the time in ms and the value then, for the graph on the page
 }
 
 struct Device {
@@ -143,10 +143,10 @@ impl State {
             return;
         }
         self.remembered = Some(now);
-        let (pass, second) = (self.pass, (now / 1000) as u32);
+        let pass = self.pass;
         for r in self.devices.iter_mut().flat_map(|d| &mut d.readings).filter(|r| r.pass == pass && r.unit != "Yes/No") {
-            r.past.push_back((second, r.value as f32));
-            while r.past.front().is_some_and(|point| point.0 + PAST < second) {
+            r.past.push_back((now, r.value as f32));
+            while r.past.front().is_some_and(|point| point.0 + PAST < now) {
                 r.past.pop_front();
             }
         }
@@ -175,7 +175,6 @@ impl State {
     /// `charts`: the rows the page draws a graph of, each as "title of the device|title of the row". They come with their past:
     /// pairs of seconds before `now` (ms) and the value.
     fn snapshot(&self, charts: &Value, now: i64) -> Value {
-        let second = now / 1000;
         // Cores have the same titles in several folded lists: no graphs of those.
         let charted = |d: &Device, r: &Reading| r.fold.is_none() && charts.as_array().is_some_and(|charts| charts.contains(&format!("{}|{}", d.title, r.title).into()));
         const ORDER: [&str; 6] = ["Процессор", "Оперативная память", "Планка", "Видеокарта", "Материнская плата", "Ошибки Windows"];
@@ -201,8 +200,8 @@ impl State {
                     let mut row = json!({ "title": r.title, "fold": r.fold, "value": value, "min": text(r, r.min), "max": text(r, r.max) });
                     if charted(d, r) {
                         // Rounded: an f32 as it is would come with fifteen digits.
-                        row["past"] = r.past.iter().filter(|point| second - point.0 as i64 <= PAST as i64)
-                            .map(|point| json!([point.0 as i64 - second, (point.1 as f64 * 1000.0).round() / 1000.0])).collect();
+                        row["past"] = r.past.iter().filter(|point| now - point.0 <= PAST)
+                            .map(|point| json!([(point.0 - now) as f64 / 1000.0, (point.1 as f64 * 1000.0).round() / 1000.0])).collect();
                     }
                     row
                 }).collect::<Vec<_>>(),
@@ -733,10 +732,10 @@ mod tests {
         pass(&mut state, 0, 50.0);
         pass(&mut state, 2, 51.5);
         pass(&mut state, 3, 99.0); // too soon after the last one: the page asked out of turn
-        assert_eq!(past(&state, 4, "Температура"), json!([[-4, 50.0], [-2, 51.5]]));
+        assert_eq!(past(&state, 4, "Температура"), json!([[-4.0, 50.0], [-2.0, 51.5]]));
         assert!(past(&state, 4, "Загрузка").is_null()); // has its past, but no graph on the page
         pass(&mut state, 700, 60.0);
-        assert_eq!(past(&state, 702, "Температура"), json!([[-2, 60.0]]));
+        assert_eq!(past(&state, 702, "Температура"), json!([[-2.0, 60.0]]));
     }
 
     #[test]

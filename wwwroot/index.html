@@ -639,7 +639,7 @@
       <div class="seg" id="monitorViews"><button class="on" data-view="Обзор" aria-pressed="true">Обзор</button><button data-view="Процессор" aria-pressed="false">Процессор</button><button data-view="Видеокарта" aria-pressed="false">Видеокарта</button><button data-view="Память" aria-pressed="false">Память</button><button data-view="Плата" aria-pressed="false">Плата</button><button data-view="В играх" aria-pressed="false">В играх</button></div>
       <button class="ghost" id="monitorReset">Сбросить мин / макс</button>
     </div>
-    <details class="card" id="monitorCharts" open hidden><summary><b>Графики</b><small>Последние 10 минут. Нажмите на плитку процессора или видеокарты, чтобы показать или убрать её график. Пунктир — Pulse был в трее и эти датчики не читал.</small></summary><div class="chartGrid"></div></details>
+    <details class="card" id="monitorCharts" open hidden><summary><b>Графики</b><small>Нажмите на плитку процессора или видеокарты, чтобы показать или убрать её график. Пунктир — Pulse был в трее и эти датчики не читал.</small></summary><label class="gpuLine railLine">Показывать<input type="range" id="monitorSpan" min="1" max="10" step="1"><b></b></label><div class="chartGrid"></div></details>
     <div id="monitorData">Чтение датчиков…</div>
     <div id="gameOverlay" hidden>
       <div class="card entries">

@@ -86,16 +86,18 @@
   let liveTimer,justOpened=false; // a page just opened shows old values: its fresh ones are there half a second later
   function watchSystem(){
     clearTimeout(liveTimer);
-    if(!document.hidden && $("#systemInfo.on"))liveTimer=setTimeout(askMonitor,justOpened?500:2000);
+    if(!document.hidden && $("#systemInfo.on"))liveTimer=setTimeout(askMonitor,justOpened?500:askIn);
     justOpened=false;
   }
   // «Мониторинг»: the page asks every two seconds, as often as the sensors are read; nobody asks — nothing is read for it.
   // Only the sensors of the open page are read.
   const askMonitor=()=>post({type:"monitor",view:monitorView,charts:chartsCard.open?picked():[]});
   const monitorHost=$("#monitorData");
-  // Graphs of the last ten minutes, for the rows picked by a click on their tiles. Pulse keeps the past of every reading it takes for this page
+  // Graphs of the last one to ten minutes, for the rows picked by a click on their tiles. Pulse keeps the past of every reading it takes for this page
   // or for a game and sends it for these rows only. A row is known as "title of its device|its own title". Nothing picked yet: the two main temperatures.
-  const SPAN=600,chartsCard=$("#monitorCharts"),chartGrid=chartsCard.querySelector(".chartGrid"),charts=new Map();
+  // They flow: drawn when new values come, moved thirty times a second in between. They run LAG behind, so that the values at the edge are known by then.
+  const LAG=5000,still=matchMedia("(prefers-reduced-motion: reduce)"),chartsCard=$("#monitorCharts"),chartGrid=chartsCard.querySelector(".chartGrid"),charts=new Map();
+  let span=Math.min(Math.max(+localStorage.getItem("monitorSpan")||10,1),10)*60000,askIn=2000;
   let charted=JSON.parse(localStorage.getItem("monitorCharts")||"null");
   const picked=()=>charted||(lastMonitor?.groups||[]).filter(g=>/^(Процессор|Видеокарта) · /.test(g.title)&&g.rows.some(r=>r.title==="Температура")).map(g=>g.title+"|Температура");
   chartsCard.open=localStorage.getItem("monitorChartsFolded")!=="1";
@@ -114,7 +116,8 @@
   // A step of the scale that gives about four lines: 1, 2 or 5 of some power of ten.
   const nice=range=>{const raw=range/4,power=10**Math.floor(Math.log10(raw)),part=raw/power;return (part<=1?1:part<=2?2:part<=5?5:10)*power};
   const plain=(v,digits)=>v.toFixed(digits).replace(".",",").replace("-","−");
-  const leftOf=t=>(t+SPAN)/SPAN*100;
+  const edge=()=>Date.now()-(still.matches?0:LAG); // the time at the right end
+  const leftOf=(c,t)=>100+(t-c.base)/span*100; // on the moving sheet, which is in its place at the time `base`
   function chartOf(key){
     let c=charts.get(key);
     if(c)return c;
@@ -122,44 +125,65 @@
     const plot=node("div","","plot"),ticks=node("div","","ticks"),axis=node("div","","axis");
     name.append(node("small"," · "+device));
     head.append(name,value);
-    plot.innerHTML='<svg viewBox="0 -4 600 108" preserveAspectRatio="none" aria-hidden="true"><g></g><path class="gap"/><path class="area"/><path class="line"/></svg><i class="dot"></i><i class="cross" hidden></i><div class="tip" hidden></div>';
+    const svg='<svg viewBox="0 -4 600 108" preserveAspectRatio="none" aria-hidden="true">';
+    plot.innerHTML=svg+'<g></g></svg><div class="pane"><div class="sheet">'+svg+'<path class="gap"/><path class="area"/><path class="line"/></svg><i class="cross" hidden></i><div class="tip" hidden></div></div></div><i class="dot"></i>';
     plot.prepend(ticks);plot.tabIndex=0;plot.ariaLabel="График: "+title+". Стрелки влево и вправо показывают значения.";
-    axis.append(node("span","10 минут назад"),node("span","5 минут"),node("span","сейчас"));
+    axis.append(node("span"),node("span"),node("span","сейчас"));
     root.append(head,plot,axis);
-    c={root,value,plot,ticks,points:[],at:-1,aim:null};
-    const nearest=t=>c.points.reduce((best,p,i)=>best<0||Math.abs(p[0]-t)<Math.abs(c.points[best][0]-t)?i:best,-1);
-    // The value under the pointer or, from the keyboard, at the point the arrows have reached.
+    // `aim`: the place under the pointer, 0 to 1. `at`: the time of the value the arrows have reached.
+    c={root,value,plot,ticks,axis,points:[],base:0,at:null,aim:null};
+    const inView=()=>{const end=edge();return c.points.filter(p=>p[0]<=end&&p[0]>=end-span)};
     c.show=()=>{
-      const i=c.aim===null?Math.min(c.at,c.points.length-1):nearest(c.aim),cross=plot.querySelector(".cross"),tip=plot.querySelector(".tip");
-      cross.hidden=tip.hidden=i<0;
-      if(i<0)return;
-      const [t,v]=c.points[i],left=leftOf(t);
-      tip.replaceChildren(node("b",plain(v,c.digits)+c.unit),node("span",new Date(Date.now()+t*1000).toLocaleTimeString("ru-RU")));
+      const cross=plot.querySelector(".cross"),tip=plot.querySelector(".tip"),end=edge(),wanted=c.aim===null?c.at:end-span+c.aim*span;
+      const p=wanted===null?null:inView().reduce((best,p)=>!best||Math.abs(p[0]-wanted)<Math.abs(best[0]-wanted)?p:best,null);
+      cross.hidden=tip.hidden=!p;
+      if(!p)return;
+      const [t,v]=p,seen=100+(t-end)/span*100;
+      tip.replaceChildren(node("b",plain(v,c.digits)+c.unit),node("span",new Date(t).toLocaleTimeString("ru-RU")));
       tip.style.top=v>c.middle?"84%":"16%"; // in the half the point is not in
-      cross.style.left=tip.style.left=left+"%";tip.dataset.side=left<12?"left":left>88?"right":"";
+      cross.style.left=tip.style.left=leftOf(c,t)+"%";tip.dataset.side=seen<12?"left":seen>88?"right":"";
     };
-    plot.onpointermove=e=>{const box=plot.getBoundingClientRect();c.aim=(e.clientX-box.left)/box.width*SPAN-SPAN;c.show()};
-    plot.onpointerleave=plot.onblur=()=>{c.aim=null;c.at=-1;c.show()};
-    plot.onfocus=()=>{c.at=c.points.length-1;c.show()};
+    plot.onpointermove=e=>{const box=plot.getBoundingClientRect();c.aim=(e.clientX-box.left)/box.width;c.show()};
+    plot.onpointerleave=plot.onblur=()=>{c.aim=c.at=null;c.show()};
+    plot.onfocus=()=>{c.at=edge();c.show()};
     plot.onkeydown=e=>{
-      const step={ArrowLeft:-1,ArrowRight:1}[e.key];
-      if(!step)return;
+      const step={ArrowLeft:-1,ArrowRight:1}[e.key],list=inView();
+      if(!step||!list.length)return;
       e.preventDefault();c.aim=null;
-      const last=c.points.length-1,from=c.at<0?last:Math.min(c.at,last);
-      c.at=Math.max(Math.min(from+step,last),0);c.show();
+      const now=c.at===null?list.length-1:list.reduce((best,p,i)=>Math.abs(p[0]-c.at)<Math.abs(list[best][0]-c.at)?i:best,0);
+      c.at=list[Math.max(Math.min(now+step,list.length-1),0)][0];c.show();
     };
     charts.set(key,c);
     return c;
   }
-  function drawChart(c,row){
-    const pts=c.points=row.past||[],[grid,gap,area,line]=c.plot.querySelector("svg").children,dot=c.plot.querySelector(".dot");
+  // The slope of the line at every value: it goes smoothly through all of them and never beyond them (a monotone cubic, Steffen 1990).
+  function slopes(run){
+    const steep=run.slice(1).map((p,i)=>(p[1]-run[i][1])/(p[0]-run[i][0]));
+    return run.map((p,i)=>{
+      if(!i||i===run.length-1)return steep[i?i-1:0]||0;
+      const a=steep[i-1],b=steep[i],before=p[0]-run[i-1][0],after=run[i+1][0]-p[0];
+      return (Math.sign(a)+Math.sign(b))*Math.min(Math.abs(a),Math.abs(b),Math.abs(a*after+b*before)/(before+after)/2);
+    });
+  }
+  function drawChart(c,row,now){
     // As many digits as the tile shows.
     c.digits=Math.max(...[row.value,row.min,row.max].map(text=>(text.match(/,(\d+)/)||["",""])[1].length));
     c.unit=(row.max.match(/ \D+$/)||[""])[0];
     c.value.textContent=row.value;
-    dot.hidden=!pts.length||pts.at(-1)[0]<-15;
-    if(!pts.length){grid.replaceChildren();c.ticks.replaceChildren();for(const path of [gap,area,line])path.setAttribute("d","");c.show();return}
-    let lo=Math.min(...pts.map(p=>p[1])),hi=Math.max(...pts.map(p=>p[1]));
+    const minutes=span/60000;
+    c.axis.children[0].textContent=minutes+" мин назад";c.axis.children[1].textContent=minutes===1?"30 сек":plain(minutes/2,minutes%2?1:0)+" мин";
+    c.base=edge();
+    // One value beyond the left end, or the line would begin inside.
+    c.points=(row.past||[]).map(([t,v])=>[now+t*1000,v]);
+    c.points=c.points.slice(Math.max(c.points.findIndex(p=>p[0]>=c.base-span)-1,0));
+    if(!c.points.length||c.points.at(-1)[0]<c.base-span)c.points=[];
+    // A pause in the readings (Pulse was in the tray, the PC slept): dashes from the last value to the next one.
+    c.runs=[];
+    for(const p of c.points){const run=c.runs.at(-1);if(run&&p[0]-run.at(-1)[0]<=15000)run.push(p);else c.runs.push([p])}
+    c.slopes=c.runs.map(slopes);
+    if(!c.points.length){c.scale=null;c.plot.querySelector("g").replaceChildren();c.ticks.replaceChildren();for(const path of c.plot.querySelectorAll(".sheet path"))path.setAttribute("d","");c.plot.querySelector(".dot").hidden=true;c.show();return}
+    c.width=c.plot.clientWidth;c.height=c.plot.clientHeight;
+    let lo=Math.min(...c.points.map(p=>p[1])),hi=Math.max(...c.points.map(p=>p[1]));
     // Not closer than this, or the trembling of a sensor by 0,2 °C fills the whole graph.
     const least=[" °C"," %"," Вт"].includes(c.unit)?10:Math.abs(hi)*.05||1;
     if(hi-lo<least){
@@ -168,24 +192,63 @@
       if(lo>=0)low=Math.max(low,0);
       lo=low;hi=low+least;
     }
-    const step=nice(hi-lo),digits=Math.max(0,-Math.floor(Math.log10(step))),marks=[];
+    const step=nice(hi-lo);
     lo=Math.floor(lo/step)*step;hi=Math.ceil(hi/step)*step;
     c.middle=(lo+hi)/2;
-    // The picture is 600 wide and 100 high, stretched over the plot; the numbers and the dot are text beside it, so they stay sharp.
-    const x=t=>(leftOf(t)*6).toFixed(1),y=v=>(100-(v-lo)/(hi-lo)*100).toFixed(1),top=v=>(+y(v)+4)/1.08+"%";
-    for(let v=lo;v<hi+step/2;v+=step)marks.push(v);
-    grid.innerHTML=marks.map(v=>'<line x2="600" y1="'+y(v)+'" y2="'+y(v)+'"/>').join("");
-    c.ticks.replaceChildren(...marks.map(v=>{const mark=node("span",plain(v,digits));mark.style.top=top(v);return mark}));
-    // A pause in the readings (Pulse was in the tray, the PC slept): dashes from the last value to the next one.
-    const runs=[];
-    for(const p of pts){const run=runs.at(-1);if(run&&p[0]-run.at(-1)[0]<=15)run.push(p);else runs.push([p])}
-    const path=run=>run.map((p,i)=>(i?"L":"M")+x(p[0])+" "+y(p[1])).join("");
-    line.setAttribute("d",runs.map(run=>path(run)+(run.length<2?"h.1":"")).join(""));
-    area.setAttribute("d",runs.filter(run=>run.length>1).map(run=>path(run)+"L"+x(run.at(-1)[0])+" 100L"+x(run[0][0])+" 100Z").join(""));
-    gap.setAttribute("d",runs.slice(1).map((run,i)=>path([runs[i].at(-1),run[0]])).join(""));
-    dot.style.left=leftOf(pts.at(-1)[0])+"%";dot.style.top=top(pts.at(-1)[1]);
+    // A new scale: the graph slides into it.
+    const old=c.scale,from=old&&[old.lo,old.hi],begun=performance.now(),mine=c.turn=(c.turn||0)+1;
+    const slide=time=>{
+      if(mine!==c.turn||!c.root.isConnected&&time)return;
+      const part=!from||still.matches||from[0]===lo&&from[1]===hi?1:Math.min(Math.max((time-begun)/400,0),1),k=1-(1-part)**3;
+      c.scale=part===1?{lo,hi}:{lo:from[0]+(lo-from[0])*k,hi:from[1]+(hi-from[1])*k};
+      paint(c,lo,hi,step);
+      if(part<1)requestAnimationFrame(slide);
+    };
+    slide(begun);
     c.show();
   }
+  // The picture is 600 wide and 100 high, stretched over the plot; the numbers and the dot are beside it, so they stay sharp.
+  function paint(c,first,last,step){
+    const {lo,hi}=c.scale,digits=Math.max(0,-Math.floor(Math.log10(step))),marks=[],[gap,area,line]=c.plot.querySelectorAll(".sheet path");
+    const x=t=>(leftOf(c,t)*6).toFixed(2),high=v=>100-(v-lo)/(hi-lo)*100,y=v=>high(v).toFixed(2),top=v=>(high(v)+4)/1.08;
+    for(let v=first;v<last+step/2;v+=step)if(top(v)>-3&&top(v)<103)marks.push(v);
+    c.plot.querySelector("g").innerHTML=marks.map(v=>'<line x2="600" y1="'+y(v)+'" y2="'+y(v)+'"/>').join("");
+    c.ticks.replaceChildren(...marks.map(v=>{const mark=node("span",plain(v,digits));mark.style.top=top(v)+"%";return mark}));
+    const path=(run,m)=>run.map((p,i)=>{
+      if(!i)return "M"+x(p[0])+" "+y(p[1]);
+      const q=run[i-1],third=(p[0]-q[0])/3;
+      return "C"+x(q[0]+third)+" "+y(q[1]+m[i-1]*third)+" "+x(p[0]-third)+" "+y(p[1]-m[i]*third)+" "+x(p[0])+" "+y(p[1]);
+    }).join("");
+    const drawn=c.runs.map((run,i)=>path(run,c.slopes[i]));
+    line.setAttribute("d",c.runs.map((run,i)=>drawn[i]+(run.length<2?"h.1":"")).join(""));
+    area.setAttribute("d",c.runs.map((run,i)=>run.length>1?drawn[i]+"L"+x(run.at(-1)[0])+" 100L"+x(run[0][0])+" 100Z":"").join(""));
+    gap.setAttribute("d",c.runs.slice(1).map((run,i)=>{const [t,v]=c.runs[i].at(-1);return "M"+x(t)+" "+y(v)+"L"+x(run[0][0])+" "+y(run[0][1])}).join(""));
+    move(c);
+  }
+  // The sheet goes to the left with the time, the dot rides on the line at the right end; without new values it leaves with the last one.
+  function move(c){
+    if(!c.scale)return;
+    const time=edge(),run=c.runs.at(-1),m=c.slopes.at(-1),end=run.at(-1),dot=c.plot.querySelector(".dot"),i=run.findIndex(p=>p[0]>=time);
+    let v=i?end[1]:run[0][1];
+    if(i>0){
+      const q=run[i-1],p=run[i],h=p[0]-q[0],u=(time-q[0])/h;
+      v=q[1]*(1+2*u)*(1-u)**2+m[i-1]*h*u*(1-u)**2+p[1]*u*u*(3-2*u)+m[i]*h*u*u*(u-1);
+    }
+    c.plot.querySelector(".sheet").style.transform="translateX("+(c.base-time)/span*100+"%)";
+    dot.hidden=end[0]<time-15000;
+    dot.style.transform="translate("+Math.min(end[0]-time,0)/span*c.width+"px,"+(104-(v-c.scale.lo)/(c.scale.hi-c.scale.lo)*100)/108*c.height+"px)";
+  }
+  // Runs only while the graphs are on the screen: thirty steps a second look the same as all the frames of the monitor and cost far less.
+  let flowing;
+  function flow(){
+    clearTimeout(flowing);
+    if(still.matches||document.hidden||!chartsCard.open||!chartsCard.offsetParent)return;
+    charts.forEach(move);
+    flowing=setTimeout(flow,33);
+  }
+  const spanBox=$("#monitorSpan"),spanText=()=>{spanBox.nextElementSibling.textContent=spanBox.value+" мин"};
+  spanBox.value=span/60000;spanText();
+  spanBox.oninput=()=>{span=spanBox.value*60000;localStorage.setItem("monitorSpan",spanBox.value);spanText();if(lastMonitor)renderMonitor(lastMonitor)};
   // `present`: the rows that have a tile on the open page.
   function drawCharts(m,present){
     chartsCard.hidden=!present.size;
@@ -194,11 +257,15 @@
     const rows=new Map(m.groups.flatMap(g=>g.rows.filter(r=>!r.fold).map(r=>[g.title+"|"+r.title,r])));
     const keys=picked().filter(key=>present.has(key)&&rows.has(key));
     for(const [key,c] of charts)if(!keys.includes(key)){c.root.remove();charts.delete(key)}
+    // Asked again right after the next value is read, or the line would wait for it at the edge.
+    const [before,last]=(keys.length&&rows.get(keys[0]).past||[]).slice(-2);
+    askIn=last?Math.min(Math.max((2*last[0]-before[0])*1000+250,400),2000):2000;
     keys.forEach((key,i)=>{
       const c=chartOf(key);
       if(chartGrid.children[i]!==c.root)chartGrid.insertBefore(c.root,chartGrid.children[i]||null);
-      drawChart(c,rows.get(key));
+      drawChart(c,rows.get(key),m.now);
     });
+    flow();
   }
   // What the overview shows of a device, in this order; its own page has everything.
   const mainRows={

@@ -10,7 +10,7 @@ use crate::monitor::{self, BOARD, CPU, GPU, MEMORY};
 use crate::number::grouped;
 use crate::overlay;
 use crate::programs::base64;
-use crate::shared::{Hardware, Res, ticks};
+use crate::shared::{Hardware, Moment, Res, ticks};
 use crate::tweaks;
 use rayon::prelude::*;
 use serde::{Serialize, Serializer};
@@ -235,7 +235,8 @@ impl App {
         let game = (m["view"] == "В играх").then(|| self.config.overlay.clone());
         thread::spawn(move || {
             let data = attempt(|| match kind.as_str() {
-                "monitor" => Ok(json!({ "overlay": game.as_ref().map(overlay::page), "groups": core("monitorSnapshot", json!({ "charts": charts }))? })),
+                // `now`: the moment the past is counted from, by the clock the page has too.
+                "monitor" => core("monitorSnapshot", json!({ "charts": charts })).map(|groups| json!({ "now": Moment::now().utc, "overlay": game.as_ref().map(overlay::page), "groups": groups })),
                 "health" => core("driveCards", json!({})),
                 "processes" => core("processList", json!({})),
                 _ => core("startupList", json!({ "folders": startup_folders() })),
