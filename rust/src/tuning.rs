@@ -176,6 +176,22 @@ pub fn plan(stock: &[[i32; 2]], cap: i32, core: i32) -> Res<Vec<i32>> {
     Ok(clocks.iter().zip(stock).map(|(clock, p)| (clock - p[1]) * 1000).collect())
 }
 
+/// A curve drawn point by point, as it goes to the driver. It lifts a point that is slower than the one before it to that clock,
+/// but one asked for almost that clock may end up a step above it, and the card climbs to its voltage: such a point is asked to stay well below.
+/// Under the lowest clock of the factory nothing is asked for.
+pub fn settled(stock: &[[i32; 2]], points: &[i32]) -> Vec<i32> {
+    let floor = stock.first().map_or(0, |p| p[1]);
+    let mut top = (i32::MIN, 0); // the clock so far and the offset that made it
+    stock.iter().zip(points).map(|(p, &khz)| {
+        let clock = p[1] + khz / 1000;
+        if clock > top.0 {
+            top = (clock, khz);
+        }
+        let khz = if khz < top.1 { khz.min((top.0 - DROP - p[1]) * 1000) } else { khz };
+        khz.max((floor - p[1]) * 1000)
+    }).collect()
+}
+
 /// The driver never lets a point be slower than the one before it.
 fn rising(clocks: &[i32]) -> Vec<i32> {
     clocks.iter().scan(0, |top, &clock| { *top = clock.max(*top); Some(*top) }).collect()
@@ -322,7 +338,7 @@ impl Engine {
         let deltas = match want.points.len() {
             0 if radeon => vec![want.core * 1000, want.volts * 1000],
             0 => plan(&self.stock, want.cap, want.core)?,
-            n if n == self.stock.len() && !radeon => want.points.clone(),
+            n if n == self.stock.len() && !radeon => settled(&self.stock, &want.points),
             _ => return Err("профиль сохранён на другой карте".into()),
         };
         if deltas.iter().any(|&d| d != 0) {
@@ -701,6 +717,32 @@ mod tests {
             e.tick(i * 2000, false);
         }
         assert_eq!(fake.writes(), ["memory 3000", "curve 0"]);
+    }
+
+    /// The way of Afterburner: the whole curve far down, one point up.
+    #[test]
+    fn a_curve_drawn_by_hand_ends_at_its_highest_point() {
+        let stock = stock();
+        let at = stock.iter().position(|p| p[0] >= 850).unwrap();
+        let mut points = vec![-1_094_000; 127];
+        points[0] = 0;
+        points[at] = 1_000_000;
+        // Two points after it are drawn at almost the same clock.
+        for i in [at + 1, at + 2] {
+            points[i] = (stock[at][1] + 1000 - 5 - stock[i][1]) * 1000;
+        }
+        let fake = Fake::new();
+        let mut e = engine(&fake);
+        e.active = Some(Profile { points: points.clone(), ..Default::default() });
+        e.tick(0, false);
+        assert!(e.blocked.is_none(), "{:?}", e.blocked);
+        let (state, clock) = (fake.state(), stock[at][1] + 1000);
+        assert!(state.curve[..at].iter().all(|p| p[1] < clock) && state.curve[at..].iter().all(|p| p[1] == clock));
+        let asked: Vec<i32> = stock.iter().zip(&state.deltas).map(|(p, d)| p[1] + d / 1000).collect();
+        assert!(asked.iter().all(|&mhz| mhz >= 210) && asked[at + 1..].iter().all(|&mhz| mhz <= clock - DROP));
+        // Nothing is drawn at the same or a rising offset: as it is.
+        let even: Vec<i32> = (0..127).map(|i| if i == 0 { 0 } else { 75_000 }).collect();
+        assert_eq!((settled(&stock, &[0; 127]), settled(&stock, &even)), (vec![0; 127], even));
     }
 
     #[test]

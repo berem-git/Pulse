@@ -415,13 +415,13 @@ body.mini {grid-template-columns:72px 1fr}
 #gpuEditor summary:focus-visible{outline:2px solid #c497ff;outline-offset:4px;border-radius:8px}
 #gpuEditor summary b{font-size:15px;white-space:nowrap}
 #gpuEditor summary small{color:var(--muted);font-size:13px}
-#gpuGraph{height:340px;touch-action:none}
+#gpuGraph{height:400px;touch-action:none}
 #gpuGraph:focus{outline:none}
 #gpuGraph:focus-visible{outline:2px solid #c497ff;outline-offset:2px}
 #gpuGraph .dot{fill:#d9b8ff}
 #gpuGraph .dot.on{fill:#fff}
 #gpuGraph .span{fill:#b36bff;opacity:.16}
-#gpuGraph .name{fill:#fff;font-size:13px;font-weight:600}
+#gpuGraph .name{fill:#fff;font-size:13px;font-weight:600;paint-order:stroke;stroke:#0d0d12;stroke-width:4px;pointer-events:none}
 #gpuPoint{display:flex;flex-wrap:wrap;align-items:center;gap:8px 12px;padding:4px 0 12px;font-size:13px;color:#b5b2cb}
 #gpuPoint[hidden]{display:none}
 #gpuPoint>b{color:var(--text);min-width:112px;font-variant-numeric:tabular-nums}
@@ -434,6 +434,7 @@ body.mini {grid-template-columns:72px 1fr}
 #gpuGraph .stock{stroke:#8d8aa3;stroke-width:2;stroke-dasharray:4 5}
 #gpuGraph .now{stroke:#2fd4ff;stroke-width:2.5}
 #gpuGraph .wish{stroke:#b36bff;stroke-width:3}
+#gpuGraph .ask{stroke:#d9b8ff;stroke-width:1}
 .gpuLegend{display:flex;flex-wrap:wrap;gap:6px 18px;margin:8px 0 6px;font-size:12px;color:var(--muted)}
 .gpuLegend span::before{content:"";display:inline-block;width:16px;height:3px;border-radius:3px;margin-right:7px;vertical-align:middle;background:#b36bff}
 .gpuLegend .stock::before{background:#8d8aa3}
