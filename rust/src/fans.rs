@@ -316,6 +316,15 @@ impl Fans {
         }
     }
 
+    /// Between two passes, for the readings over a game: the fans wait for the next pass. `chip`: that of the board too, unless it is busy.
+    pub fn look(&mut self, chip: bool) {
+        let _ = guarded(|| {
+            let chip = chip && !self.machine.chip_busy();
+            self.machine.update(chip);
+            Ok(())
+        });
+    }
+
     fn drive(&mut self) -> Res<()> {
         if self.stopped {
             self.release_all(); // a fan could not be released if the bus was taken at that moment
@@ -999,6 +1008,22 @@ mod tests {
             assert!((sent[0].unwrap() - interp(&curve, temp)).abs() < 8.0, "{temp} {sent:?}");
         }
         assert!((1000..60_000).contains(&writes), "{writes}");
+    }
+
+    #[test]
+    fn a_look_between_two_passes_only_reads() {
+        let pc = pc();
+        let mut fans = fans(&pc);
+        fans.apply_preset("balance").unwrap();
+        pass(&pc, &mut fans, Some(50.0), 2000);
+        let average = fans.average.0.len();
+        pc.borrow().temp.set(Some(95.0));
+        fans.look(true);
+        fans.look(false);
+        pc.borrow().busy.set(true);
+        fans.look(true);
+        assert_eq!(std::mem::take(&mut pc.borrow_mut().log), ["busy?", "update true", "update false", "busy?", "update false"]);
+        assert_eq!((fans.average.0.len(), fans.cpu_temp()), (average, Some(50.0)));
     }
 
     /// Every call of the machine fails in turn, once, a few times or for good, by an error or a panic. The fans end released, as soon as the

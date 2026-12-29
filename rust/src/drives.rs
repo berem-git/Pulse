@@ -24,13 +24,6 @@ fn control(disk: &Disk, code: u32, input: &[u8], output: &mut [u8]) -> Option<us
     Some(length as usize)
 }
 
-/// IOCTL_DISK_PERFORMANCE: bytes read, bytes written, idle time and the time of the sample (both in 100 ns).
-pub(crate) fn counters(number: u32) -> Option<[i64; 4]> {
-    let mut data = [0u8; 88];
-    let length = control(&open(number)?, 0x70020, &[], &mut data)?;
-    (length >= 64).then(|| [0, 8, 32, 56].map(|at| i64::from_le_bytes(data[at..at + 8].try_into().unwrap())))
-}
-
 /// STORAGE_PROPERTY_QUERY + STORAGE_PROTOCOL_SPECIFIC_DATA: the 512 bytes of the SMART log page 02 of an NVMe drive.
 pub(crate) fn smart(number: u32) -> Option<[u8; 512]> {
     let disk = open(number)?;

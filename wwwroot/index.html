@@ -627,13 +627,30 @@
   <section id="systemInfo" class="utility">
     <header class="page"><h1>Мониторинг</h1></header>
     <div class="monitorBar">
-      <div class="seg" id="monitorViews"><button class="on" data-view="Обзор" aria-pressed="true">Обзор</button><button data-view="Процессор" aria-pressed="false">Процессор</button><button data-view="Видеокарта" aria-pressed="false">Видеокарта</button><button data-view="Память" aria-pressed="false">Память</button><button data-view="Плата" aria-pressed="false">Плата</button></div>
-      <label for="monitorFeed">Передавать в RivaTuner <button class="switch" role="switch" id="monitorFeed" aria-checked="false"></button></label>
+      <div class="seg" id="monitorViews"><button class="on" data-view="Обзор" aria-pressed="true">Обзор</button><button data-view="Процессор" aria-pressed="false">Процессор</button><button data-view="Видеокарта" aria-pressed="false">Видеокарта</button><button data-view="Память" aria-pressed="false">Память</button><button data-view="Плата" aria-pressed="false">Плата</button><button data-view="В играх" aria-pressed="false">В играх</button></div>
       <button class="ghost" id="monitorReset">Сбросить мин / макс</button>
-      <small id="monitorStatus" role="status"></small>
     </div>
     <details class="card" id="monitorCharts" open hidden><summary><b>Графики</b><small>Последние 10 минут. Нажмите на плитку процессора или видеокарты, чтобы показать или убрать её график. Пунктир — Pulse был в трее и эти датчики не читал.</small></summary><div class="chartGrid"></div></details>
     <div id="monitorData">Чтение датчиков…</div>
+    <div id="gameOverlay" hidden>
+      <div class="card entries">
+        <div class="toolRow"><div><b id="overlayTitle">Показывать мониторинг поверх игры</b><small>Рисует сам Pulse: RivaTuner, Afterburner и HWiNFO не нужны. В игру Pulse не вмешивается, поэтому в старом исключительном полноэкранном режиме показания не видны: выберите в игре «окно без рамки».</small></div><button class="switch" role="switch" id="overlayOn" aria-labelledby="overlayTitle"></button></div>
+        <div class="toolRow"><div><b>Клавиша</b><small>Прячет и возвращает показания. Pulse слушает её, только пока открыта игра.</small></div><button class="ghost" id="overlayKey"></button></div>
+        <div class="toolRow"><div><b>Место на экране</b></div><div class="seg" id="overlayCorner"><button>Слева вверху</button><button>Справа вверху</button><button>Слева внизу</button><button>Справа внизу</button></div></div>
+        <div class="toolRow"><div><b>Размер и фон</b>
+          <label class="gpuLine railLine">Размер<input type="range" id="overlaySize" min="50" max="200" step="5"><b></b></label>
+          <label class="gpuLine railLine">Затемнение фона<input type="range" id="overlayShade" min="0" max="100" step="5"><b></b></label></div></div>
+      </div>
+      <p class="diskNote" id="overlayStatus" role="status"></p>
+      <div class="overlayMaker">
+        <div class="card entries">
+          <div class="toolRow"><div><b>Что показывать</b><small>Одна строка здесь — одна строка в игре: название и до трёх показаний. Порядок меняется за точки слева, выключатель прячет строку.</small></div><button class="ghost" id="overlayStandard"></button></div>
+          <div id="overlayRows"></div>
+          <div class="overlayAdd" id="overlayAdd"><span>Добавить:</span><button class="ghost" data-kind="values">Показания</button><button class="ghost" data-kind="threads">Загрузка потоков</button><button class="ghost" data-kind="graph">График кадров</button><button class="ghost" data-kind="gap">Пустая строка</button></div>
+        </div>
+        <div class="card" id="overlayPreview"><b>Так будет в игре</b><div><img id="overlayPicture" alt="Показания, как они выглядят в игре" hidden><span>Читаю датчики…</span></div><small>Датчики настоящие, FPS и график кадров — пример.</small></div>
+      </div>
+    </div>
   </section>
   <section id="tweaks" class="utility">
     <header class="page"><div><h1>Настройки Windows</h1><p>Реклама, конфиденциальность, Проводник, «Пуск» и скорость. Pulse запоминает исходные значения.</p></div>
@@ -717,7 +734,7 @@
     <div class="card entries">
       <div class="toolRow"><div><b id="autorunTitle">Запускать вместе с Windows</b><small>Pulse стартует свёрнутой в трей при входе в Windows.</small></div><button class="switch" role="switch" id="autorun" aria-labelledby="autorunTitle"></button></div>
       <div class="toolRow" id="darkLockRow"><div><b id="darkLockTitle">Гасить подсветку и экран AIO при блокировке</b><small>При блокировке ПК (Win+L) и переходе в сон.</small></div><button class="switch" role="switch" id="darkLock" aria-labelledby="darkLockTitle"></button></div>
-      <div class="toolRow"><div><b id="alertsTitle">Предупреждать о неполадках железа</b><small>Уведомление у часов и звук, если остановилась помпа или кулер, процессор нагрелся до 95 °C или Windows записала ошибку железа (WHEA). Видеокарта — от 85 °C, пока открыто окно Pulse или в игре работает оверлей RivaTuner. При включении придёт пробное уведомление.</small></div><button class="switch" role="switch" id="alerts" aria-labelledby="alertsTitle"></button></div>
+      <div class="toolRow"><div><b id="alertsTitle">Предупреждать о неполадках железа</b><small>Уведомление у часов и звук, если остановилась помпа или кулер, процессор нагрелся до 95 °C или Windows записала ошибку железа (WHEA). Видеокарта — от 85 °C, пока открыто окно Pulse или его показания видны в игре. При включении придёт пробное уведомление.</small></div><button class="switch" role="switch" id="alerts" aria-labelledby="alertsTitle"></button></div>
     </div>
     <div class="card entries">
       <div class="toolRow"><div><b>Копия настроек</b><small>Профили, кривые, подсветка и картинки экрана — в один файл.</small></div><button class="ghost" id="bkSave">Сохранить…</button><button class="ghost" id="bkLoad">Восстановить…</button></div>
@@ -1632,6 +1649,7 @@ if (!window.chrome?.webview) {
 <script src="gpu.js"></script>
 <script src="limits.js"></script>
 <script src="ram.js"></script>
+<script src="overlay.js"></script>
 <script src="updates.js"></script>
 <script>post({ type: "ready" });</script>
 </body>

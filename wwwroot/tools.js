@@ -94,7 +94,7 @@
   const askMonitor=()=>post({type:"monitor",view:monitorView,charts:chartsCard.open?picked():[]});
   const monitorHost=$("#monitorData");
   // Graphs of the last ten minutes, for the rows picked by a click on their tiles. Pulse keeps the past of every reading it takes for this page
-  // or for RivaTuner and sends it for these rows only. A row is known as "title of its device|its own title". Nothing picked yet: the two main temperatures.
+  // or for a game and sends it for these rows only. A row is known as "title of its device|its own title". Nothing picked yet: the two main temperatures.
   const SPAN=600,chartsCard=$("#monitorCharts"),chartGrid=chartsCard.querySelector(".chartGrid"),charts=new Map();
   let charted=JSON.parse(localStorage.getItem("monitorCharts")||"null");
   const picked=()=>charted||(lastMonitor?.groups||[]).filter(g=>/^(Процессор|Видеокарта) · /.test(g.title)&&g.rows.some(r=>r.title==="Температура")).map(g=>g.title+"|Температура");
@@ -211,9 +211,9 @@
   const shortNames={"Мощность только ядер":"Мощность ядер","Напряжение ядра":"Напряжение","Заполнение видеопамяти":"Заполнение","Контроллер памяти (VDD2)":"VDD2","Напряжение ядер (Vcore)":"Vcore","Напряжение ядер (Vcore), примерно":"Vcore, примерно"};
   // Set in the BIOS: they do not move, so a minimum and a maximum would only repeat them.
   const fixedRows=["Лимит PL1","Лимит PL2","Лимит тока (IccMax)","Офсет ядер"];
-  // Not shown at the user's wish; RivaTuner still gets them.
+  // Not shown at the user's wish.
   const hiddenRows=["Самый занятый поток","Самое горячее ядро","Офсет кольца","Офсет L2 E-ядер","Офсет SA","AC Load Line","DC Load Line"];
-  // The lists worth showing; the other per-core readings go to RivaTuner only.
+  // The lists worth showing.
   const shownFolds=["Частота по ядрам","Причины сброса частоты"];
   const number=text=>text.replace(/ \D+$/,""),range=r=>r.min===r.max?r.max:number(r.min)+" – "+r.max;
   let monitorView="Обзор",lastMonitor;
@@ -323,10 +323,7 @@
   }
   function renderMonitor(m){
     lastMonitor=m;
-    const toggle=$("#monitorFeed"),status=$("#monitorStatus");
-    toggle.classList.toggle("on",m.on);toggle.setAttribute("aria-checked",String(m.on));
-    if(status.textContent!==m.status)status.textContent=m.status;
-    status.className=m.sharing?"live":m.on?"wait":"";
+    if(monitorView==="В играх"){if(m.overlay)showOverlay(m.overlay);return}
     if(!m.groups.length){monitorHost.textContent="Чтение датчиков…";return}
     const devices=devicesOf(m.groups);
     const shown=devices.filter(d=>d.view===monitorView),fresh=node("div");
@@ -353,6 +350,10 @@
   }
   function showMonitor(view){
     monitorView=view;
+    // «В играх» has settings instead of readings, overlay.js fills it.
+    const games=view==="В играх";
+    $("#gameOverlay").hidden=!games;monitorHost.hidden=$("#monitorReset").hidden=games;
+    if(games)chartsCard.hidden=true;
     for(const b of $("#monitorViews").children){b.classList.toggle("on",b.dataset.view===view);b.setAttribute("aria-pressed",String(b.dataset.view===view))}
     if(lastMonitor)renderMonitor(lastMonitor);
     justOpened=true;askMonitor();
@@ -365,11 +366,6 @@
   };
   monitorHost.onkeydown=e=>{if(e.target.dataset.key&&(e.key==="Enter"||e.key===" ")){e.preventDefault();toggleChart(e.target.dataset.key)}};
   monitorHost.addEventListener("toggle",e=>{if(e.target.isConnected)openFolds[e.target.open?"add":"delete"](e.target.dataset.group)},true);
-  $("#monitorFeed").onclick=e=>{
-    const on=!e.currentTarget.classList.contains("on");
-    e.currentTarget.classList.toggle("on",on);e.currentTarget.setAttribute("aria-checked",String(on));
-    post({type:"monitorFeed",on});
-  };
   $("#monitorReset").onclick=()=>post({type:"monitorReset"});
   document.addEventListener("visibilitychange",watchSystem);
   document.querySelectorAll("nav button").forEach(b=>b.addEventListener("click",watchSystem));

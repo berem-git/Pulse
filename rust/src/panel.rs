@@ -7,6 +7,7 @@ use std::path::Path;
 use std::ptr::{null, null_mut};
 use std::result::Result::Ok; // not the status of GDI+
 use std::sync::{Arc, Mutex, PoisonError};
+use windows::Win32::Foundation::RECT;
 use windows::Win32::Graphics::GdiPlus::*;
 use windows::Win32::System::Com::{STREAM_SEEK_END, STREAM_SEEK_SET};
 use windows::Win32::UI::Shell::SHCreateMemStream;
@@ -15,6 +16,7 @@ use windows::core::{GUID, HSTRING, w};
 const WIDTH: i32 = 320;
 const HEIGHT: i32 = 240;
 const JPEG: GUID = GUID::from_u128(0x557cf401_1a04_11d3_9a73_0000f81ef32e);
+const PNG: GUID = GUID::from_u128(0x557cf406_1a04_11d3_9a73_0000f81ef32e);
 const QUALITY: GUID = GUID::from_u128(0x1d5be4b5_fa4a_452d_9cdd_5db35105e7eb);
 const RGB24: i32 = 0x21808;
 const ARGB32: i32 = 0x26200A;
@@ -27,7 +29,7 @@ const MONTHS: [&str; 12] = ["января", "февраля", "марта", "а�
 /// Each struct owns one GDI+ object.
 macro_rules! owners {
     ($($name:ident $kind:ident $free:ident;)*) => { $(
-        struct $name(*mut $kind);
+        pub(crate) struct $name(pub(crate) *mut $kind);
         impl Drop for $name {
             fn drop(&mut self) {
                 unsafe { $free(self.0.cast()) };
@@ -51,7 +53,7 @@ owners! {
 unsafe impl Send for Bitmap {}
 
 /// The texts of System.Drawing.
-fn check(status: Status) -> Res<()> {
+pub(crate) fn check(status: Status) -> Res<()> {
     match status.0 {
         0 => Ok(()),
         2 => Err("Parameter is not valid.".into()),
@@ -60,13 +62,13 @@ fn check(status: Status) -> Res<()> {
     }
 }
 
-fn made<T>(create: impl FnOnce(*mut *mut T) -> Status) -> Res<*mut T> {
+pub(crate) fn made<T>(create: impl FnOnce(*mut *mut T) -> Status) -> Res<*mut T> {
     let mut object = null_mut();
     check(create(&mut object))?;
     Ok(object)
 }
 
-fn argb(alpha: i32, rgb: u32) -> u32 {
+pub(crate) fn argb(alpha: i32, rgb: u32) -> u32 {
     (alpha as u32) << 24 | rgb
 }
 
@@ -74,6 +76,17 @@ impl Bitmap {
     fn new(width: i32, height: i32, format: i32) -> Res<Self> {
         gdi_start();
         Ok(Self(made(|b| unsafe { GdipCreateBitmapFromScan0(width, height, 0, format, None, b) })?.cast()))
+    }
+
+    /// Over the pixels of someone else, who must outlive it: transparent ones, as a layered window wants them. Null: its own.
+    pub(crate) fn over(width: i32, height: i32, bits: *mut u8) -> Res<Self> {
+        gdi_start();
+        let bits = (!bits.is_null()).then_some(bits.cast_const());
+        Ok(Self(made(|b| unsafe { GdipCreateBitmapFromScan0(width, height, width * 4, PREMULTIPLIED32, bits, b) })?.cast()))
+    }
+
+    pub(crate) fn png(&self) -> Res<Vec<u8>> {
+        self.saved(&PNG, null())
     }
 
     /// Validation decodes the picture once, else every drawing would.
@@ -114,7 +127,7 @@ impl Bitmap {
     }
 
     /// The result must go before the picture does.
-    fn graphics(&self) -> Res<Graphics> {
+    pub(crate) fn graphics(&self) -> Res<Graphics> {
         Ok(Graphics(made(|g| unsafe { GdipGetImageGraphicsContext(self.0, g) })?))
     }
 
@@ -123,10 +136,14 @@ impl Bitmap {
     }
 
     fn jpeg(&self, options: *const EncoderParameters) -> Res<Vec<u8>> {
+        self.saved(&JPEG, options)
+    }
+
+    fn saved(&self, format: &GUID, options: *const EncoderParameters) -> Res<Vec<u8>> {
         let text = |e: windows::core::Error| e.message();
         unsafe {
             let stream = SHCreateMemStream(None).ok_or("Out of memory.")?;
-            check(GdipSaveImageToStream(self.0, &stream, &JPEG, options))?;
+            check(GdipSaveImageToStream(self.0, &stream, format, options))?;
             let mut length = 0;
             stream.Seek(0, STREAM_SEEK_END, Some(&mut length)).map_err(text)?;
             stream.Seek(0, STREAM_SEEK_SET, None).map_err(text)?;
@@ -138,7 +155,7 @@ impl Bitmap {
 }
 
 impl Brush {
-    fn new(color: u32) -> Res<Self> {
+    pub(crate) fn new(color: u32) -> Res<Self> {
         Ok(Self(made(|b| unsafe { GdipCreateSolidFill(color, b) })?))
     }
 
@@ -148,21 +165,30 @@ impl Brush {
 }
 
 impl Pen {
-    fn new(color: u32, width: f32) -> Res<Self> {
+    pub(crate) fn new(color: u32, width: f32) -> Res<Self> {
         Ok(Self(made(|p| unsafe { GdipCreatePen1(color, width, UnitWorld, p) })?))
     }
 }
 
 impl Graphics {
-    fn clear(&self, color: u32) -> Res<()> {
+    pub(crate) fn clear(&self, color: u32) -> Res<()> {
         check(unsafe { GdipGraphicsClear(self.0, color) })
+    }
+
+    /// Nothing is drawn outside of `place` until `unclip`.
+    pub(crate) fn clip(&self, place: RECT) -> Res<()> {
+        check(unsafe { GdipSetClipRectI(self.0, place.left, place.top, place.right - place.left, place.bottom - place.top, CombineModeReplace) })
+    }
+
+    pub(crate) fn unclip(&self) -> Res<()> {
+        check(unsafe { GdipResetClip(self.0) })
     }
 
     fn sharp(&self) -> Res<()> {
         check(unsafe { GdipSetInterpolationMode(self.0, InterpolationModeHighQualityBicubic) })
     }
 
-    fn text_hint(&self) -> Res<()> {
+    pub(crate) fn text_hint(&self) -> Res<()> {
         check(unsafe { GdipSetTextRenderingHint(self.0, TextRenderingHintAntiAliasGridFit) })
     }
 
@@ -192,7 +218,7 @@ impl Graphics {
         self.part(image, [0, 0, WIDTH, HEIGHT], [0, 0, WIDTH, HEIGHT], attributes.0)
     }
 
-    fn rectangle(&self, brush: &Brush, x: f32, y: f32, width: f32, height: f32) -> Res<()> {
+    pub(crate) fn rectangle(&self, brush: &Brush, x: f32, y: f32, width: f32, height: f32) -> Res<()> {
         check(unsafe { GdipFillRectangle(self.0, brush.0.cast(), x, y, width, height) })
     }
 

@@ -1,6 +1,7 @@
 //! config.json next to the exe, and the copy of the settings with the screen library in one zip.
 use crate::fans::FanRule;
 use crate::limits;
+use crate::overlay;
 use crate::removal::system_directory;
 use crate::ryzen;
 use crate::screen::Layout;
@@ -46,8 +47,6 @@ pub struct Config {
     pub weather_rgb: bool,
     pub rgb_base: Option<String>, // base64: the board report of the user's own look (zones may differ), put back after a temporary one
     #[serde(default = "yes")]
-    pub rtss_feed: bool, // share the readings with RivaTuner
-    #[serde(default = "yes")]
     pub alerts: bool, // warn near the clock about a fan that stood still, heat and hardware errors
     pub updates_folder: Option<String>, // where BIOS files and drivers are downloaded to
     #[serde(default, deserialize_with = "or_default")]
@@ -56,6 +55,8 @@ pub struct Config {
     pub cpu: limits::Settings,
     #[serde(default, deserialize_with = "or_default")]
     pub ryzen: ryzen::Settings,
+    #[serde(default, deserialize_with = "or_default")]
+    pub overlay: overlay::Settings, // the readings over a game
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -253,7 +254,7 @@ mod tests {
     #[test]
     fn settings_of_the_old_version() {
         let config = Config::parse(OLD).unwrap();
-        assert!(config.interval_ms == 1500 && config.fans[0].curve == "0:75" && config.autostart && config.dark_when_locked && config.rtss_feed && !config.weather_rgb);
+        assert!(config.interval_ms == 1500 && config.fans[0].curve == "0:75" && config.autostart && config.dark_when_locked && !config.weather_rgb);
         assert!(config.profiles.is_empty() && config.rgb.as_ref().unwrap().zone == "all" && config.temp_color.max == 85);
         assert!(config.lcd_items[0].name == "Кот" && config.lcd_items[0].speed == 0.5 && !config.lcd_items[1].bounce && config.lcd_items[1].speed == 1.0);
         let folder = std::env::temp_dir().join(format!("PulseSettingsTest-{}", std::process::id()));

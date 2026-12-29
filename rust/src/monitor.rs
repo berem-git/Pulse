@@ -1,27 +1,14 @@
-//! The readings of the «Мониторинг» tab, shared with RivaTuner in the layout and under the names HWiNFO uses,
-//! so an overlay made for HWiNFO keeps working without it.
+//! The readings of the «Мониторинг» tab and of the overlay in games (overlay.rs).
 use crate::cards::rail_step;
 use crate::disk::Res;
 use crate::number::decimal;
 use crate::pawnio::{Driver, Get, MailboxLock, Registers};
-use crate::shared::{Hardware, Sensor, running, ticks};
+use crate::shared::{Hardware, Sensor, ticks};
 use crate::whea::Errors;
-use crate::{drives, pcinfo};
 use serde_json::{Value, json};
-use std::collections::{BTreeMap, VecDeque};
-use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+use std::collections::VecDeque;
 use std::sync::{Mutex, MutexGuard, TryLockError};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
-use windows::Win32::Foundation::{ERROR_ACCESS_DENIED, HANDLE, INVALID_HANDLE_VALUE};
-use windows::Win32::System::Memory::*;
-use windows::Win32::System::SystemInformation::GetTickCount;
-use windows::Win32::System::Threading::{MUTEX_MODIFY_STATE, OpenMutexW, SYNCHRONIZATION_ACCESS_RIGHTS, SYNCHRONIZATION_SYNCHRONIZE};
-use windows::core::{HSTRING, w};
-
-// HWiNFO reading types.
-/// The shared memory of HWiNFO.
-const MAP: &str = r"Global\HWiNFO_SENS_SM2";
-
+// Kinds of readings.
 const TEMP: u32 = 1;
 const VOLT: u32 = 2;
 const FAN_RPM: u32 = 3;
@@ -35,22 +22,21 @@ pub const CPU: u64 = 1;
 pub const BOARD: u64 = 2;
 pub const MEMORY: u64 = 4;
 pub const GPU: u64 = 8;
-pub const DISKS: u64 = 16;
-pub const ALL: u64 = 31;
+pub const ALL: u64 = 15;
 const PAST: u32 = 600; // seconds a graph of the page goes back
 
-/// What a page of «Мониторинг» shows: the drives are for RivaTuner only. Vcore and VDD2 of the memory controller are measured by the board.
+/// What a page of «Мониторинг» shows. Vcore and VDD2 of the memory controller are measured by the board.
 pub fn parts_of(page: &str) -> u64 {
     match page {
         "Процессор" => CPU | BOARD,
         "Видеокарта" => GPU,
         "Память" => MEMORY | BOARD,
         "Плата" => BOARD,
-        _ => ALL & !DISKS,
+        _ => ALL,
     }
 }
 
-/// `label` is for RivaTuner, `title` for the page.
+/// `label` is the name HWiNFO has for it, the overlay in games finds it by that; `title` is for the page.
 struct Reading {
     kind: u32,
     label: String,
@@ -60,15 +46,13 @@ struct Reading {
     value: f64,
     min: f64,
     max: f64,
-    sum: f64,
-    count: u32,
     pass: u64,
     past: VecDeque<(u32, f32)>, // the second and the value then: the last ten minutes, for the graph on the page
 }
 
 struct Device {
     name: String,
-    instance: i32, // RivaTuner looks readings up by this number, the type and the label
+    instance: i32, // two cards may have one name
     title: String,
     pass: u64, // the last one it was read in
     readings: Vec<Reading>,
@@ -82,11 +66,11 @@ impl Device {
     fn set_folded(&mut self, kind: u32, label: &str, unit: &'static str, value: Option<f64>, title: &str, fold: Option<&'static str>) {
         let Some(v) = value.filter(|v| v.is_finite()) else { return };
         let at = self.readings.iter().position(|r| r.kind == kind && r.label == label).unwrap_or_else(|| {
-            self.readings.push(Reading { kind, label: label.into(), unit, title: title.into(), fold, value: v, min: v, max: v, sum: 0.0, count: 0, pass: 0, past: VecDeque::new() });
+            self.readings.push(Reading { kind, label: label.into(), unit, title: title.into(), fold, value: v, min: v, max: v, pass: 0, past: VecDeque::new() });
             self.readings.len() - 1
         });
         let r = &mut self.readings[at];
-        (r.value, r.min, r.max, r.sum, r.count, r.pass) = (v, r.min.min(v), r.max.max(v), r.sum + v, r.count + 1, self.pass);
+        (r.value, r.min, r.max, r.pass) = (v, r.min.min(v), r.max.max(v), self.pass);
     }
 }
 
@@ -113,25 +97,21 @@ type Fixed = (u32, &'static str, &'static str, &'static str, Option<f64>);
 struct State {
     devices: Vec<Device>,
     pass: u64,
-    map: Option<OwnedHandle>,
-    status: &'static str,
     registers: Registers,
     loaded: bool, // the modules above, tried once per start
     fixed_cpu: Option<Vec<Fixed>>,
     nvidia_bus: Option<Option<u8>>, // Some(None): no card the module can read
-    disks: Option<Vec<(u32, String)>>,
-    counters: BTreeMap<u32, [i64; 4]>,
-    smart_at: Option<Instant>,
     errors: Option<Errors>,
     remembered: Option<i64>, // the last pass that went into the graphs, ms
+    threads: Vec<f32>, // load of every logical processor, %
 }
 
 impl State {
-    const NEW: State = State { devices: vec![], pass: 0, map: None, status: "", registers: Registers::NONE, loaded: false, fixed_cpu: None,
-        nvidia_bus: None, disks: None, counters: BTreeMap::new(), smart_at: None, errors: None, remembered: None };
+    const NEW: State = State { devices: vec![], pass: 0, registers: Registers::NONE, loaded: false, fixed_cpu: None,
+        nvidia_bus: None, errors: None, remembered: None, threads: vec![] };
 
     /// One pass over sensors that are already updated, plus what the library does not read. Not on the UI thread.
-    fn collect(&mut self, hardware: &[&Hardware], parts: u64, publish: bool, map_name: &str) {
+    fn collect(&mut self, hardware: &[&Hardware], parts: u64) {
         if !self.loaded {
             (self.registers, self.loaded) = (Registers::load(), true);
         }
@@ -152,14 +132,9 @@ impl State {
         if parts & MEMORY != 0 {
             self.timings();
         }
-        if parts & DISKS != 0 {
-            self.disks();
-        }
         if parts & CPU != 0 {
             self.errors();
         }
-        self.frames();
-        self.publish(publish, map_name);
     }
 
     /// Keeps the readings of this pass for the graphs: a point in two seconds at most, whatever the pace of the fan loop.
@@ -184,15 +159,28 @@ impl State {
             .filter(|r| r.label == "GPU Temperature" && r.pass == self.pass).map(|r| r.value).reduce(f64::max)
     }
 
+    fn find(&self, wanted: &[(&str, &str)]) -> Found {
+        let of = |start: &str| self.devices.iter().filter(move |d| d.title.starts_with(start)).collect::<Vec<_>>();
+        let name = |start| of(start).first().and_then(|d| d.title.split_once(" · ")).map(|title| title.1.to_string()).unwrap_or_default();
+        let value = |d: &Device, label: &str| d.readings.iter().find(|r| self.pass - r.pass <= 20 && label.split('|').any(|label| fits(label, &r.label))).map(|r| r.value);
+        Found {
+            values: wanted.iter().map(|&(start, label)| match start {
+                MODULES => of(start).into_iter().filter_map(|d| value(d, label)).reduce(f64::max),
+                _ => of(start).first().and_then(|d| value(d, label)),
+            }).collect(),
+            threads: self.threads.clone(), cpu: name("Процессор"), card: name("Видеокарта"),
+        }
+    }
+
     /// `charts`: the rows the page draws a graph of, each as "title of the device|title of the row". They come with their past:
     /// pairs of seconds before `now` (ms) and the value.
     fn snapshot(&self, charts: &Value, now: i64) -> Value {
         let second = now / 1000;
         // Cores have the same titles in several folded lists: no graphs of those.
         let charted = |d: &Device, r: &Reading| r.fold.is_none() && charts.as_array().is_some_and(|charts| charts.contains(&format!("{}|{}", d.title, r.title).into()));
-        const ORDER: [&str; 7] = ["Процессор", "Оперативная память", "Планка", "Видеокарта", "Материнская плата", "SSD", "Ошибки Windows"];
+        const ORDER: [&str; 6] = ["Процессор", "Оперативная память", "Планка", "Видеокарта", "Материнская плата", "Ошибки Windows"];
         let fresh = |r: &Reading| self.pass - r.pass <= 20;
-        let mut devices: Vec<_> = self.devices.iter().filter(|d| d.name != FRAMES_DEVICE).collect();
+        let mut devices: Vec<_> = self.devices.iter().collect();
         devices.sort_by_key(|d| ORDER.iter().position(|&kind| d.title.split(" · ").next() == Some(kind)));
         devices.iter().map(|d| {
             let mut folds: Vec<&str> = vec![];
@@ -228,6 +216,9 @@ impl State {
         let registers = &self.registers;
         let d = device(&mut self.devices, self.pass, &format!("CPU [#0]: {}", h.name), 0, format!("Процессор · {}", h.name));
         let performance = h.sensors.iter().filter(|s| s.kind == "Clock" && s.name.starts_with("P-Core")).count() as i32;
+        let mut threads: Vec<_> = h.sensors.iter().filter(|s| s.kind == "Load" && s.index > 1).collect(); // 0 and 1: all of them and the busiest
+        threads.sort_by_key(|s| s.index);
+        self.threads = threads.iter().map(|s| s.value.unwrap_or_default()).collect();
         let highest = |kind: &str, wanted: &dyn Fn(&str) -> bool| {
             h.sensors.iter().filter(|s| s.kind == kind && wanted(&s.name)).filter_map(value).reduce(f64::max)
         };
@@ -389,36 +380,6 @@ impl State {
         }
     }
 
-    // ---------- drives ----------
-
-    fn disks(&mut self) {
-        // Slow values: do not keep waking an idle drive.
-        let smart = self.smart_at.is_none_or(|at| at.elapsed() >= Duration::from_secs(30));
-        if smart {
-            self.smart_at = Some(Instant::now());
-        }
-        // At logon Windows may not answer yet.
-        if smart && self.disks.as_ref().is_none_or(Vec::is_empty) {
-            self.disks = Some(pcinfo::disks());
-        }
-        for (i, (number, model)) in self.disks.iter().flatten().enumerate() {
-            let d = device(&mut self.devices, self.pass, &format!("S.M.A.R.T.: {model}"), i as i32, format!("SSD · {model}"));
-            if smart && let Some(log) = drives::smart(*number) {
-                d.set(TEMP, "Drive Temperature", "°C", Some(u16::from_le_bytes([log[1], log[2]]) as f64 - 273.0), "Температура");
-                d.set(USAGE, "Drive Remaining Life", "%", Some(100u8.saturating_sub(log[5]) as f64), "Остаток ресурса");
-                d.set(OTHER, "Total Host Writes", "GB", Some(u64::from_le_bytes(log[48..56].try_into().unwrap()) as f64 * 512000.0 / 1e9), "Записано");
-            }
-            let Some(now) = drives::counters(*number) else { continue };
-            if let Some(last) = self.counters.insert(*number, now) && now[3] > last[3] {
-                let change = |i: usize| (now[i] - last[i]) as f64;
-                let seconds = change(3) / 1e7;
-                d.set(OTHER, "Read Rate", "MB/s", Some(change(0) / 1e6 / seconds), "Чтение");
-                d.set(OTHER, "Write Rate", "MB/s", Some(change(1) / 1e6 / seconds), "Запись");
-                d.set(USAGE, "Total Activity", "%", Some((100.0 - change(2) / 1e5 / seconds).clamp(0.0, 100.0)), "Активность");
-            }
-        }
-    }
-
     fn errors(&mut self) {
         self.errors = self.errors.take().or_else(Errors::since_boot);
         let count = self.errors.as_mut().and_then(Errors::count);
@@ -427,29 +388,6 @@ impl State {
         }
         let d = device(&mut self.devices, self.pass, "Windows Hardware Errors (WHEA)", 0, "Ошибки Windows".into());
         d.set(OTHER, "Total Errors", "", count.map(f64::from), "Всего ошибок");
-    }
-
-    fn frames(&mut self) {
-        let Some([average, low1, low01]) = rtss_frames().and_then(|times| lows(&times)) else { return };
-        let d = device(&mut self.devices, self.pass, FRAMES_DEVICE, 0, "Кадры".into());
-        d.set(OTHER, "Framerate Presented (avg)", "FPS", Some(average), "");
-        d.set(OTHER, "Framerate Presented (1% low)", "FPS", Some(low1), "");
-        d.set(OTHER, "Framerate Presented (0.1% low)", "FPS", Some(low01), "");
-    }
-
-    // ---------- shared memory ----------
-
-    fn publish(&mut self, enabled: bool, map_name: &str) {
-        if !enabled {
-            (self.map, self.status) = (None, "Передача выключена");
-        } else if hwinfo_runs() {
-            (self.map, self.status) = (None, "Сейчас данные даёт HWiNFO. Закройте его, и передавать начнёт Pulse.");
-        } else {
-            let time = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |t| t.as_secs());
-            // Not ours to write, or too small: try again on the next pass.
-            self.map = self.map.take().or_else(|| section(map_name)).filter(|map| write(map, &layout(&self.devices, time)));
-            self.status = if self.map.is_some() { "Данные передаются в RivaTuner" } else { "Общая память занята другой программой" };
-        }
     }
 }
 
@@ -487,8 +425,6 @@ fn text(r: &Reading, v: f64) -> String {
         (USAGE, _) => (v, 0, 1, " %"),
         (_, "mOhm") => (v, 2, 2, " мОм"),
         (_, "MB") => (v / 1024.0, 1, 1, " ГБ"),
-        (_, "GB") => (v / 1000.0, 2, 2, " ТБ"),
-        (_, "MB/s") => (v, 1, 1, " МБ/с"),
         _ => (v, 0, 2, ""),
     };
     decimal(value, least, most) + unit
@@ -659,66 +595,8 @@ const GPU_NAMES: [(&str, &str, u32, &str, &str, &str); 10] = [
     ("SmallData", "GPU Memory Used", OTHER, "GPU Memory Allocated", "MB", "Занято видеопамяти"),
 ];
 
-// ---------- frame rate: RivaTuner measures it itself, HWiNFO only added the average and the lows ----------
-
-const FRAMES_DEVICE: &str = "PresentMon"; // not shown on the page
-
-/// Unmapped on drop. The number is how many bytes from its start may be touched.
-struct View(MEMORY_MAPPED_VIEW_ADDRESS, usize);
-
-impl View {
-    /// At least `size` bytes, 0: the whole section.
-    fn open(map: &OwnedHandle, access: FILE_MAP, size: usize) -> Option<View> {
-        let view = unsafe { MapViewOfFile(HANDLE(map.as_raw_handle()), access, 0, 0, size) };
-        let mut view = (!view.Value.is_null()).then_some(View(view, 0))?;
-        let mut region = MEMORY_BASIC_INFORMATION::default();
-        // Any program can create a section with our name, and touching pages that are only reserved ends the process.
-        let known = unsafe { VirtualQuery(Some(view.0.Value), &mut region, size_of_val(&region)) } != 0;
-        view.1 = region.RegionSize;
-        (known && region.State == MEM_COMMIT && view.1 >= size).then_some(view)
-    }
-}
-
-impl Drop for View {
-    fn drop(&mut self) {
-        let _ = unsafe { UnmapViewOfFile(self.0) };
-    }
-}
-
-/// The program RivaTuner is drawing over right now: its last frame times in µs, or None when there is none.
-fn rtss_frames() -> Option<Vec<i32>> {
-    const FRAME_TIMES: usize = 924; // RTSS_SHARED_MEMORY_APP_ENTRY.dwStatFrameTimeBuf
-    const FRAME_COUNT: usize = 1024;
-    let map = unsafe { OwnedHandle::from_raw_handle(OpenFileMappingW(FILE_MAP_READ.0, false, w!("RTSSSharedMemoryV2")).ok()?.0) };
-    let view = View::open(&map, FILE_MAP_READ, 0)?;
-    // Every `at` is inside the view: the header is in its first page, the table is checked below.
-    let int = |at: usize| unsafe { view.0.Value.byte_add(at).cast::<u32>().read_unaligned() };
-    // 'RTSS'; 2.16 added the foreground program.
-    if int(0) != 0x5254_5353 || int(4) < 0x20010 {
-        return None;
-    }
-    let [size, start, count] = [8, 12, 16].map(|at| int(at) as usize);
-    let foreground = int(72);
-    if size < FRAME_TIMES + 4 * FRAME_COUNT || size.max(start) > i32::MAX as usize || count > 4096 || start + size * count > view.1 {
-        return None;
-    }
-    let mut found = None;
-    for at in (0..count).map(|i| start + i * size) {
-        let process = int(at);
-        if process == 0 || int(at + 276) == 0 || unsafe { GetTickCount() }.wrapping_sub(int(at + 272)) > 3000 {
-            continue;
-        }
-        found = Some(at);
-        if process == foreground {
-            break;
-        }
-    }
-    let times = found? + FRAME_TIMES;
-    Some((0..FRAME_COUNT).map(|i| int(times + i * 4) as i32).collect())
-}
-
 /// Average and the mean of the slowest 1 % and 0.1 % of frames, in FPS.
-fn lows(times: &[i32]) -> Option<[f64; 3]> {
+pub(crate) fn lows(times: &[i32]) -> Option<[f64; 3]> {
     let mut frames: Vec<i64> = times.iter().filter(|&&t| t > 0 && t < 10_000_000).map(|&t| t as i64).collect(); // the buffer holds rare garbage
     if frames.len() < 100 {
         return None;
@@ -731,78 +609,10 @@ fn lows(times: &[i32]) -> Option<[f64; 3]> {
     }))
 }
 
-/// The process is there seconds before the mutex: the memory has to be free by the time HWiNFO creates its own.
-fn hwinfo_runs() -> bool {
-    let rights = SYNCHRONIZATION_ACCESS_RIGHTS(SYNCHRONIZATION_SYNCHRONIZE.0 | MUTEX_MODIFY_STATE.0);
-    // The mutex exists while HWiNFO shares its own memory.
-    match unsafe { OpenMutexW(rights, false, w!(r"Global\HWiNFO_SM2_MUTEX")) } {
-        Ok(mutex) => {
-            drop(unsafe { OwnedHandle::from_raw_handle(mutex.0) });
-            return true;
-        }
-        Err(e) if e.code() == ERROR_ACCESS_DENIED.to_hresult() => return true, // it is there, only closed to us
-        Err(_) => {}
-    }
-    running(|name| ["HWiNFO64.exe", "HWiNFO32.exe"].iter().any(|hwinfo| name.eq_ignore_ascii_case(hwinfo)))
-}
-
-/// Created or opened: RivaTuner may still hold the memory of the last game, or of HWiNFO that was closed.
-fn section(name: &str) -> Option<OwnedHandle> {
-    // HWiNFO started while this memory exists takes it for its own and crashes when it is smaller than it expects:
-    // 33.4 MB in version 8.54. Only the pages written to take up RAM.
-    const CAPACITY: u32 = 48 << 20;
-    let name = HSTRING::from(name);
-    let map = unsafe { CreateFileMappingW(INVALID_HANDLE_VALUE, None, PAGE_READWRITE, 0, CAPACITY, &name) }
-        .or_else(|_| unsafe { OpenFileMappingW((FILE_MAP_READ | FILE_MAP_WRITE).0, false, &name) }).ok()?;
-    Some(unsafe { OwnedHandle::from_raw_handle(map.0) })
-}
-
-/// False when the section is not ours to write or smaller than the data.
-fn write(map: &OwnedHandle, data: &[u8]) -> bool {
-    let Some(view) = View::open(map, FILE_MAP_READ | FILE_MAP_WRITE, data.len()) else { return false };
-    unsafe { view.0.Value.cast::<u8>().copy_from_nonoverlapping(data.as_ptr(), data.len()) };
-    true
-}
-
-/// The memory of HWiNFO, version 2: the header, the devices, the readings.
-fn layout(devices: &[Device], time: u64) -> Vec<u8> {
-    const HEADER_SIZE: usize = 48;
-    const DEVICE_SIZE: usize = 392;
-    const READING_SIZE: usize = 460;
-    let count: usize = devices.iter().map(|d| d.readings.len()).sum();
-    let readings = HEADER_SIZE + devices.len() * DEVICE_SIZE;
-    let mut data = Vec::with_capacity(readings + count * READING_SIZE);
-    let ints = |data: &mut Vec<u8>, values: &[usize]| data.extend(values.iter().flat_map(|&v| (v as u32).to_le_bytes()));
-    let name = |data: &mut Vec<u8>, text: &[u8], room: usize| {
-        let end = data.len() + room;
-        data.extend(&text[..text.len().min(room - 1)]);
-        data.resize(end, 0);
-    };
-    let latin = |text: &str| text.chars().map(|c| u8::try_from(c).unwrap_or(b'?')).collect::<Vec<_>>();
-
-    ints(&mut data, &[0x5369_5748, 2, 1]); // "HWiS"
-    data.extend(time.to_le_bytes());
-    ints(&mut data, &[HEADER_SIZE, DEVICE_SIZE, devices.len(), readings, READING_SIZE, count, 2000]);
-    for (i, d) in devices.iter().enumerate() {
-        ints(&mut data, &[i + 1, d.instance as usize]);
-        name(&mut data, &latin(&d.name), 128);
-        name(&mut data, &latin(&d.name), 128);
-        name(&mut data, d.name.as_bytes(), 128);
-    }
-    for (i, d) in devices.iter().enumerate() {
-        for (n, r) in d.readings.iter().enumerate() {
-            ints(&mut data, &[r.kind as usize, i, (r.kind as usize) << 24 | n]);
-            name(&mut data, &latin(&r.label), 128);
-            name(&mut data, &latin(&r.label), 128);
-            name(&mut data, &latin(r.unit), 16);
-            for value in [r.value, r.min, r.max, r.sum / r.count as f64] {
-                data.extend(value.to_le_bytes());
-            }
-            name(&mut data, r.label.as_bytes(), 128);
-            name(&mut data, r.unit.as_bytes(), 16);
-        }
-    }
-    data
+/// «#» in the pattern stands for a number.
+fn fits(pattern: &str, label: &str) -> bool {
+    let Some((start, end)) = pattern.split_once('#') else { return pattern == label };
+    label.strip_prefix(start).and_then(|rest| rest.strip_suffix(end)).is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
 }
 
 static STATE: Mutex<State> = Mutex::new(State::NEW);
@@ -813,19 +623,38 @@ fn state() -> MutexGuard<'static, State> {
 }
 
 /// One pass over sensors that are already updated. Not on the UI thread, one at a time.
-pub fn collect(hardware: &[&Hardware], parts: u64, publish: bool) {
+pub fn collect(hardware: &[&Hardware], parts: u64) {
     let mut state = state();
-    state.collect(hardware, parts, publish, MAP);
+    state.collect(hardware, parts);
     state.remember(ticks());
+}
+
+/// The titles of the memory modules start so.
+pub const MODULES: &str = "Планка";
+
+/// What the overlay in games shows of the sensors.
+#[derive(Clone, Default)]
+pub struct Found {
+    pub values: Vec<Option<f64>>,
+    pub threads: Vec<f32>,
+    pub cpu: String,
+    pub card: String,
+}
+
+/// `wanted`: how the title of a device starts and the label of its reading, «#» in it is any number, «|» parts names for the same thing.
+/// Two cards: the first one; the memory modules: the hottest. None while a pass is running, so the overlay never waits for the hardware.
+pub fn find(wanted: &[(&str, &str)]) -> Option<Found> {
+    match STATE.try_lock() {
+        Ok(state) => Some(state.find(wanted)),
+        Err(TryLockError::Poisoned(e)) => Some(e.into_inner().find(wanted)),
+        Err(TryLockError::WouldBlock) => None,
+    }
 }
 
 /// The other commands of «Мониторинг»; None when `op` is not one of them.
 pub fn call(op: &str, m: &Value) -> Option<Res<Value>> {
     Some(Ok(match op {
         "monitorSnapshot" => state().snapshot(&m["charts"], ticks()),
-        "monitorStatus" => state().status.into(),
-        "monitorSharing" => state().map.is_some().into(),
-        "monitorFrames" => rtss_frames().is_some().into(),
         // Called from the UI thread, never waits: a pass in flight holds the state.
         "monitorCardHeat" => match STATE.try_lock() {
             Ok(state) => state.card_heat(ticks()),
@@ -836,23 +665,12 @@ pub fn call(op: &str, m: &Value) -> Option<Res<Value>> {
             let mut state = state();
             // The graphs stay: they are about the last minutes, not about the reset.
             for r in state.devices.iter_mut().flat_map(|d| &mut d.readings) {
-                (r.min, r.max, r.sum, r.count) = (r.value, r.value, r.value, 1);
-            }
-            state.smart_at = None;
-            Value::Null
-        }
-        // Called from the UI thread, never waits.
-        "monitorPause" => {
-            match STATE.try_lock() {
-                Ok(mut state) => state.map = None,
-                Err(TryLockError::Poisoned(e)) => e.into_inner().map = None,
-                Err(TryLockError::WouldBlock) => {}
+                (r.min, r.max) = (r.value, r.value);
             }
             Value::Null
         }
         "monitorDispose" => {
-            let mut state = state();
-            (state.map, state.registers) = (None, Registers::NONE);
+            state().registers = Registers::NONE;
             Value::Null
         }
         _ => return None,
@@ -870,15 +688,15 @@ mod tests {
 
     #[test]
     fn a_page_reads_only_its_own_parts() {
-        assert_eq!([parts_of("Видеокарта"), parts_of("Процессор"), parts_of("Память"), parts_of("Обзор")], [GPU, CPU | BOARD, MEMORY | BOARD, ALL & !DISKS]);
-        assert_eq!(CPU | BOARD | MEMORY | GPU | DISKS, ALL);
+        assert_eq!([parts_of("Видеокарта"), parts_of("Процессор"), parts_of("Память"), parts_of("Обзор")], [GPU, CPU | BOARD, MEMORY | BOARD, ALL]);
+        assert_eq!(CPU | BOARD | MEMORY | GPU, ALL);
     }
 
     #[test]
     fn a_pass_without_sensors() {
         let mut state = State::NEW;
-        state.collect(&[], 0, false, "");
-        assert!(state.status == "Передача выключена" && state.map.is_none() && state.snapshot(&Value::Null, 0).is_array());
+        state.collect(&[], 0);
+        assert!(state.snapshot(&Value::Null, 0).is_array());
     }
 
     fn card(degrees: f32) -> Hardware {
@@ -891,11 +709,11 @@ mod tests {
         let mut state = State::NEW;
         state.loaded = true; // without the registers of this PC
         assert_eq!(state.card_heat(0), None);
-        state.collect(&[&card(50.0), &card(71.0)], GPU, false, "");
+        state.collect(&[&card(50.0), &card(71.0)], GPU);
         state.remember(2000);
         assert_eq!(state.card_heat(4000), Some(71.0));
         assert_eq!(state.card_heat(9000), None); // the window went to the tray: nobody reads the card any more
-        state.collect(&[], 0, false, "");
+        state.collect(&[], 0);
         state.remember(10_000);
         assert_eq!(state.card_heat(10_000), None);
     }
@@ -905,7 +723,7 @@ mod tests {
         let mut state = State::NEW;
         state.loaded = true;
         let pass = |state: &mut State, second: i64, degrees| {
-            state.collect(&[&card(degrees)], GPU, false, "");
+            state.collect(&[&card(degrees)], GPU);
             state.remember(second * 1000);
         };
         let past = |state: &State, second: i64, title: &str| {
@@ -929,7 +747,7 @@ mod tests {
         let module = Hardware { kind: "Memory", name: "DIMM #1".into(), slot: Some(1), rails: Some([0x82, 0xFC, 0x78, 0x62]),
             sensors: vec![sensor("Temperature", "DIMM #1", 42.25)], ..Default::default() };
         let mut state = State::NEW;
-        state.collect(&[&card, &module], 0, false, "");
+        state.collect(&[&card, &module], 0);
         let rows = |i: usize| state.devices[i].readings.iter().map(|r| (r.label.as_str(), r.value)).collect::<Vec<_>>();
         assert_eq!(rows(0), [("GPU Core Load", 40.0), ("GPU Fan1", 1200.0)]);
         assert_eq!((state.devices[1].title.as_str(), rows(1)[0], rows(1).len()), ("Планка · DIMMA2", ("SPD Hub Temperature", 42.25), 4));
@@ -944,7 +762,7 @@ mod tests {
         let cards = ["GpuNvidia", "GpuAmd"].map(|kind| hardware(kind, "Same", vec![sensor("Temperature", "GPU Core", 50.0)]));
         let mut state = State::NEW;
         state.loaded = true; // without the registers of this PC
-        state.collect(&[&cpu, &cards[0], &cards[1]], CPU, false, "");
+        state.collect(&[&cpu, &cards[0], &cards[1]], CPU);
         let rows: Vec<_> = state.devices[0].readings.iter().filter(|r| r.fold.is_none()).map(|r| (r.label.as_str(), r.title.as_str(), r.value)).collect();
         assert_eq!(rows, [("Core Max Clock", "Частота ядер", 5000.0), ("CPU Package", "Температура", 61.0), ("CPU CCD1 (Tdie)", "Кристалл CCD1", 55.0)]);
         assert!(state.devices[0].readings.iter().any(|r| r.label == "Core 1 Clock"));
@@ -959,13 +777,27 @@ mod tests {
             let chip = Hardware { kind: "SuperIO", name: "ITE IT8689E".into(), parent: Some("Gigabyte X".into()), sensors, ..Default::default() };
             let mut state = State::NEW;
             state.loaded = true; // no driver
-            state.collect(&[&chip], BOARD, false, "");
+            state.collect(&[&chip], BOARD);
             assert_eq!(state.devices[0].title, "Материнская плата · Gigabyte X");
             state.devices[0].readings.iter().map(|r| (r.title.clone(), r.value)).collect::<Vec<_>>()
         };
         assert_eq!(rows(vec![sensor("Temperature", "Temperature #1", 38.0), sensor("Fan", "Fan #1", 900.0), sensor("Fan", "Fan #2", 0.0)]),
             [("Temperature #1".to_string(), 38.0), ("Fan #1".to_string(), 900.0)]);
         assert_eq!(rows(vec![]), [("Датчики недоступны или закрыты в BIOS".to_string(), 1.0)]);
+    }
+
+    #[test]
+    fn the_overlay_finds_its_readings() {
+        let sensor = |kind, index, name: &str, value| Sensor { kind, index, name: name.into(), value: Some(value), ..Default::default() };
+        let cpu = Hardware { kind: "Cpu", name: "Intel Core i7-13700KF".into(), sensors: vec![sensor("Clock", 0, "P-Core #1", 5400.0), sensor("Clock", 1, "E-Core #1", 4200.0), sensor("Temperature", 0, "E-Core #1", 61.0),
+            sensor("Load", 3, "CPU Core #1 Thread #2", 20.0), sensor("Load", 2, "CPU Core #1 Thread #1", 90.0), sensor("Load", 0, "CPU Total", 55.0)], ..Default::default() };
+        let module = |slot, degrees| Hardware { kind: "Memory", name: "DIMM".into(), slot: Some(slot), sensors: vec![sensor("Temperature", 0, "DIMM", degrees)], ..Default::default() };
+        let mut state = State::NEW;
+        state.loaded = true; // without the registers of this PC
+        state.collect(&[&cpu, &module(1, 41.0), &module(3, 44.0)], CPU | MEMORY);
+        let found = state.find(&[("Процессор", "P-core # Clock|Core # Clock"), ("Процессор", "E-core # Clock"), ("Процессор", "E-core #"), (MODULES, "SPD Hub Temperature"), ("Видеокарта", "GPU Clock")]);
+        assert_eq!(found.values, [Some(5400.0), Some(4200.0), Some(61.0), Some(44.0), None]);
+        assert_eq!((found.cpu.as_str(), found.card.as_str(), found.threads), ("Intel Core i7-13700KF", "", vec![90.0, 20.0]));
     }
 
     #[test]
@@ -1054,58 +886,15 @@ mod tests {
         more_timings(&registers, wide(0xE000), wide(0xE070)).iter().for_each(|t| println!("{t:?}"));
     }
 
-    /// Never under the real name: RivaTuner reads that one.
     #[test]
-    fn readings_are_shared_as_hwinfo_does_it() {
-        let name = format!(r"Local\PulseTest-{}", std::process::id());
-        let held = section(&name).unwrap(); // as RivaTuner holds it between games
-        let mut state = State::NEW;
-        let d = device(&mut state.devices, 1, "CPU [#0]: test", 7, "".into());
-        d.set(TEMP, "CPU Package", "°C", Some(40.0), "");
-        d.set(TEMP, "CPU Package", "°C", Some(50.0), "");
-        state.publish(true, &name);
-        if hwinfo_runs() {
-            assert!(state.map.is_none());
-            return;
-        }
-        assert!(state.map.is_some(), "{}", state.status);
-        let view = View::open(&held, FILE_MAP_READ, 48 << 20).unwrap();
-        let data = unsafe { std::slice::from_raw_parts(view.0.Value.cast::<u8>(), 48 + 392 + 460) };
-        let int = |at: usize| u32::from_le_bytes(data[at..at + 4].try_into().unwrap());
-        let real = |at: usize| f64::from_le_bytes(data[at..at + 8].try_into().unwrap());
-        assert_eq!([0, 4, 20, 24, 28, 32, 36, 40].map(int), [0x5369_5748, 2, 48, 392, 1, 440, 460, 1]);
-        assert_eq!([int(48), int(52), int(440), int(444), int(448)], [1, 7, 1, 0, 1 << 24]);
-        assert!(data[56..].starts_with(b"CPU [#0]: test\0") && data[452..].starts_with(b"CPU Package\0"));
-        assert!(data[708..].starts_with(b"\xB0C\0") && data[884..].starts_with("°C\0".as_bytes()));
-        assert_eq!([724, 732, 740, 748].map(real), [50.0, 40.0, 50.0, 45.0]);
-        state.publish(false, &name);
-        assert!(state.map.is_none());
-    }
-
-    #[test]
-    fn a_section_that_is_too_small_is_not_used() {
-        let name = format!(r"Local\PulseTest-{}-small", std::process::id());
-        let small = unsafe { CreateFileMappingW(INVALID_HANDLE_VALUE, None, PAGE_READWRITE, 0, 4096, &HSTRING::from(&name)) }.unwrap();
-        let _small = unsafe { OwnedHandle::from_raw_handle(small.0) };
-        assert!(!write(&section(&name).unwrap(), &[0; 8192]));
-
-        // Large enough, but without memory behind it: a write there would end the process.
-        let name = format!(r"Local\PulseTest-{}-reserved", std::process::id());
-        let reserved = unsafe { CreateFileMappingW(INVALID_HANDLE_VALUE, None, PAGE_READWRITE | SEC_RESERVE, 0, 48 << 20, &HSTRING::from(&name)) }.unwrap();
-        let _reserved = unsafe { OwnedHandle::from_raw_handle(reserved.0) };
-        assert!(!write(&section(&name).unwrap(), &[0; 8192]));
-    }
-
-    #[test]
-    fn a_pause_never_waits_and_a_panic_does_not_end_monitoring() {
+    fn the_window_never_waits_and_a_panic_does_not_end_monitoring() {
         let reading = state();
-        assert_eq!(call("monitorPause", &Value::Null), Some(Ok(Value::Null)));
+        assert!(call("monitorCardHeat", &Value::Null) == Some(Ok(Value::Null)) && find(&[]).is_none());
         drop(reading);
         let _ = std::thread::spawn(|| {
             let _state = state();
             panic!("expected");
         }).join();
-        assert_eq!(call("monitorPause", &Value::Null), Some(Ok(Value::Null)));
-        assert_eq!(call("monitorSharing", &Value::Null), Some(Ok(false.into())));
+        assert!(call("monitorCardHeat", &Value::Null) == Some(Ok(Value::Null)) && find(&[]).is_some());
     }
 }

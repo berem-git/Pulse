@@ -8,7 +8,9 @@ use crate::board::Board;
 use crate::fans::{Check, FanRule, Fans, PRESETS, floor_curve};
 use crate::feeds::{self, Feed};
 use crate::lighting::{self, EFFECTS, LightZone, Look, REPORT_ID, REPORT_LEN, TARGETS};
+use crate::monitor::BOARD;
 use crate::number::decimal;
+use crate::overlay;
 use crate::pawnio;
 use crate::programs::base64;
 use crate::removal::same;
@@ -39,6 +41,8 @@ pub struct App {
     before_dark: Option<String>, // screen item to bring back when it lights up again
     locked: bool,
     asleep: bool,
+    pace: i64,   // of the timer of `tick`, ms
+    passed: i64, // when the fans had their last pass
     accent: Option<u32>,          // landscape colour now on the board
     live: Option<(u8, u8, u8)>,   // last temperature colour written to the board
     light_error: Option<String>,  // last error of the automatic colours, shown once
@@ -49,6 +53,14 @@ pub struct App {
     upload: Vec<(Vec<u8>, i32)>, // frames of a file being added, sent one by one from the page
     alerts: Alerts,
     whea: Option<Errors>, // the log of Windows, for the warnings
+}
+
+/// ms between two readings while they are shown over a game.
+const GAME: i64 = 500;
+
+/// The timer came for the readings over a game: with `since` ms gone, the pass of the fans that comes every `pace` ms is not due yet.
+fn early(since: i64, pace: i64) -> bool {
+    since + GAME / 2 < pace
 }
 
 fn media() -> PathBuf {
@@ -149,7 +161,7 @@ impl App {
             tools, notice, admin, player,
             unread: false,
             rgb_boot: lighting::read().ok(), // no lighting controller: temperature colour just won't work
-            rgb_dark: false, lcd_dark: false, before_dark: None, locked: false, asleep: false,
+            rgb_dark: false, lcd_dark: false, before_dark: None, locked: false, asleep: false, pace: 0, passed: 0,
             accent: None, live: None, light_error: None,
             feeds: None, feed: 0, preview: 0, upload: vec![],
             alerts: Alerts::default(), whea: None,
@@ -174,6 +186,7 @@ impl App {
         let _ = attempt(|| { self.fans.stop(None); Ok(()) });
         super::gpu::stop();
         super::limits::stop();
+        overlay::stop();
         let _ = attempt(|| { super::rails::stop(); Ok(()) });
         let _ = unsafe { KillTimer(handle(), TICK) };
         let _ = attempt(|| { self.tools.stop(); self.stop_design(); Ok(()) });
@@ -212,7 +225,8 @@ impl App {
         if config.interval_ms < 500 {
             config.interval_ms = 2000;
         }
-        unsafe { SetTimer(handle(), TICK, config.interval_ms as u32, None) };
+        self.pace = config.interval_ms as i64;
+        unsafe { SetTimer(handle(), TICK, self.pace as u32, None) };
         config.rgb_base = config.rgb_base.take().filter(|report| unbase64(report).is_ok_and(|r| r.len() == REPORT_LEN && r[0] == REPORT_ID));
         config.lcd_items.retain(|item| media().join(format!("{}.zt", item.id)).is_file());
         if ![90, 180, 270].contains(&config.lcd_rotation) {
@@ -238,6 +252,7 @@ impl App {
         self.fans.apply_rules(&rules, true);
         super::gpu::set(&self.config.gpu);
         super::limits::set(&self.config.cpu, &self.config.ryzen);
+        overlay::set(&self.config.overlay);
         self.config.lcd_media.clone().filter(|id| self.config.lcd_items.iter().any(|item| item.id == *id))
     }
 
@@ -306,6 +321,18 @@ impl App {
     }
 
     pub fn tick(&mut self) {
+        let (own, shown) = (self.config.interval_ms as i64, overlay::needs());
+        let pace = if shown != 0 { own.min(GAME) } else { own };
+        if self.pace != pace {
+            self.pace = pace;
+            unsafe { SetTimer(handle(), TICK, pace as u32, None) };
+        }
+        if shown != 0 && early(ticks() - self.passed, own) {
+            self.fans.look(shown & BOARD != 0);
+            self.read_monitor_if_wanted();
+            return;
+        }
+        self.passed = ticks();
         if let Err(e) = attempt(|| { self.fans.tick(); Ok(()) }) {
             // Anything unexpected: hand all fans back to BIOS and stop, rather than leave them at a stale speed.
             self.fans.stop(Some(format!("Ошибка, кулеры возвращены BIOS, управление остановлено: {e}")));
@@ -322,7 +349,7 @@ impl App {
         self.send_readings();
     }
 
-    /// Trouble with the hardware. Takes only what is read anyway, the card's temperature too: in the tray that is while RivaTuner draws over a program.
+    /// Trouble with the hardware. Takes only what is read anyway, the card's temperature too: in the tray that is while the overlay is over a game.
     fn warn(&mut self) {
         self.whea = self.whea.take().or_else(Errors::since_boot);
         let errors = self.whea.as_mut().and_then(Errors::count);
@@ -932,10 +959,10 @@ impl App {
             }
             "backup" => { thread::spawn(backup); }
             "restore" => { thread::spawn(restore); }
-            "monitorFeed" => {
-                self.config.rtss_feed = flag(m, "on")?;
+            "overlay" => {
+                self.config.overlay = serde_json::from_value::<overlay::Settings>(m["settings"].clone()).map_err(|e| e.to_string())?.sane();
                 self.save()?;
-                self.read_monitor();
+                overlay::set(&self.config.overlay);
             }
             _ => return tools::on_message(self, kind, m),
         }
@@ -1075,6 +1102,21 @@ pub fn tray_preset(id: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The timer comes every half a second or a little later; the fans get their pass as often as without a game.
+    #[test]
+    fn the_fans_keep_their_pace_over_a_game() {
+        for (own, late) in [(2000, 0), (2000, 15), (1500, 9), (1000, 30), (500, 12)] {
+            let (mut passed, mut passes) = (0, 0);
+            for now in (1..=1200).map(|i| i * (GAME + late)) {
+                if !early(now - passed, own) {
+                    assert!((now - passed - own).abs() <= GAME / 2 + late, "{own} {late}: {}", now - passed);
+                    (passed, passes) = (now, passes + 1);
+                }
+            }
+            assert!((passes * own - passed).abs() <= passed / 10, "{own} {late}: {passes}");
+        }
+    }
 
     #[test]
     fn colours() {

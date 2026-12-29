@@ -6,8 +6,9 @@ use super::{core, exe, folder, folders, gpu, known, limits, persona, rails, star
 use crate::cards::Cards;
 use crate::cleanup;
 use crate::disk::DiskIndex;
-use crate::monitor::{self, ALL, BOARD, CPU, GPU, MEMORY};
+use crate::monitor::{self, BOARD, CPU, GPU, MEMORY};
 use crate::number::grouped;
+use crate::overlay;
 use crate::programs::base64;
 use crate::shared::{Hardware, Res, ticks};
 use crate::tweaks;
@@ -56,14 +57,13 @@ struct Monitor {
     busy: Stop,
     asked: Option<i64>, // when the page last asked for readings
     parts: u64,         // and for which ones
-    pass: u32,
+    dimms: Option<i64>, // when the memory modules were last read
 }
 
 struct Reading {
     hardware: Vec<Hardware>,
     parts: u64,
     dimms: bool,
-    publish: bool,
 }
 
 /// «Программы»: as launcher.rs keeps them.
@@ -174,13 +174,15 @@ impl App {
         if visible() { asked | CPU | GPU | BOARD } else { asked }
     }
 
-    /// Or RivaTuner is drawing over a program at this moment.
+    /// Or the overlay is drawing over a game at this moment.
     fn wanted(&self) -> u64 {
-        if self.config.rtss_feed && core("monitorFrames", json!({})) == Ok(true.into()) { ALL } else { self.page_wants() }
+        self.page_wants() | overlay::needs()
     }
 
     pub fn read_monitor_if_wanted(&mut self) {
-        if self.wanted() != 0 { self.read_monitor() } else { let _ = core("monitorPause", json!({})); }
+        if self.wanted() != 0 {
+            self.read_monitor();
+        }
     }
 
     /// Reads only what is wanted, the rest of the hardware is left alone. On a thread of its own, one read at a time: the card takes ~70 ms and
@@ -192,8 +194,10 @@ impl App {
         if m.busy.swap(true, SeqCst) {
             return;
         }
-        let dimms = seen || m.pass % 5 == 0; // the SMBus is slow and a module warms up slowly
-        m.pass += !seen as u32;
+        let dimms = seen || m.dimms.is_none_or(|last| ticks() - last >= 9500); // the SMBus is slow and a module warms up slowly
+        if dimms {
+            m.dimms = Some(ticks());
+        }
         let thread = m.thread.get_or_insert_with(|| {
             let (sender, receiver) = mpsc::channel::<Reading>();
             let busy = m.busy.clone();
@@ -202,7 +206,7 @@ impl App {
                 for wanted in receiver {
                     let _ = attempt(|| { // a readout only
                         let more = cards.read(wanted.parts & GPU != 0, wanted.parts & MEMORY != 0, wanted.dimms);
-                        monitor::collect(&wanted.hardware.iter().chain(&more).collect::<Vec<_>>(), wanted.parts, wanted.publish);
+                        monitor::collect(&wanted.hardware.iter().chain(&more).collect::<Vec<_>>(), wanted.parts);
                         Ok(())
                     });
                     busy.store(false, SeqCst);
@@ -211,7 +215,7 @@ impl App {
             sender
         });
         let hardware = self.fans.machine().hardware().to_vec();
-        if thread.send(Reading { hardware, parts, dimms, publish: self.config.rtss_feed }).is_err() {
+        if thread.send(Reading { hardware, parts, dimms }).is_err() {
             m.busy.store(false, SeqCst);
         }
     }
@@ -227,11 +231,11 @@ impl App {
                 self.read_monitor();
             }
         }
-        let (page, kind, on) = (web::number(), kind.to_string(), self.config.rtss_feed);
+        let (page, kind) = (web::number(), kind.to_string());
+        let game = (m["view"] == "В играх").then(|| self.config.overlay.clone());
         thread::spawn(move || {
             let data = attempt(|| match kind.as_str() {
-                "monitor" => Ok(json!({ "on": on, "status": core("monitorStatus", json!({}))?, "sharing": core("monitorSharing", json!({}))?,
-                    "groups": core("monitorSnapshot", json!({ "charts": charts }))? })),
+                "monitor" => Ok(json!({ "overlay": game.as_ref().map(overlay::page), "groups": core("monitorSnapshot", json!({ "charts": charts }))? })),
                 "health" => core("driveCards", json!({})),
                 _ => core("startupList", json!({ "folders": startup_folders() })),
             });

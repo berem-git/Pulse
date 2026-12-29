@@ -76,12 +76,7 @@ aside { overflow-y:auto; scrollbar-width:thin; scrollbar-color:#474354 transpare
 #healthData {user-select:text;cursor:text}
 .infoCards ::selection {background:#7245b4;color:white}
 .monitorBar {display:flex;align-items:center;flex-wrap:wrap;gap:10px 18px;margin-bottom:18px}
-.monitorBar label {display:flex;align-items:center;gap:10px;font-size:13px}
 .monitorBar .ghost {padding:8px 14px;font-size:13px}
-#monitorStatus {color:var(--muted);font-size:13px}
-#monitorStatus::before {content:"●";margin-right:6px;color:var(--faint)}
-#monitorStatus.live::before {color:var(--ok)}
-#monitorStatus.wait::before {color:var(--warn)}
 #systemInfo header.page {margin-bottom:16px}
 #monitorViews {flex-wrap:wrap}
 #monitorData [data-key] {cursor:pointer}
@@ -454,3 +449,27 @@ body.mini {grid-template-columns:72px 1fr}
 .gpuNameLine{grid-template-columns:130px minmax(80px,360px);border-top:1px solid var(--line);margin-top:16px;padding-top:16px}
 @media(prefers-reduced-motion:reduce){.gpuTile,#gpuEditor summary::after,#monitorCharts summary::after{transition:none}#releaseCard{animation:none}}
 #gpuGraphBox{padding-top:12px}
+#gameOverlay .toolRow .seg,#gameOverlay .toolRow>.ghost{flex:none}
+#gameOverlay .seg button{white-space:nowrap}
+#gameOverlay .railLine{grid-template-columns:150px minmax(80px,1fr) 64px}
+.overlayMaker{display:grid;grid-template-columns:minmax(0,1fr) minmax(240px,380px);gap:14px;align-items:start;margin-top:14px}
+.overlayRow{display:grid;grid-template-columns:22px minmax(0,1fr) 34px 46px 26px;align-items:center;gap:8px 10px;padding:10px 0;border-top:1px solid var(--line)}
+.overlayRow.off>:not(.switch,.grip,.drop){opacity:.4}
+.overlayRow.moved{background:#a04bff1f}
+.overlayRow .grip{cursor:grab;touch-action:none;color:var(--faint);font-size:17px;line-height:26px}
+.overlayRow .grip:hover,.overlayRow .drop:hover{color:var(--text)}
+.overlayRow .drop{color:var(--faint);font-size:20px;line-height:26px}
+.overlayRow .inp{min-width:0;padding:7px 10px;font-size:13px}
+.overlayRow>b{font-size:13px;font-weight:600}
+.overlayRow input[type=color]{width:34px;height:26px;padding:0;background:none;border:none;cursor:pointer}
+.overlayRow .switch{grid-column:4}
+.overlayCells{grid-column:2/-1;display:flex;gap:8px}
+.overlayCells select{font-size:12px;padding:7px 26px 7px 10px;text-overflow:ellipsis}
+.overlayAdd{display:flex;flex-wrap:wrap;align-items:center;gap:8px;padding:13px 0;border-top:1px solid var(--line);font-size:13px;color:var(--muted)}
+.overlayAdd .ghost{padding:8px 12px;font-size:13px}
+#overlayPreview{position:sticky;top:0;padding:16px}
+#overlayPreview>div{margin:12px 0 10px;border-radius:10px;overflow:hidden;background:linear-gradient(150deg,#4d7ea8,#8a9a6b 55%,#5c4a3a);min-height:60px;display:grid;place-items:center;font-size:13px}
+#overlayPreview img{width:100%;display:block}
+#overlayPreview [hidden]{display:none}
+#overlayPreview small{color:var(--muted);font-size:12px}
+@media(max-width:1000px){.overlayMaker{grid-template-columns:minmax(0,1fr)}#overlayPreview{position:static;order:-1}#overlayPreview img{max-width:380px}}

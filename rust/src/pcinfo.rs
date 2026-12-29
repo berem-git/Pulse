@@ -112,13 +112,6 @@ pub(crate) fn date(value: &str) -> String {
     if year > 0 && (1..=days).contains(&day) { format!("{day:02}.{month:02}.{year:04}") } else { "—".into() }
 }
 
-/// Number and model of every drive, by number.
-pub(crate) fn disks() -> Vec<(u32, String)> {
-    let mut disks: Vec<_> = optional(query(CIMV2, "Win32_DiskDrive", ["Index", "Model"])).iter().map(|[index, model]| (number(index) as u32, field(model))).collect();
-    disks.sort_by_key(|d| d.0);
-    disks
-}
-
 fn drive_cards() -> Res<Vec<Card>> {
     // The counters need administrator rights.
     let counters = query(STORAGE, "MSFT_StorageReliabilityCounter", ["DeviceId", "Temperature", "Wear"]);
