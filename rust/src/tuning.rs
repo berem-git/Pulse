@@ -20,7 +20,7 @@ const FLAT_AFTER: f32 = 460.0; // mV: its slope falls evenly to nothing
 pub const CAPS: [i32; 2] = [700, 1200]; // mV
 
 /// `cap` in mV (0: none), `core` and `memory` in MHz on top of the factory clocks, `power` in % of the factory limit,
-/// `fan` a curve ("": the driver). A Radeon has `volts` instead of `cap`: mV on top of the factory voltage, never above it. `points`: offsets in kHz as another program left them, used instead of `cap` and `core`.
+/// `fan` a curve ("": the driver). A Radeon has `volts` instead of `cap`: mV on top of the factory voltage, never above it. `points`: offsets in kHz, one for every point of the curve, drawn by hand or left by another program, used instead of `cap` and `core`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Profile {
@@ -145,6 +145,7 @@ pub fn fitted(profile: &Profile, limits: &Limits) -> Res<Profile> {
     let within = |value: i32, [least, most]: [i32; 2]| value.max(least).min(most);
     (p.core, p.memory, p.power) = (within(p.core, limits.core), within(p.memory, limits.memory), within(p.power, limits.percent()));
     p.volts = within(p.volts, limits.volts.unwrap_or_default());
+    p.points.iter_mut().for_each(|khz| *khz = (*khz).min(limits.core[1] * 1000)); // far below is fine: this is how a curve is made flat
     if limits.fan.is_none() {
         p.fan.clear();
     } else if !p.fan.is_empty() {
@@ -711,5 +712,10 @@ mod tests {
         e.active = Some(Profile { points: points.clone(), memory: 3000, ..Default::default() });
         e.tick(0, false);
         assert!(e.blocked.is_none() && fake.state().deltas == points && fake.state().memory == 3000);
+        // No point goes higher than the driver allows, far below is how a curve is made flat.
+        points[100] = 2_000_000;
+        let fit = fitted(&Profile { points: points.clone(), ..Default::default() }, &fake.with(|pc| pc.limits.clone())).unwrap();
+        points[100] = 1_000_000;
+        assert_eq!(fit.points, points);
     }
 }

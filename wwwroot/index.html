@@ -474,8 +474,11 @@
       <div id="gpuProfiles"></div>
       <details class="card" id="gpuEditor">
         <summary><b>Настроить вручную</b><small id="gpuEditorOf"></small></summary>
-        <div id="gpuGraphBox"><svg id="gpuGraph" class="curve" role="img" aria-label="График: напряжение в мВ и частота в МГц"></svg>
-          <div class="gpuLegend"><span class="stock">заводская</span><span class="now">сейчас на карте</span><span class="wish">этот профиль</span><small id="gpuGraphHint"></small></div></div>
+        <div id="gpuGraphBox"><svg id="gpuGraph" class="curve" tabindex="0" role="application" aria-label="График: напряжение в мВ и частота в МГц. Стрелки влево и вправо выбирают точку, вверх и вниз меняют её частоту"></svg>
+          <div class="gpuLegend"><span class="stock">заводская</span><span class="now">сейчас на карте</span><span class="wish">этот профиль</span><small id="gpuGraphHint"></small></div>
+          <div id="gpuPoint"><b id="gpuPointName" role="status"></b><input class="inp" id="gpuPointClock" type="number" min="0" step="1" aria-label="Частота точки, МГц"><span>МГц</span><small id="gpuPointOver"></small>
+            <button class="ghost" id="gpuPointLevel" title="Все точки правее встанут на частоту этой: карта не поднимется выше этого напряжения">Дальше ровно</button><button class="ghost" id="gpuPointReset" title="Ctrl + D">Сбросить кривую</button>
+            <p><b>Андервольт:</b> поднимите точку нужного напряжения и нажмите «Дальше ровно».<br>Тяните точку вверх или вниз. Проведите мышью по пустому месту — выделите часть точек, потом тяните любую из них: сдвинутся все. <kbd>Shift</kbd> и точка — двигается вся кривая. Стрелки <kbd>←</kbd> <kbd>→</kbd> выбирают точку, <kbd>↑</kbd> <kbd>↓</kbd> меняют на 1 МГц, с <kbd>Ctrl</kbd> на 10, с <kbd>Shift</kbd> всю кривую. Карта округлит частоту до своего шага. Ползунки «Напряжение» и «Частота ядра» строят кривую заново.</p></div></div>
         <div id="gpuLines"></div>
         <div id="gpuFans"><div class="toolRow"><div><b>Кулеры видеокарты</b><small id="gpuFanHint"></small></div>
           <div class="seg" id="gpuFanMode"><button data-v="driver">Авто</button><button data-v="curve">Своя кривая</button></div></div>

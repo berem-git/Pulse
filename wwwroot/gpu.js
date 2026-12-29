@@ -13,7 +13,7 @@
     uv1:"Прохладнее, подходит большинству карт",uv2:"Холоднее и тише, держит не каждая карта",uv3:"Самый холодный, нужна удачная карта"};
   function hint(p){
     const parts=[];
-    if(p.points?.length){const top=shelf(p);parts.push(top?top[0]+" мВ, "+(guessed(top[0])?"≈ ":"")+top[1]+" МГц":"готовая кривая")}
+    if(p.points?.length){const top=shelf(p);parts.push(top?.[0]===state.stock?.at(-1)?.[0]&&top?"своя кривая до "+top[1]+" МГц":top?top[0]+" мВ, "+(guessed(top[0])?"≈ ":"")+top[1]+" МГц":"готовая кривая")}
     if(p.cap)parts.push("до "+p.cap+" мВ");
     if(p.volts)parts.push(signed(p.volts)+" мВ");
     if(p.core)parts.push("ядро "+signed(p.core));
@@ -34,7 +34,7 @@
   }
   function pick(id){
     if(!all().some(p=>p.id===id))return;
-    picked=id;draft=saved();fanCurve="";
+    picked=id;draft=saved();fanCurve="";mark=-1;span=null;drag=null;
     editor();tiles();graph();
   }
   let shown=""; // the tiles as they are: made anew they would lose the focus and the pointer
@@ -105,20 +105,82 @@
       const volts=stock.map(p=>p[0]),low=Math.min(...volts),high=Math.max(...volts),top=stock.at(-1)[1]+draft.core;
       return stock.map(([mv,mhz],i)=>[mv+Math.round(draft.volts*(high===low?1:(mv-low)/(high-low))),i===stock.length-1?top:Math.min(mhz,top)]);
     }
-    if(!draft.cap)return stock.map(([mv,mhz])=>[mv,mhz+draft.core]);
-    const near=stock.reduce((best,p,i)=>Math.abs(p[0]-draft.cap)<Math.abs(stock[best][0]-draft.cap)?i:best,0);
-    const top=stock[near][1]+draft.core;let last=0;
-    return stock.map(([mv,mhz],i)=>[mv,last=Math.max(last,i>near?top:i>near-25?mhz+draft.core:mhz)]);
+    return copied(offsets());
   }
+  // kHz over the factory clock for every point, as `plan` in tuning.rs makes them. The points after the cap are asked to stay below it, the driver lifts them to it.
+  const BELOW=100;
+  function offsets(){
+    const {points,cap,core}=draft,stock=state.stock;
+    if(points?.length)return [...points];
+    if(!cap)return stock.map((_,i)=>i?core*1000:0);
+    const at=stock.slice(0,-2).reduce((best,p,i)=>Math.abs(p[0]-cap)<Math.abs(stock[best][0]-cap)?i:best,0);
+    let last=0;
+    const clocks=stock.map(([,mhz],i)=>last=Math.max(last,mhz+(i&&i<=at&&i>at-25?core:0)));
+    return stock.map(([,mhz],i)=>((i>at?clocks[at]-BELOW:clocks[i])-mhz)*1000);
+  }
+
+  // ---- the curve by hand, as in MSI Afterburner
+  let mark=-1,span=null,drag=null; // the point in the field under the graph; first and last of several; what the mouse holds
+  const byHand=()=>!!draft&&!radeon()&&state.stock?.length>2;
+  const seenFrom=()=>Math.max(1,state.stock.findIndex(p=>p[0]>=700)); // the first point on the graph; the very first of the curve has no offset
+  const several=()=>span?Array.from({length:span[1]-span[0]+1},(_,i)=>span[0]+i):[];
+  // Moves these points by so many MHz from where they were in `base`. All of them keep their shape: the first that reaches the limit stops the others.
+  function bend(base,list,mhz){
+    const [low,high]=coreRange().map(v=>v*1000),up=Math.max(0,Math.min(...list.map(i=>high-base[i]))),down=Math.min(0,Math.max(...list.filter(i=>base[i]>=low).map(i=>low-base[i])));
+    const by=Math.min(Math.max(mhz*1000,down),up),points=[...base];
+    let last=0;
+    points.forEach((v,i)=>{
+      const own=state.stock[i][1];
+      if(list.includes(i))points[i]=Math.max(v+by,(last-BELOW-own)*1000); // hidden under the ones before it: no need to go deeper
+      last=Math.max(last,own+points[i]/1000);
+    });
+    use(points);
+  }
+  function use(points){
+    Object.assign(draft,{cap:0,core:0,points:points.some(v=>v)?points:[]});
+    editor();graph();
+  }
+  // Picked points start from where they are seen: the driver lifts them to the one before.
+  function lifted(list){
+    const base=offsets(),seen=copied(base);
+    for(const i of list)base[i]=(seen[i][1]-state.stock[i][1])*1000;
+    return base;
+  }
+  // Everything after the point stays at its clock: the card does not go above this voltage.
+  function level(i){
+    const base=offsets(),top=copied(base)[i][1];
+    use(base.map((v,j)=>j>i?(top-BELOW-state.stock[j][1])*1000:v));
+  }
+  const nudge=(whole,mhz)=>whole?bend(offsets(),offsets().map((_,i)=>i).slice(1),mhz):span?bend(lifted(several()),several(),mhz):mark>0&&bend(lifted([mark]),[mark],mhz);
+  function pointRow(){
+    const row=$("#gpuPoint");row.hidden=!byHand();if(row.hidden)return;
+    const last=state.stock.length;if(mark>=last||span&&span[1]>=last){mark=-1;span=null}
+    const curve=planned(),on=mark>0,field=$("#gpuPointClock"),over=on?curve[mark][1]-state.stock[mark][1]:0;
+    $("#gpuPointName").textContent=span?"Точки "+curve[span[0]][0]+"–"+curve[span[1]][0]+" мВ":on?curve[mark][0]+" мВ":"Выберите точку на графике";
+    field.disabled=!on||!!span;if(field!==document.activeElement)field.value=on&&!span?curve[mark][1]:"";
+    $("#gpuPointOver").textContent=on&&!span?signed(over)+" к заводской":"";
+    $("#gpuPointLevel").disabled=!on||!!span||mark>last-3;
+    $("#gpuPointReset").disabled=!offsets().some(v=>v);
+  }
+  $("#gpuPointClock").onchange=e=>{
+    const base=lifted([mark]),want=Math.round(+e.target.value);
+    if(want>0)bend(base,[mark],want-state.stock[mark][1]-base[mark]/1000);
+    e.target.value=planned()[mark][1];
+  };
+  $("#gpuPointLevel").onclick=()=>level(mark);
+  const straight=()=>{mark=-1;span=null;use([])};
+  $("#gpuPointReset").onclick=straight;
   let scale;
   function graph(){
+    pointRow();
     const svg=$("#gpuGraph"),lines=[["now",state.curve||[]],["stock",state.stock||[]],["wish",draft?planned():[]]].filter(l=>l[1].length>1);
     $("#gpuGraphBox").hidden=!lines.length;if(!lines.length||!$("#gpuEditor").open)return;
-    const W=svg.clientWidth||900,H=260,L=48,R=14,T=12,B=26,all=lines.flatMap(l=>l[1]);
+    const W=svg.clientWidth||900,H=340,L=48,R=14,T=12,B=26,all=lines.flatMap(l=>l[1]);
     const x0=radeon()?Math.floor(Math.min(...all.map(p=>p[0]))/50)*50:700,x1=Math.ceil(Math.max(...all.map(p=>p[0]))/50)*50;
-    const seen=all.filter(p=>p[0]>=x0).map(p=>p[1]),y0=Math.floor(Math.min(...seen)/250)*250,y1=Math.ceil((Math.max(...seen)+50)/250)*250;
+    const seen=all.filter(p=>p[0]>=x0).map(p=>p[1]),low=Math.floor(Math.min(...seen)/250)*250,most=Math.ceil((Math.max(...seen)+(byHand()?300:50))/250)*250; // room to pull a point up
+    const y0=drag?drag.y0:low,y1=drag?drag.y1:most; // the graph stands still under the mouse
     const X=mv=>L+(mv-x0)/(x1-x0)*(W-L-R),Y=mhz=>T+(1-(mhz-y0)/(y1-y0))*(H-T-B);
-    scale={mv:x=>x0+(x-L)/(W-L-R)*(x1-x0),mhz:y=>y0+(1-(y-T)/(H-T-B))*(y1-y0)};
+    scale={X,Y,y0,y1,mv:x=>x0+(x-L)/(W-L-R)*(x1-x0),mhz:y=>y0+(1-(y-T)/(H-T-B))*(y1-y0)};
     svg.setAttribute("viewBox",`0 0 ${W} ${H}`);
     let g='<g class="grid">';
     // A line every 25 mV; over a wide range only every second one has room for its number.
@@ -126,23 +188,64 @@
     for(let mhz=y0;mhz<=y1;mhz+=y1-y0>1500?500:250)g+=`<line x1="${L}" x2="${W-R}" y1="${Y(mhz)}" y2="${Y(mhz)}"/><text x="${L-8}" y="${Y(mhz)+3}" text-anchor="end">${mhz}</text>`;
     g+="</g>";
     for(const [name,points] of lines)g+=`<polyline class="${name}" points="${points.filter(p=>p[0]>=x0).map(p=>X(p[0])+","+Y(p[1])).join(" ")}"/>`;
-    const cap=draft&&!radeon()&&simple().cap,wish=cap&&planned();
-    if(wish?.length)g+=`<circle class="pt" cx="${X(cap)}" cy="${Y(clockAt(wish,cap))}" r="7"/>`;
+    if(byHand()){
+      const curve=planned(),size=Math.min(7,(W-L-R)/(curve.length-seenFrom())*.7);
+      if(span&&drag?.from==null)g+=`<rect class="span" x="${X(curve[span[0]][0])-size}" y="${T}" width="${X(curve[span[1]][0])-X(curve[span[0]][0])+2*size}" height="${H-T-B}"/>`;
+      if(drag?.from!=null)g+=`<rect class="span" x="${Math.min(drag.from,drag.to)}" y="${T}" width="${Math.abs(drag.to-drag.from)}" height="${H-T-B}"/>`;
+      for(let i=seenFrom();i<curve.length;i++)g+=`<rect class="dot${span&&i>=span[0]&&i<=span[1]||i===mark?" on":""}" x="${X(curve[i][0])-size/2}" y="${Y(curve[i][1])-size/2}" width="${size}" height="${size}"/>`;
+      if(mark>0&&!span){
+        const [mv,mhz]=curve[mark],right=X(mv)>W-150;
+        g+=`<circle class="pt" cx="${X(mv)}" cy="${Y(mhz)}" r="6"/><text class="name" x="${X(mv)+(right?-12:12)}" y="${Math.max(Y(mhz)-14,T+12)}" text-anchor="${right?"end":"start"}">${mv} мВ · ${mhz} МГц</text>`;
+      }
+    }
     svg.innerHTML=g;
-    $("#gpuGraphHint").textContent=radeon()?"":!state.stock?.length?"Заводская кривая появится после первого «Применить».":state.guess==null?"Нажмите на график: это напряжение и частота, выше которых карта не пойдёт.":"От "+state.guess+" мВ заводская кривая примерная: на карте стоит другой профиль. Точная — после «Применить».";
+    $("#gpuGraphHint").textContent=radeon()?"":!state.stock?.length?"Заводская кривая появится после первого «Применить».":state.guess==null?"":"От "+state.guess+" мВ заводская кривая примерная: на карте стоит другой профиль. Точная — после «Применить».";
   }
   const svg=$("#gpuGraph");
-  function aim(e){
-    if(!draft||radeon()||!state.stock?.length)return;
-    const r=svg.getBoundingClientRect(),[least,most]=state.caps;
-    draft.points=[];
-    draft.cap=Math.floor(Math.min(Math.max(scale.mv(e.clientX-r.left),least),most,state.stock.at(-1)[0])/5)*5;
-    const [low,high]=coreRange();
-    draft.core=Math.min(Math.max(Math.round((scale.mhz(e.clientY-r.top)-clockAt(state.stock,draft.cap))/5)*5,low),high);
-    editor();graph();
+  const place=e=>{const r=svg.getBoundingClientRect();return [e.clientX-r.left,e.clientY-r.top]};
+  // The point under the mouse, 0 when there is none.
+  function under([x,y]){
+    const curve=planned();let best=0,far=1/0;
+    for(let i=seenFrom();i<curve.length;i++){const d=Math.abs(scale.X(curve[i][0])-x);if(d<far){far=d;best=i}}
+    return far<=10&&Math.abs(scale.Y(curve[best][1])-y)<=16?best:0;
   }
-  svg.addEventListener("pointerdown",e=>{svg.setPointerCapture(e.pointerId);aim(e)});
-  svg.addEventListener("pointermove",e=>{if(e.buttons&1)aim(e)});
+  svg.addEventListener("pointerdown",e=>{
+    if(!byHand()||e.button)return;
+    const at=place(e),i=under(at),held=i&&span&&i>=span[0]&&i<=span[1];
+    svg.setPointerCapture(e.pointerId);
+    drag={y0:scale.y0,y1:scale.y1,y:at[1]};
+    if(!i){mark=-1;span=null;drag.from=drag.to=at[0]}
+    else if(held)Object.assign(drag,{base:lifted(several()),list:several()});
+    else{mark=i;span=null;const base=e.shiftKey?offsets():lifted([i]);Object.assign(drag,{base,list:e.shiftKey?base.map((_,j)=>j).slice(1):[i]})}
+    graph();
+  });
+  svg.addEventListener("pointermove",e=>{
+    if(!byHand())return;
+    const at=place(e);
+    if(!drag){svg.style.cursor=under(at)?"ns-resize":"";return}
+    if(drag.from!=null){drag.to=at[0];return gather()}
+    const mhz=Math.round((scale.mhz(at[1])-scale.mhz(drag.y))/5)*5;
+    if(drag.list&&mhz!==(drag.mhz||0)){drag.mhz=mhz;bend(drag.base,drag.list,mhz)}
+  });
+  // The points between the place the mouse was pressed at and the one it is over.
+  function gather(){
+    const [a,b]=[drag.from,drag.to].sort((a,b)=>a-b),inside=state.stock.map((p,i)=>[scale.X(p[0]),i]).filter(([x,i])=>i>=seenFrom()&&x>=a&&x<=b).map(p=>p[1]);
+    span=inside.length>1?[inside[0],inside.at(-1)]:null;mark=inside.length===1?inside[0]:-1;
+    graph();
+  }
+  const drop=()=>{if(drag){drag=null;graph()}};
+  svg.addEventListener("pointerup",drop);svg.addEventListener("pointercancel",drop);
+  svg.addEventListener("keydown",e=>{
+    if(!byHand())return;
+    const step={ArrowUp:1,ArrowDown:-1}[e.key],side={ArrowRight:1,ArrowLeft:-1}[e.key],first=seenFrom(),last=state.stock.length-1;
+    if(step)nudge(e.shiftKey,step*(e.ctrlKey?10:1));
+    else if(side){mark=mark<first?first:Math.min(Math.max(mark+side,first),last);span=null;graph()}
+    else if(e.ctrlKey&&e.code==="KeyD")straight();
+    else if(e.key==="Escape"){mark=-1;span=null;graph()}
+    else if(e.key==="Enter"&&mark>0&&!span)$("#gpuPointClock").select();
+    else return;
+    e.preventDefault();
+  });
 
   const coreRange=()=>[Math.max(state.limits.core[0],-500),Math.min(state.limits.core[1],500)];
   function line(title,key,[min,max],step,unit,note){
@@ -238,13 +341,15 @@
   function readings(){
     const live=state.live||{},value=(v,unit,digits=0)=>v==null?"—":v.toFixed(digits).replace(".",",")+" "+unit;
     const warm=(title,t,hot,note)=>[title,value(t,"°C"),t,hot,note];
-    const list=[warm("Температура",state.temperature,83,"Средняя по чипу"),warm("Hot Spot",heat.spot,100,"Самая горячая точка чипа"),warm("Память",heat.memory,95,"Температура видеопамяти"),
+    const memory=radeon()&&heat.memory==null?"Драйвер AMD не отдаёт температуру памяти этой карты":"Температура видеопамяти";
+    const list=[warm("Температура",state.temperature,83,"Средняя по чипу"),warm("Hot Spot",heat.spot,100,"Самая горячая точка чипа"),warm("Память",heat.memory,95,memory),
       ["Ядро",value(live.clock,"МГц")],["Напряжение",value(live.volts,"В",3)],["Мощность",value(live.watts,"Вт")],["Кулеры",state.fan==null?"Авто":state.fan+" %"]];
     const host=$("#gpuLive");
     if(!host.children.length)host.append(...list.map(([title,,,,note])=>{const d=node("div");d.title=note||"";d.append(node("small",title),node("b"));if(note)d.append(node("i"));return d}));
-    list.forEach(([,text,t,hot],i)=>{
+    list.forEach(([,text,t,hot,note],i)=>{
       const cell=host.children[i],b=cell.querySelector("b"),bar=cell.querySelector("i");
       if(b.textContent!==text)b.textContent=text;
+      if(cell.title!==(note||""))cell.title=note||"";
       if(bar){bar.style.setProperty("--p",Math.min(Math.max(((t||0)-20)/(hot+10-20)*100,0),100)+"%");bar.className=t>=hot?"bad":t>=hot-10?"warn":""}
     });
   }
