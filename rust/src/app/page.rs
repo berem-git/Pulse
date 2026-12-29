@@ -55,12 +55,14 @@ pub struct App {
     whea: Option<Errors>, // the log of Windows, for the warnings
 }
 
-/// ms between two readings while they are shown over a game.
-const GAME: i64 = 500;
+/// ms of the timer while the readings are shown over a game and change every `game` ms: a whole part of `own`, the pace of the fans, so that they keep it.
+fn shared(own: i64, game: i64) -> i64 {
+    own / ((own + game - 1) / game).max(1)
+}
 
-/// The timer came for the readings over a game: with `since` ms gone, the pass of the fans that comes every `pace` ms is not due yet.
-fn early(since: i64, pace: i64) -> bool {
-    since + GAME / 2 < pace
+/// The timer came every `pace` ms for the readings over a game: with `since` ms gone, the pass of the fans that comes every `own` ms is not due yet.
+fn early(since: i64, own: i64, pace: i64) -> bool {
+    since + pace / 2 < own
 }
 
 fn media() -> PathBuf {
@@ -322,12 +324,12 @@ impl App {
 
     pub fn tick(&mut self) {
         let (own, shown) = (self.config.interval_ms as i64, overlay::needs());
-        let pace = if shown != 0 { own.min(GAME) } else { own };
+        let pace = if shown != 0 { shared(own, overlay::every()) } else { own };
         if self.pace != pace {
             self.pace = pace;
             unsafe { SetTimer(handle(), TICK, pace as u32, None) };
         }
-        if shown != 0 && early(ticks() - self.passed, own) {
+        if shown != 0 && early(ticks() - self.passed, own, pace) {
             self.fans.look(shown & BOARD != 0);
             self.read_monitor_if_wanted();
             return;
@@ -1103,18 +1105,20 @@ pub fn tray_preset(id: &str) {
 mod tests {
     use super::*;
 
-    /// The timer comes every half a second or a little later; the fans get their pass as often as without a game.
+    /// Whatever the readings over a game need, the fans get their pass as often as without it.
     #[test]
     fn the_fans_keep_their_pace_over_a_game() {
-        for (own, late) in [(2000, 0), (2000, 15), (1500, 9), (1000, 30), (500, 12)] {
+        for (own, game, late) in [(2000, 500, 0), (2000, 500, 15), (2000, 1500, 15), (2000, 5000, 15), (1500, 1000, 9), (1000, 500, 30), (500, 500, 12)] {
+            let pace = shared(own, game);
+            assert!(pace <= game && pace >= 500, "{own} {game}: {pace}");
             let (mut passed, mut passes) = (0, 0);
-            for now in (1..=1200).map(|i| i * (GAME + late)) {
-                if !early(now - passed, own) {
-                    assert!((now - passed - own).abs() <= GAME / 2 + late, "{own} {late}: {}", now - passed);
+            for now in (1..=1200).map(|i| i * (pace + late)) {
+                if !early(now - passed, own, pace) {
+                    assert!((now - passed - own).abs() <= pace / 2 + late, "{own} {game} {late}: {}", now - passed);
                     (passed, passes) = (now, passes + 1);
                 }
             }
-            assert!((passes * own - passed).abs() <= passed / 10, "{own} {late}: {passes}");
+            assert!((passes * own - passed).abs() <= passed / 10, "{own} {game} {late}: {passes}");
         }
     }
 

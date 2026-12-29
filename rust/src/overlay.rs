@@ -37,13 +37,14 @@ pub struct Settings {
     pub corner: u8,  // 0 top left, 1 top right, 2 bottom left, 3 bottom right
     pub size: i32,   // %
     pub shade: i32,  // how dark the background is, %
+    pub every: i32,  // ms between two changes of the numbers
     pub rows: Vec<Row>,
 }
 
 const CTRL_Z: u32 = 0x0002_005A;
 
 impl Default for Settings {
-    fn default() -> Self { Self { on: false, key: CTRL_Z, corner: 0, size: 100, shade: 50, rows: standard() } }
+    fn default() -> Self { Self { on: false, key: CTRL_Z, corner: 0, size: 100, shade: 50, every: 500, rows: standard() } }
 }
 
 impl Settings {
@@ -52,7 +53,7 @@ impl Settings {
         if !(1..=254).contains(&(self.key & 0xFFFF)) || self.key >> 16 > 7 {
             self.key = CTRL_Z;
         }
-        (self.corner, self.size, self.shade) = (self.corner.min(3), self.size.clamp(50, 200), self.shade.clamp(0, 100));
+        (self.corner, self.size, self.shade, self.every) = (self.corner.min(3), self.size.clamp(50, 200), self.shade.clamp(0, 100), self.every.clamp(500, 5000));
         self.rows.truncate(30);
         for row in &mut self.rows {
             row.name = row.name.chars().take(24).collect();
@@ -551,7 +552,7 @@ const TIMER: usize = 1;
 const SLOW: u32 = 1000; // ms between two looks at what is in front
 const CALM: u32 = 100; // the same over a game
 const FAST: u32 = 15; // with a graph: every tick of the clock of Windows, 64 a second
-const FRESH: Duration = Duration::from_millis(500); // between two changes of the numbers
+const FIRST: u32 = 6; // changes of the numbers that come every half a second: right after the start the sensors are still being read
 const BATCH: Duration = Duration::from_millis(40); // of frames: well below `BEHIND`
 /// Frames a second that make a program a game: one that draws only when something changes has fewer.
 const PLAYING: usize = 10;
@@ -559,6 +560,7 @@ const PLAYING: usize = 10;
 static WINDOW: AtomicIsize = AtomicIsize::new(0);
 static NEEDS: AtomicU64 = AtomicU64::new(0);
 static SETTINGS: Mutex<Option<Settings>> = Mutex::new(None);
+static EVERY: AtomicU64 = AtomicU64::new(500);
 static THREAD: Mutex<Option<JoinHandle<()>>> = Mutex::new(None);
 static STATUS: Mutex<Status> = Mutex::new(Status { game: String::new(), hidden: false, error: String::new() });
 
@@ -577,13 +579,20 @@ pub fn needs() -> u64 {
     NEEDS.load(Relaxed)
 }
 
+/// How often, in ms.
+pub fn every() -> i64 {
+    EVERY.load(Relaxed) as i64
+}
+
 fn status() -> Value {
     let status = lock(&STATUS);
     json!({ "game": status.game, "hidden": status.hidden, "error": status.error })
 }
 
 pub fn set(settings: &Settings) {
-    *lock(&SETTINGS) = Some(settings.clone().sane());
+    let settings = settings.clone().sane();
+    EVERY.store(settings.every as u64, Relaxed);
+    *lock(&SETTINGS) = Some(settings.clone());
     let mut thread = lock(&THREAD);
     if thread.is_none() && settings.on {
         *thread = Some(thread::spawn(run));
@@ -612,7 +621,7 @@ fn run() {
         }
     };
     let mut overlay = Overlay { window, settings: Settings::default(), process: 0, playing: false, hidden: false, frames: None, canvas: None, look: None, found: Found::default(), pace: Pace::default(),
-        flushed: None, drawn: None, pause: 0, shown: false, listening: false, pressed: false };
+        flushed: None, drawn: None, changes: 0, pause: 0, shown: false, listening: false, pressed: false };
     WINDOW.store(window.0 as isize, Relaxed);
     overlay.change();
     let mut message = MSG::default();
@@ -700,6 +709,7 @@ struct Overlay {
     pace: Pace,
     flushed: Option<Instant>, // the last batch of frames
     drawn: Option<Instant>,   // the last time with new numbers; None: everything has to be drawn
+    changes: u32,             // of the numbers since the readings are shown
     pause: u32,               // of the timer
     shown: bool,
     listening: bool,
@@ -738,7 +748,7 @@ impl Overlay {
         if std::mem::take(&mut self.shown) {
             let _ = unsafe { ShowWindow(self.window, SW_HIDE) };
         }
-        (self.frames, self.drawn) = (None, None);
+        (self.frames, self.drawn, self.changes) = (None, None, 0);
     }
 
     fn tick(&mut self) {
@@ -772,7 +782,8 @@ impl Overlay {
             frames.flush();
             self.flushed = Some(Instant::now());
         }
-        if self.drawn.is_none_or(|last| last.elapsed() >= FRESH) {
+        let every = Duration::from_millis(if self.changes < FIRST { 500 } else { self.settings.every as u64 });
+        if self.drawn.is_none_or(|last| last.elapsed() >= every) {
             self.drawn = None;
             let (fps, times) = frames.times();
             (self.pace.fps, self.pace.lows) = (fps, lows(&times));
@@ -782,6 +793,7 @@ impl Overlay {
             if !self.playing {
                 return Ok(());
             }
+            self.changes += 1;
             NEEDS.store(parts(&self.settings.shown()), Relaxed);
             if fps > 0 && let Some(name) = program(self.process) {
                 lock(&STATUS).game = format!("{name} · {fps} FPS");
@@ -989,10 +1001,10 @@ mod tests {
 
     #[test]
     fn settings_are_brought_into_their_limits() {
-        assert_eq!(Settings { on: true, key: 0x0009_005A, corner: 9, size: 5, shade: 900, rows: vec![Row::new(Kind::Values, &"я".repeat(99), ["fps", "неизвестно", ""])] }.sane(),
-            Settings { on: true, key: CTRL_Z, corner: 3, size: 50, shade: 100, rows: vec![Row::new(Kind::Values, &"я".repeat(24), ["fps", "", ""])] });
+        assert_eq!(Settings { on: true, key: 0x0009_005A, corner: 9, size: 5, shade: 900, every: 0, rows: vec![Row::new(Kind::Values, &"я".repeat(99), ["fps", "неизвестно", ""])] }.sane(),
+            Settings { on: true, key: CTRL_Z, corner: 3, size: 50, shade: 100, every: 500, rows: vec![Row::new(Kind::Values, &"я".repeat(24), ["fps", "", ""])] });
         assert_eq!(serde_json::from_str::<Settings>("{}").unwrap(), Settings::default());
-        let own = Settings { on: true, key: 0x79, corner: 1, size: 120, shade: 0, rows: vec![] }; // F10 alone
+        let own = Settings { on: true, key: 0x79, corner: 1, size: 120, shade: 0, every: 2500, rows: vec![] }; // F10 alone
         assert_eq!(own.clone().sane(), own);
     }
 
@@ -1002,7 +1014,7 @@ mod tests {
     fn the_window_lets_everything_through() {
         let before = unsafe { GetForegroundWindow() };
         let mut overlay = Overlay { window: create().unwrap(), settings: Settings { corner: 3, ..Default::default() }, process: 0, playing: true, hidden: false, frames: None, canvas: None, look: None,
-            found: example().0, pace: example().1, flushed: None, drawn: None, pause: 0, shown: false, listening: false, pressed: false };
+            found: example().0, pace: example().1, flushed: None, drawn: None, changes: 0, pause: 0, shown: false, listening: false, pressed: false };
         let screen = RECT { left: 0, top: 0, right: 1920, bottom: 1080 };
         overlay.draw(screen).unwrap();
         overlay.drawn = None;

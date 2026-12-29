@@ -5,7 +5,7 @@
   for(let i=0;i<10;i++)names[96+i]="Num "+i;
   const letter=code=>code>=48&&code<=57||code>=65&&code<=90;
   const nameOf=key=>[...[[2,"Ctrl"],[1,"Alt"],[4,"Shift"]].filter(([bit])=>key>>16&bit).map(m=>m[1]),letter(key&0xFFFF)?String.fromCharCode(key&0xFFFF):names[key&0xFFFF]||"клавиша "+(key&0xFFFF)].join(" + ");
-  const keyButton=$("#overlayKey"),corners=[...$("#overlayCorner").children],size=$("#overlaySize"),shade=$("#overlayShade");
+  const keyButton=$("#overlayKey"),corners=[...$("#overlayCorner").children],size=$("#overlaySize"),shade=$("#overlayShade"),every=$("#overlayEvery");
   const host=$("#overlayRows"),picture=$("#overlayPicture"),standardButton=$("#overlayStandard");
   const kinds={threads:"Загрузка потоков процессора",graph:"График времени кадров",gap:"Пустая строка"},MOST=30;
   const node=(tag,text,cls)=>{const n=document.createElement(tag);n.textContent=text||"";if(cls)n.className=cls;return n};
@@ -15,9 +15,9 @@
     on.classList.toggle("on",own.on);on.setAttribute("aria-checked",String(own.on));
     keyButton.textContent=asking?"Нажмите клавиши… Esc — отмена":nameOf(own.key);
     corners.forEach((b,i)=>{b.classList.toggle("on",i===own.corner);b.setAttribute("aria-pressed",String(i===own.corner))});
-    for(const [range,value] of [[size,own.size],[shade,own.shade]]){
+    for(const [range,value] of [[size,own.size],[shade,own.shade],[every,own.every]]){
       range.value=value;range.style.setProperty("--p",(value-range.min)/(range.max-range.min)*100+"%");
-      range.nextElementSibling.textContent=value+" %";
+      range.nextElementSibling.textContent=range===every?(value/1000).toLocaleString("ru")+" сек":value+" %";
     }
   }
   // The answer to the second message brings the new picture.
@@ -98,7 +98,7 @@
   // ---------- the rest ----------
   $("#overlayOn").onclick=()=>change({on:!own.on});
   corners.forEach((b,i)=>b.onclick=()=>change({corner:i}));
-  for(const [range,name] of [[size,"size"],[shade,"shade"]]){
+  for(const [range,name] of [[size,"size"],[shade,"shade"],[every,"every"]]){
     range.oninput=()=>{own[name]=+range.value;sent=Date.now();show()};
     range.onchange=()=>change({[name]:+range.value});
   }
@@ -139,5 +139,5 @@
   // A plain browser shows an example.
   const example=[rowOf("values","{cpu}",["cpuClock","","cpuHeat"]),rowOf("threads"),rowOf("values","AVG/1%",["fpsAverage","fpsLow1",""]),rowOf("graph")];
   if(!window.chrome?.webview)showOverlay({standard:example,items:[["fpsAverage","Кадры","FPS средний"],["fpsLow1","Кадры","FPS: худший 1 %"],["cpuClock","Процессор","Частота P- и E-ядер"],["cpuHeat","Процессор","Температура процессора"]],names:{"{cpu}":"13700KF"},picture:null,
-    settings:{on:true,key:0x2005A,corner:0,size:100,shade:50,rows:structuredClone(example)},status:{game:"Game.exe · 131 FPS",hidden:false,error:""}});
+    settings:{on:true,key:0x2005A,corner:0,size:100,shade:50,every:500,rows:structuredClone(example)},status:{game:"Game.exe · 131 FPS",hidden:false,error:""}});
 })();
