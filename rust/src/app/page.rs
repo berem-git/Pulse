@@ -174,6 +174,7 @@ impl App {
         let _ = attempt(|| { self.fans.stop(None); Ok(()) });
         super::gpu::stop();
         super::limits::stop();
+        let _ = attempt(|| { super::rails::stop(); Ok(()) });
         let _ = unsafe { KillTimer(handle(), TICK) };
         let _ = attempt(|| { self.tools.stop(); self.stop_design(); Ok(()) });
         if self.accent.is_some() && !self.rgb_dark {

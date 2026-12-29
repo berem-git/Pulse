@@ -90,12 +90,12 @@ fn keep(file: &str, memory: &impl Serialize) -> Res<()> {
     fs::write(folder().join(file), text).map_err(|e| format!("{file} не записался: {e}"))
 }
 
-fn kept<M: DeserializeOwned + Default>(file: &str) -> M {
+pub fn kept<M: DeserializeOwned + Default>(file: &str) -> M {
     fs::read_to_string(folder().join(file)).ok().and_then(|text| serde_json::from_str(&text).ok()).unwrap_or_default()
 }
 
 /// Windows counts its starts.
-fn boot() -> u32 {
+pub fn boot() -> u32 {
     RegKey::predef(HKEY_LOCAL_MACHINE).open_subkey(r"SYSTEM\CurrentControlSet\Control\Session Manager\Memory Management\PrefetchParameters")
         .and_then(|key| key.get_value("BootId")).unwrap_or(0)
 }

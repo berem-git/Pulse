@@ -136,7 +136,7 @@ impl Config {
 }
 
 /// The file is there whole or as it was before.
-fn replace(file: &Path, write: impl FnOnce(&mut File) -> std::io::Result<()>) -> Res<()> {
+pub fn replace(file: &Path, write: impl FnOnce(&mut File) -> std::io::Result<()>) -> Res<()> {
     let mut new = file.as_os_str().to_owned();
     new.push(".tmp");
     let new = PathBuf::from(new);

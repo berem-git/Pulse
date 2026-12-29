@@ -203,7 +203,7 @@ fn handle_message(message: u32, w: WPARAM, l: LPARAM) -> Option<isize> {
         SHOW => show(),
         RESTART => page::restart(),
         TRAY => match l.0 as u32 {
-            WM_LBUTTONDBLCLK => show(),
+            WM_LBUTTONUP => show(),
             WM_RBUTTONUP => tray_menu(),
             _ => {}
         },

@@ -383,6 +383,7 @@
     <div class="navGroup" role="group" aria-label="Железо">
       <button data-page="gpu"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"><path d="M3 4v16M3 7h16a2 2 0 0 1 2 2v6a2 2 0 0 1-2 2H3M7 17v3h7v-3"/><circle cx="9" cy="12" r="2.2"/><circle cx="16" cy="12" r="2.2"/></svg>Видеокарта</button>
       <button data-page="processor"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" stroke-linecap="round"><rect x="6" y="6" width="12" height="12" rx="2"/><rect x="10" y="10" width="4" height="4" rx=".8"/><path d="M9 6V3M15 6V3M9 21v-3M15 21v-3M6 9H3M6 15H3M21 9h-3M21 15h-3"/></svg>Процессор</button>
+      <button data-page="ram"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" stroke-linecap="round"><rect x="2" y="6" width="20" height="10" rx="2"/><path d="M7 9.500v3M12 9.500v3M17 9.500v3M6 16v3M10 16v3M14 16v3M18 16v3"/></svg>Память</button>
       <button data-page="fans" hidden>
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="2"/><path d="M12 10c0-4 1-7 4-7s3 4-2 7M14 12c4 0 7 1 7 4s-4 3-7-2M12 14c0 4-1 7-4 7s-3-4 2-7M10 12c-4 0-7-1-7-4s4-3 7 2"/></svg>
       Кулеры</button>
@@ -501,6 +502,16 @@
       <p class="diskNote">Если ползунка не хватает, введите своё число в поле. Когда Pulse закрыт, действуют настройки BIOS. <button class="lookLink" id="cpuBios">Вернуть как в BIOS</button></p>
       <div class="card entries applyBar" id="cpuChanged" hidden><p role="status">Настройки изменены, процессор их ещё не получил.</p><button class="ghost" id="cpuReset">Сбросить</button><button class="primary" id="cpuApply">Применить</button></div>
     </div>
+  </section>
+  <section id="ram" class="utility">
+    <header class="page"><div><h1>Память</h1><p>Напряжения планок и контроллера памяти. Названия как в BIOS MSI.</p></div></header>
+    <div class="card" id="ramTop"><h3 id="ramName">Память</h3><div id="ramLive"></div></div>
+    <div class="card entries">
+      <div class="toolRow"><div><b>Напряжение</b><small>Плюс помогает удержать частоту и низкие тайминги, но сильнее греет. Минус холоднее, но память может ошибаться, а её ошибки незаметно портят файлы: меняйте по одному шагу и проверяйте тестом памяти. Когда Pulse закрыт или компьютер перезагружен, действует напряжение BIOS. <button class="lookLink" id="ramBack" hidden>Вернуть как в BIOS</button></small></div></div>
+      <div id="ramRails"><p class="diskNote" role="status">Читаю напряжения…</p></div>
+      <div id="ramFixed"></div>
+    </div>
+    <div class="card entries applyBar" id="ramChanged" hidden><p role="status">Напряжение изменено, но ещё не применено.</p><button class="ghost" id="ramReset">Сбросить</button><button class="primary" id="ramApply">Применить</button></div>
   </section>
   <section id="lcd">
     <header class="page"><div><h1>Экран AIO</h1><p id="lcdStatus">Thermalright · Медиатека</p></div><div class="pill" id="lcdPill">…</div></header>
@@ -711,6 +722,7 @@
     <div class="card entries">
       <div class="toolRow"><div><b>Копия настроек</b><small>Профили, кривые, подсветка и картинки экрана — в один файл.</small></div><button class="ghost" id="bkSave">Сохранить…</button><button class="ghost" id="bkLoad">Восстановить…</button></div>
       <div class="toolRow"><div><b id="version">Версия Pulse</b><small id="versionNote">Новая версия скачивается с GitHub. Настройки сохраняются.</small></div><button class="ghost" id="releaseCheck">Проверить обновление</button></div>
+      <div class="toolRow"><div><b>BIOS</b><small>Компьютер перезагрузится и сам откроет BIOS, нажимать Delete при включении не нужно.</small></div><button class="ghost" id="biosRestart">Перезагрузить в BIOS</button></div>
     </div>
     <div class="card" id="releaseCard" role="region" aria-labelledby="releaseTitle" hidden>
       <div class="releaseHead"><img src="icon.png" alt=""><div><b id="releaseTitle"></b><small></small></div><button class="primary">Обновить</button></div>
@@ -895,6 +907,7 @@ $("#autorun").onclick = () => post({ type: "autostart", on: !S.autostart });
 $("#darkLock").onclick = () => post({ type: "darkLock", on: S.darkLock === false });
 $("#alerts").onclick = () => post({ type: "alerts", on: S.alerts === false });
 $("#bkSave").onclick = () => post({ type: "backup" });
+$("#biosRestart").onclick = () => confirm("Компьютер перезагрузится сразу и откроет BIOS. Сохраните открытые документы. Перезагрузить?") && post({ type: "restartToBios" });
 $("#bkLoad").onclick = () => confirm("Текущие настройки заменятся настройками из копии. Продолжить?") && post({ type: "restore" });
 $("#speed").oninput = e => { ui.speed = +e.target.value; syncRgb(false); }; // the board has 3 speeds: 0 / 50 / 100 %
 $("#bright").oninput = e => { ui.brightness = +e.target.value; syncRgb(false); };
@@ -1618,6 +1631,7 @@ if (!window.chrome?.webview) {
 <script src="look.js"></script>
 <script src="gpu.js"></script>
 <script src="limits.js"></script>
+<script src="ram.js"></script>
 <script src="updates.js"></script>
 <script>post({ type: "ready" });</script>
 </body>

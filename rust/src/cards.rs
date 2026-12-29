@@ -6,6 +6,7 @@ use crate::radeon::Radeon;
 use crate::shared::{Hardware, Sensor};
 use serde_json::{Value, json};
 use std::ffi::{CStr, CString, c_char, c_void};
+use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
 use std::time::{Duration, Instant};
 use windows::Win32::Foundation::HMODULE;
 use windows::Win32::System::LibraryLoader::{GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW};
@@ -388,9 +389,22 @@ const PAGE: u8 = 0x0B;
 const THERMOMETER_OFF: u8 = 0x1A;
 const TEMPERATURE: u8 = 0x31;
 /// Set voltages in the power chip of a module, see `decode_rails` in monitor.rs.
-const RAILS: [u8; 4] = [0x21, 0x25, 0x27, 0x2B];
+pub(crate) const RAILS: [u8; 4] = [0x21, 0x25, 0x27, 0x2B];
+/// VDD and VDDQ may go this many steps away from the BIOS: 50 mV in the extended range. It is 25 mV in the usual one, and still not
+/// more than 50 if the chip of some maker tells its range in another place. The owner allowed 50 mV on 29.12.2026, do not make it more.
+pub(crate) const MOST_STEPS: i32 = 5;
+
+/// Millivolts of one step of VDD (0) and VDDQ (1) by the range register, whose bits 7:6 and 2:1 belong to other supplies.
+pub(crate) fn rail_step(rail: usize, range: i32) -> i32 {
+    if range & [0x20, 0x18][rail] != 0 { 10 } else { 5 }
+}
+
+/// Set when a voltage was written: the monitoring reads them once more.
+static RAILS_MOVED: AtomicBool = AtomicBool::new(false);
 /// What the same chip measures at its outputs and in which units, see `decode_power`. It measures all the time, nothing has to be switched on.
 const METERS: [u8; 5] = [0x0C, 0x0E, 0x0F, 0x1A, 0x1B];
+/// Bit 2 of the same chip: 1 = its voltages may be changed, 0 = closed until the power is removed (datasheet of the Richtek RTQ5132, 15.3).
+const MODE: u8 = 0x2F;
 
 const HUBS: u8 = 0x50; // slot 0
 const POWER_CHIPS: u8 = 0x48;
@@ -400,21 +414,25 @@ enum Transfer {
     ReadByte,
     ReadWord,
     WriteByte(u8),
+    /// VDD or VDDQ. `bios`: what the register held before Pulse.
+    SetRail { value: u8, bios: u8 },
 }
 
-/// Everything that may go over the bus. A wrong write to a module can destroy it: the only one here selects the first page of
-/// the hub's memory, never add another.
+/// Everything that may go over the bus. A wrong write to a module can destroy it: there are only two here, the one that selects the
+/// first page of the hub's memory and VDD and VDDQ close to the BIOS. Never add another without the owner's word.
 fn allowed(address: u8, command: u8, what: Transfer) -> bool {
     match (address, command) {
         (0x50..=0x57, DEVICE_TYPE | 0x01 | CAPABILITY | THERMOMETER_OFF) => what == Transfer::ReadByte,
         (0x50..=0x57, PAGE) => matches!(what, Transfer::ReadByte | Transfer::WriteByte(0)),
         (0x50..=0x57, TEMPERATURE) => what == Transfer::ReadWord,
-        (0x48..=0x4F, command) if RAILS.contains(&command) || METERS.contains(&command) => what == Transfer::ReadByte,
+        // Bit 0 is no part of the voltage.
+        (0x48..=0x4F, 0x21 | 0x25) if let Transfer::SetRail { value, bios } = what => value & 1 == bios & 1 && (value as i32 - bios as i32).abs() <= 2 * MOST_STEPS,
+        (0x48..=0x4F, command) if RAILS.contains(&command) || METERS.contains(&command) || command == MODE => what == Transfer::ReadByte,
         _ => false,
     }
 }
 
-struct Bus<D = Module> {
+pub(crate) struct Bus<D = Module> {
     driver: D,
     write_protected: bool, // the BIOS closed the modules for writing; it stays so
 }
@@ -426,7 +444,7 @@ struct Dimm {
 }
 
 impl<D: Driver> Bus<D> {
-    fn new(driver: D) -> Self {
+    pub fn new(driver: D) -> Self {
         let mut answer = [1];
         let known = driver.execute("ioctl_write_protection", &[0], &mut answer);
         Self { driver, write_protected: !known || answer[0] != 0 }
@@ -441,7 +459,7 @@ impl<D: Driver> Bus<D> {
         let (read, protocol, data) = match what {
             Transfer::ReadByte => (1, 2, 0),
             Transfer::ReadWord => (1, 3, 0),
-            Transfer::WriteByte(value) => (0, 2, value as i64),
+            Transfer::WriteByte(value) | Transfer::SetRail { value, .. } => (0, 2, value as i64),
         };
         let mut answer = [0];
         self.driver.execute("ioctl_smbus_xfer", &[address as i64, read, command as i64, protocol, data], &mut answer).then_some(answer[0] as u16)
@@ -471,7 +489,22 @@ impl<D: Driver> Bus<D> {
         Some(Dimm { slot, measures, hardware: Hardware { kind: "Memory", name, slot: Some(slot as i32), sensors: vec![sensor], ..Default::default() } })
     }
 
-    fn power_chip<const N: usize>(&self, slot: u8, commands: [u8; N]) -> Option<[i32; N]> {
+    pub fn has_module(&self, slot: u8) -> bool {
+        self.dimm(slot).is_some()
+    }
+
+    /// The BIOS left the voltages of this module open.
+    pub fn rails_open(&self, slot: u8) -> bool {
+        self.power_chip(slot, [MODE]).is_some_and(|[mode]| mode & 4 != 0)
+    }
+
+    /// `rail`: 0 is VDD, 1 is VDDQ. Only rails.rs calls it.
+    pub fn set_rail(&self, slot: u8, rail: usize, value: u8, bios: u8) -> bool {
+        RAILS_MOVED.store(true, SeqCst);
+        self.transfer(POWER_CHIPS + slot, RAILS[rail], Transfer::SetRail { value, bios }).is_some()
+    }
+
+    pub fn power_chip<const N: usize>(&self, slot: u8, commands: [u8; N]) -> Option<[i32; N]> {
         let mut values = [0; N];
         for (value, command) in values.iter_mut().zip(commands) {
             *value = self.transfer(POWER_CHIPS + slot, command, Transfer::ReadByte)? as u8 as i32;
@@ -481,13 +514,14 @@ impl<D: Driver> Bus<D> {
 
     /// One pass. While `searching`, looks for modules not found yet and reads the rails of those that are.
     fn read(&self, dimms: &mut Vec<Dimm>, searching: bool) {
+        let moved = RAILS_MOVED.swap(false, SeqCst);
         for slot in (0..8).filter(|_| searching) {
             if !dimms.iter().any(|d| d.slot == slot) {
                 dimms.extend(self.dimm(slot));
             }
         }
         for dimm in dimms {
-            if searching && dimm.hardware.rails.is_none() {
+            if moved || searching && dimm.hardware.rails.is_none() {
                 dimm.hardware.rails = self.power_chip(dimm.slot, RAILS);
             }
             dimm.hardware.meters = self.power_chip(dimm.slot, METERS);
@@ -506,7 +540,7 @@ fn celsius(raw: u16) -> f32 {
     if raw & 0x1000 != 0 { (raw & !0x1000) as f32 * 0.0625 - 256.0 } else { raw as f32 * 0.0625 }
 }
 
-fn bus_lock() -> Option<MailboxLock> {
+pub(crate) fn bus_lock() -> Option<MailboxLock> {
     MailboxLock::named(w!(r"Global\Access_SMBUS.HTP.Method"), w!("D:(A;;GA;;;WD)"))
 }
 
@@ -568,39 +602,53 @@ pub fn check() -> Value {
         let _lock = bus_lock()?;
         Some((0..8).map(|slot| {
             let hub = [DEVICE_TYPE, DEVICE_TYPE + 1, CAPABILITY, PAGE, THERMOMETER_OFF].map(|command| bus.hub(slot, command));
-            json!({ "slot": slot, "registers 0, 1, 5, 11, 26": hub, "temperature": bus.transfer(HUBS + slot, TEMPERATURE, Transfer::ReadWord), "rails": bus.power_chip(slot, RAILS), "meters": bus.power_chip(slot, METERS) })
+            json!({ "slot": slot, "registers 0, 1, 5, 11, 26": hub, "temperature": bus.transfer(HUBS + slot, TEMPERATURE, Transfer::ReadWord), "rails": bus.power_chip(slot, RAILS), "meters": bus.power_chip(slot, METERS),
+                "register 47": bus.power_chip(slot, [MODE]), "voltagesOpen": bus.power_chip(slot, [MODE]).map(|[mode]| mode & 4 != 0) })
         }).collect::<Vec<_>>())
     });
     json!({ "passes": passes, "smbus": { "open": bus.is_some(), "writeProtected": bus.map(|b| b.write_protected), "slots": slots } })
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use std::cell::RefCell;
 
     /// A bus with DDR5 modules that behave like the strictest hubs: with another page selected their registers read as 0.
     #[derive(Default)]
-    struct Fake {
+    pub(crate) struct Fake {
         registers: RefCell<Vec<(u8, u8, u16)>>, // address, command, value
         written: RefCell<Vec<(i64, i64, i64)>>,
         protected: bool,
+        deaf: RefCell<Option<i64>>, // the address that takes no writes
     }
 
     impl Fake {
-        fn with(modules: &[u8]) -> Self {
+        pub fn with(modules: &[u8]) -> Self {
             let fake = Fake::default();
             for slot in modules {
                 let hub = [(DEVICE_TYPE, 0x51), (1, 0x18), (CAPABILITY, 3), (PAGE, 0), (THERMOMETER_OFF, 0), (TEMPERATURE, 0x02A4)];
                 fake.registers.borrow_mut().extend(hub.map(|(command, value)| (0x50 + slot, command, value)));
-                fake.registers.borrow_mut().extend([(0x21, 0x82), (0x25, 0xFC), (0x27, 0x78), (0x2B, 0x62)].map(|(c, v)| (0x48 + slot, c, v)));
+                fake.registers.borrow_mut().extend([(0x21, 0x82), (0x25, 0xFC), (0x27, 0x78), (0x2B, 0x62), (0x2F, 0x5E)].map(|(c, v)| (0x48 + slot, c, v)));
                 fake.registers.borrow_mut().extend([(0x0C, 8), (0x0E, 2), (0x0F, 1), (0x1A, 0), (0x1B, 5)].map(|(c, v)| (0x48 + slot, c, v)));
             }
             fake
         }
 
-        fn put(&self, address: u8, command: u8, value: u16) {
+        pub fn put(&self, address: u8, command: u8, value: u16) {
             self.registers.borrow_mut().iter_mut().find(|r| r.0 == address && r.1 == command).unwrap().2 = value;
+        }
+
+        pub fn get(&self, address: u8, command: u8) -> u16 {
+            self.registers.borrow().iter().find(|r| r.0 == address && r.1 == command).unwrap().2
+        }
+
+        pub fn written(&self) -> Vec<(i64, i64, i64)> {
+            self.written.borrow().clone()
+        }
+
+        pub fn refuse(&self, address: i64) {
+            *self.deaf.borrow_mut() = Some(address);
         }
     }
 
@@ -615,9 +663,14 @@ mod tests {
             assert!(allowed(address as u8, command as u8, match (read, protocol) {
                 (1, 2) => Transfer::ReadByte,
                 (1, 3) => Transfer::ReadWord,
+                // All modules here start with the same voltages.
+                (0, 2) if address < 0x50 => Transfer::SetRail { value: data as u8, bios: if command == 0x21 { 0x82 } else { 0xFC } },
                 (0, 2) => Transfer::WriteByte(data as u8),
                 _ => panic!("{input:?}"),
             }));
+            if read == 0 && *self.deaf.borrow() == Some(address) {
+                return false;
+            }
             if read == 0 {
                 self.written.borrow_mut().push((address, command, data));
                 self.put(address as u8, command as u8, data as u16);
@@ -642,6 +695,14 @@ mod tests {
             // Neither the flash memory of a hub nor anything besides hubs and power chips.
             if command >= 0x80 || !(0x48..=0x57).contains(&address) {
                 assert!(!allowed(address, command, Transfer::ReadByte) && !allowed(address, command, Transfer::ReadWord));
+            }
+        }
+        assert!((0x48..=0x4F).all(|chip| allowed(chip, MODE, Transfer::ReadByte)));
+        // The voltages: only those two registers of a power chip and only close to the BIOS, bit 0 as it was.
+        for (address, command) in bytes.clone().flat_map(|a| bytes.clone().map(move |c| (a, c))) {
+            for (value, bios) in [(0x82, 0x82), (0x8C, 0x82), (0x78, 0x82), (0x8E, 0x82), (0x76, 0x82), (0x83, 0x82), (0, 0xFF), (0xFF, 0)] {
+                let close = [0x82, 0x8C, 0x78].contains(&value);
+                assert_eq!(allowed(address, command, Transfer::SetRail { value, bios }), close && (0x48..=0x4F).contains(&address) && [0x21, 0x25].contains(&command));
             }
         }
         let refused = Fake::with(&[0]);

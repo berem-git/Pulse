@@ -28,6 +28,7 @@ mod pcinfo;
 mod programs;
 mod radeon;
 mod radeon_tuning;
+mod rails;
 mod release;
 mod removal;
 mod ryzen;

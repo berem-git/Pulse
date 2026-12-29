@@ -85,7 +85,7 @@ impl Driver for Module {
 }
 
 /// The GET commands of the overclocking mailbox. From 0x10 on the next number up is always the matching SET, which changes the voltage of the
-/// processor: never add one. Those the owner may use are Write::Offset and Write::Current.
+/// processor: never add one. Those the owner may use are Write::Offset, also for the system agent, and Write::Current.
 #[derive(Clone, Copy)]
 pub(crate) enum Get {
     Capabilities = 0x01,
@@ -143,9 +143,31 @@ pub(crate) const HIGHEST: i32 = 102;
 /// `data` is what the mailbox tells about a domain: the offset of the voltage in the bits 31:21. Only the offset may differ from the BIOS.
 /// Cores, ring and the L2 of the E-cores, no other domain is touched.
 fn fits_offset(domain: u8, data: u32, bios: u32) -> bool {
-    const OVERRIDE: u32 = 1 << 20;
     let fits = data == bios || (DEEPEST..=HIGHEST).contains(&(data as i32 >> 21)) && bios & OVERRIDE == 0;
     [0, 2, 5].contains(&domain) && (data ^ bios) << 11 == 0 && fits
+}
+
+/// The system agent, it feeds the memory controller.
+const AGENT: u8 = 4;
+/// 1.00 and 1.35 V in 1/1024 V. The owner chose them on 29.12.2026, do not make them wider.
+const LEAST_AGENT: i32 = 1024;
+const MOST_AGENT: i32 = 1382;
+pub(crate) const OVERRIDE: u32 = 1 << 20;
+
+/// The fixed voltage in the answer to VoltageOffset, 1/1024 V.
+pub(crate) fn target(data: u32) -> i32 {
+    (data >> 8 & 0xFFF) as i32
+}
+
+/// What the fixed voltage may be. A BIOS outside of these bounds widens them to its own value and not further.
+pub(crate) fn agent_range(bios: u32) -> [i32; 2] {
+    [target(bios).min(LEAST_AGENT), target(bios).max(MOST_AGENT)]
+}
+
+/// Only the fixed voltage may differ, and only when the BIOS has set one.
+pub(crate) fn fits_agent(data: u32, bios: u32) -> bool {
+    let [least, most] = agent_range(bios);
+    data == bios || bios & OVERRIDE != 0 && (data ^ bios) & !(0xFFF << 8) == 0 && (least..=most).contains(&target(data))
 }
 
 /// Quarters of an ampere: with less the PC is hardly usable.
@@ -222,7 +244,7 @@ impl<D: Driver> Registers<D> {
         self.msr.execute("ioctl_write_msr", &[index as i64, value as i64], &mut [])
     }
 
-    /// `bios`: what the register held before Pulse. This, `set_offset` and `set_current` are the only ways to change a setting of the processor.
+    /// `bios`: what the register held before Pulse. This, `set_offset`, `set_agent` and `set_current` are the only ways to change a setting of the processor.
     pub fn set_limit(&self, limit: Limit, value: u64, bios: u64) -> bool {
         limit.allows(value, bios, self.least_power()) && self.write(Write::Limit(limit, value))
     }
@@ -237,6 +259,16 @@ impl<D: Driver> Registers<D> {
     /// Hold MailboxLock. `bios`: what VoltageOffset answered before Pulse. The caller reads it back: a BIOS may refuse without an error.
     pub fn set_offset(&self, domain: u8, data: u32, bios: u32) -> bool {
         fits_offset(domain, data, bios) && self.exchange(Write::Offset(domain, data)).is_some()
+    }
+
+    /// Hold MailboxLock. What the system agent can and what it is set to.
+    pub fn agent(&self) -> Option<[u32; 2]> {
+        Some([self.oc_mailbox(Get::Capabilities, AGENT)?, self.oc_mailbox(Get::VoltageOffset, AGENT)?])
+    }
+
+    /// Hold MailboxLock. `bios`: what `agent` answered before Pulse. The caller reads it back.
+    pub fn set_agent(&self, data: u32, bios: u32) -> bool {
+        fits_agent(data, bios) && self.exchange(Write::Offset(AGENT, data)).is_some()
     }
 
     /// Hold MailboxLock. `bios`: what IccMax answered before Pulse. The caller reads it back.

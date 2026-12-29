@@ -344,9 +344,9 @@ body.mini {grid-template-columns:72px 1fr}
 #look label.toolRow{cursor:pointer}
 #lookStatus:empty{min-height:0;margin:0}
 #lookBody>.studioLine{margin-bottom:14px}
-#gpu .card,#processor .card{margin-bottom:16px}
-#gpuTop,#cpuTop{padding:20px 22px}
-#gpuTop h3,#cpuTop h3{font-size:20px;margin:0 0 4px}
+#gpu .card,#processor .card,#ram .card{margin-bottom:16px}
+#gpuTop,#cpuTop,#ramTop{padding:20px 22px}
+#gpuTop h3,#cpuTop h3,#ramTop h3{font-size:20px;margin:0 0 4px}
 #gpuWho,#cpuWho{color:var(--muted);line-height:1.5}
 #gpuWho::before,#cpuWho::before{content:"";display:inline-block;width:8px;height:8px;border-radius:50%;margin-right:9px;background:var(--faint)}
 #gpuWho.ok::before,#cpuWho.ok::before{background:var(--ok)}
@@ -372,7 +372,7 @@ body.mini {grid-template-columns:72px 1fr}
 #rgbChanged,#lcdChanged{margin-top:16px}
 .pageTabs{margin-bottom:18px;flex-wrap:wrap}
 /* One look for the title of a block inside a card. */
-.extras summary,.stage>.studioLine>b,.inspector>.studioLine>b,.savedDesigns>b,#weatherPanel b,#gpuRest .toolRow>div>b,#cpuRest .toolRow>div>b,.lookMod>.toolRow>div>b,#settings .toolRow>div>b{font-size:15px;font-weight:650}
+.extras summary,.stage>.studioLine>b,.inspector>.studioLine>b,.savedDesigns>b,#weatherPanel b,#gpuRest .toolRow>div>b,#cpuRest .toolRow>div>b,#ram .toolRow>div>b,.lookMod>.toolRow>div>b,#settings .toolRow>div>b{font-size:15px;font-weight:650}
 #settings .card+.card{margin-top:14px}
 #settings .toolRow>button{flex:none}
 /* A new version of Pulse, with the colours of its icon on the edge. */
@@ -432,6 +432,8 @@ body.mini {grid-template-columns:72px 1fr}
 .gpuLegend small{margin-left:auto}
 .gpuLine{display:grid;grid-template-columns:130px minmax(80px,1fr) 92px 170px;align-items:center;gap:14px;padding:9px 0;color:#b5b2cb;font-size:13px}
 .gpuLine input[type=range]{width:100%}
+.railLine{grid-template-columns:150px minmax(80px,1fr) 64px 190px}
+.railLine b{color:var(--text);text-align:right;font-variant-numeric:tabular-nums}
 .gpuLine output{color:var(--muted);font-variant-numeric:tabular-nums}
 #gpuFanCurve{height:240px}
 #gpuFanPoints{display:grid;grid-template-columns:130px repeat(var(--n,5),minmax(56px,92px));align-items:center;gap:10px 14px;padding:6px 0;color:#b5b2cb;font-size:13px}

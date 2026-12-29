@@ -1,5 +1,6 @@
 //! The readings of the «Мониторинг» tab, shared with RivaTuner in the layout and under the names HWiNFO uses,
 //! so an overlay made for HWiNFO keeps working without it.
+use crate::cards::rail_step;
 use crate::disk::Res;
 use crate::number::decimal;
 use crate::pawnio::{Driver, Get, MailboxLock, Registers};
@@ -38,12 +39,12 @@ pub const DISKS: u64 = 16;
 pub const ALL: u64 = 31;
 const PAST: u32 = 600; // seconds a graph of the page goes back
 
-/// What a page of «Мониторинг» shows: the drives are for RivaTuner only. Vcore of the processor page is measured by the board.
+/// What a page of «Мониторинг» shows: the drives are for RivaTuner only. Vcore and VDD2 of the memory controller are measured by the board.
 pub fn parts_of(page: &str) -> u64 {
     match page {
         "Процессор" => CPU | BOARD,
         "Видеокарта" => GPU,
-        "Память" => MEMORY,
+        "Память" => MEMORY | BOARD,
         "Плата" => BOARD,
         _ => ALL & !DISKS,
     }
@@ -617,14 +618,13 @@ const BOARD_NAMES: [(&str, &str, &str, &str); 10] = [
 
 /// VDD, VDDQ and VPP the BIOS set in a DDR5 power chip: 0.8 V + 5 mV steps, 10 mV in the extended range of an overclocked module;
 /// VPP from 1.5 V. The measured voltages need a write to that chip, so they stay out.
-fn decode_rails(registers: [i32; 4]) -> Option<[f64; 3]> {
+pub(crate) fn decode_rails(registers: [i32; 4]) -> Option<[f64; 3]> {
     let [a, b, c, range] = registers;
     if registers.iter().any(|&r| r < 0) {
         return None; // the bus did not answer
     }
-    let rail = |value: i32, extended: i32| 0.8 + (value >> 1) as f64 * if range & extended != 0 { 0.010 } else { 0.005 };
-    // Bits 7:6 and 2:1 of the range register belong to the 1.8 V and 1.0 V supplies.
-    let rails = [rail(a, 0x20), rail(b, 0x18), 1.5 + (c >> 1) as f64 * 0.005];
+    let rail = |rail: usize, value: i32| 0.8 + (value >> 1) as f64 * rail_step(rail, range) as f64 / 1000.0;
+    let rails = [rail(0, a), rail(1, b), 1.5 + (c >> 1) as f64 * 0.005];
     ((1.0..=2.1).contains(&rails[0]) && (1.0..=2.1).contains(&rails[1]) && (1.6..=2.1).contains(&rails[2])).then_some(rails)
 }
 
@@ -870,7 +870,7 @@ mod tests {
 
     #[test]
     fn a_page_reads_only_its_own_parts() {
-        assert_eq!([parts_of("Видеокарта"), parts_of("Процессор"), parts_of("Обзор")], [GPU, CPU | BOARD, ALL & !DISKS]);
+        assert_eq!([parts_of("Видеокарта"), parts_of("Процессор"), parts_of("Память"), parts_of("Обзор")], [GPU, CPU | BOARD, MEMORY | BOARD, ALL & !DISKS]);
         assert_eq!(CPU | BOARD | MEMORY | GPU | DISKS, ALL);
     }
 

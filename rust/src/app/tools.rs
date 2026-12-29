@@ -2,7 +2,7 @@
 //! a thread of its own, step by step, and goes to the thread of the window for the state, the dialogs and the page.
 use super::page::{App, flag, int, text};
 use super::window::{self, Pick, app, ask, attempt, confirm, guard, lock, post, visible, with};
-use super::{core, exe, folder, folders, gpu, known, limits, persona, startup_folders, updates, user, web};
+use super::{core, exe, folder, folders, gpu, known, limits, persona, rails, startup_folders, updates, user, web};
 use crate::cards::Cards;
 use crate::cleanup;
 use crate::disk::DiskIndex;
@@ -648,6 +648,8 @@ pub fn on_message(a: &mut App, kind: &str, m: &Value) -> Res<()> {
             }).unwrap_or(Ok(()))
         }),
         "launchProgram" => a.launch_program(),
+        "restartToBios" => background(restart_to_bios),
+        "ramVolts" | "ramApply" => rails::on_message(kind, m)?,
         _ if kind.starts_with("update") => updates::on_message(a, kind, m)?,
         _ if kind.starts_with("gpu") => gpu::on_message(a, kind, m)?,
         _ if kind.starts_with("limits") => limits::on_message(a, kind, m)?,
@@ -662,6 +664,14 @@ pub fn background(work: impl FnOnce() -> Res<()> + Send + 'static) {
     thread::spawn(move || if let Err(e) = attempt(work) {
         post(move || web::toast(&e, true));
     });
+}
+
+/// At once; a program with a file that is not saved may still stop it, as with every restart.
+fn restart_to_bios() -> Res<()> {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let done = std::process::Command::new(format!(r"{}\System32\shutdown.exe", known(&FOLDERID_Windows))).args(["/r", "/fw", "/t", "0"]).creation_flags(CREATE_NO_WINDOW).output();
+    if done.is_ok_and(|output| output.status.success()) { Ok(()) } else { Err("Windows не смогла перезагрузить компьютер в BIOS. Перезагрузите его сами и нажимайте Delete или F2.".into()) }
 }
 
 fn send_volumes() {
