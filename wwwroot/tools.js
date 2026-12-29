@@ -388,9 +388,14 @@
     const host=outputs.startups,query=$("#startFilter").value.trim().toLowerCase();
     host.replaceChildren();
     $("#startCount").textContent="Включено "+startups.filter(x=>x.enabled).length+" из "+startups.length;
-    for(const entry of startups.filter(x=>x.name.toLowerCase().includes(query))){
+    const kinds={StartupFolder:"Папка автозагрузки",App:"Приложение из Магазина",Task:"Задача Планировщика"};
+    const found=startups.filter(x=>(x.name+" "+x.command).toLowerCase().includes(query)).sort((a,b)=>!!a.when-!!b.when); // those of the schedule go last
+    for(const [i,entry] of found.entries()){
+      if(!i||!entry.when!==!found[i-1].when)host.append(node("h2",entry.when?"По расписанию и событиям":"Вместе с Windows"));
       const row=node("div","","toolRow"),body=node("div"),toggle=node("button","","switch"+(entry.enabled?" on":""));
-      body.append(node("b",entry.name),node("small",entry.scope+" · "+(entry.group==="StartupFolder"?"Папка автозагрузки":entry.group)));
+      const own=entry.group==="Task"&&!entry.editable;
+      body.append(node("b",entry.name),node("small",[entry.when,entry.scope,kinds[entry.group]||entry.group,own&&"меняется в «Настройках Pulse»"].filter(Boolean).join(" · ")));
+      if(entry.command){const command=node("small",entry.command,"command");command.title=entry.command;body.append(command)}
       toggle.setAttribute("aria-label",entry.name);toggle.setAttribute("aria-pressed",entry.enabled);
       toggle.disabled=!entry.editable;
       toggle.onclick=()=>{toggle.disabled=true;post({type:"startupToggle",entry})};

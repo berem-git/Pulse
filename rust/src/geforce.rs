@@ -266,7 +266,7 @@ impl Card for GeForce {
         let deltas = (0..curve.len()).map(|i| if i == 0 { 0 } else { offsets.0[offset_word(i)] as i32 / self.units }).collect();
         let states = self.ask::<PSTATE_WORDS>(PSTATES, 0)?;
         let memory = pstate_clock(&states, 4).ok_or("драйвер не говорит частоту памяти")?[3] / 1000 - self.limits.memory_clock;
-        Ok(State { curve, deltas, memory, power: self.nvml.power(), fan: self.nvml.fans.as_ref().and_then(|fans| fans.driven(self.nvml.device)) })
+        Ok(State { curve, deltas, memory, power: if self.limits.power[1] == 0 { 0 } else { self.nvml.power() }, fan: self.nvml.fans.as_ref().and_then(|fans| fans.driven(self.nvml.device)) })
     }
 
     fn temperature(&mut self) -> Res<f32> {
@@ -300,7 +300,12 @@ impl Card for GeForce {
         if !(self.limits.power[0]..=self.limits.power[2]).contains(&mw) {
             return Err("лимит мощности вне пределов карты".into());
         }
-        ok(unsafe { (self.nvml.set_power)(self.nvml.device, mw) }, "Лимит мощности")
+        const NOT_SUPPORTED: i32 = 3; // in laptops the PC itself holds the limit
+        match unsafe { (self.nvml.set_power)(self.nvml.device, mw) } {
+            NOT_SUPPORTED => self.limits.power = [0; 3],
+            status => ok(status, "Лимит мощности")?,
+        }
+        Ok(())
     }
 
     fn set_fans(&mut self, percent: u32) -> Res<()> {

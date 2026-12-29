@@ -141,6 +141,8 @@ aside { overflow-y:auto; scrollbar-width:thin; scrollbar-color:#474354 transpare
 .toolRow>div,.toolRow>button:first-of-type:not(.switch),.copyRow>button:first-child {text-align:left;flex:1;min-width:0}
 .toolRow small {display:block;margin-top:3px}
 .toolRow .switch {flex:none}
+#startData h2{margin:18px 0 6px}
+#startData .command{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .toolRow input{width:17px;height:17px;accent-color:#a64dff}
 .toolRow button:hover,.copyRow button:hover{color:#c798ff}
 .fileList {max-height:290px;overflow:auto;background:#0002;border-radius:10px;padding:0 12px;font-size:13px}

@@ -1,4 +1,4 @@
-//! «Автозагрузка»: the Run keys and startup folders with the switches of Windows, and Pulse's own logon task.
+//! «Автозагрузка»: the Run keys, startup folders, apps of the Store and scheduled tasks with the switches of Windows, and Pulse's own logon task.
 use crate::disk::{Res, compare_names};
 use crate::launcher::scheduler;
 use crate::programs::on_com_thread;
@@ -11,18 +11,22 @@ use std::os::windows::fs::MetadataExt;
 use std::os::windows::process::CommandExt;
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
-use windows::Win32::System::TaskScheduler::{TASK_CREATE_OR_UPDATE, TASK_CREATION, TASK_LOGON_INTERACTIVE_TOKEN};
-use windows::core::{BSTR, VARIANT};
+use windows::Win32::Foundation::{VARIANT_BOOL, VARIANT_TRUE};
+use windows::Win32::System::TaskScheduler::*;
+use windows::Win32::UI::Shell::SHLoadIndirectString;
+use windows::core::{BSTR, HSTRING, Interface, VARIANT};
 use winreg::enums::*;
 use winreg::{RegKey, RegValue};
 
 const RUN: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
 const RUN32: &str = r"Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Run";
 const APPROVED: &str = r"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved";
+/// What Windows knows about the apps of the Store: which are installed, and `State` of their startup tasks.
+const APPS: &str = r"Software\Classes\Local Settings\Software\Microsoft\Windows\CurrentVersion\AppModel";
 const MINE: &str = "Мой профиль";
 const EVERYONE: &str = "Все пользователи";
 
-#[derive(PartialEq, Serialize, Deserialize)]
+#[derive(Default, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Entry {
     name: String,
@@ -30,6 +34,9 @@ struct Entry {
     group: String,
     enabled: bool,
     editable: bool,
+    id: String,      // where the switch is: the key of an app, the path of a task
+    when: String,    // of a task that does not start together with Windows
+    command: String, // of a task: its name alone says little
 }
 
 fn text(e: impl std::fmt::Display) -> String {
@@ -79,27 +86,168 @@ fn list(hives: &[RegKey; 2], folders: &Value) -> Res<Vec<Entry>> {
                     .filter(|v| matches!(v.vtype, REG_BINARY | REG_NONE | REG_DWORD_BIG_ENDIAN)).map(|v| v.bytes);
                 let enabled = state.as_ref().and_then(|s| s.first()).is_none_or(|first| first % 2 == 0);
                 let editable = state.is_none_or(|s| s.len() == 12 && matches!(s[0], 2 | 3));
-                entries.push(Entry { name, scope: scope.into(), group: group.into(), enabled, editable });
+                entries.push(Entry { name, scope: scope.into(), group: group.into(), enabled, editable, ..Default::default() });
             }
         }
     }
-    let wide = |e: &Entry| e.name.encode_utf16().collect::<Vec<_>>();
-    // The same name in another case: small letters first.
-    entries.sort_by(|a, b| compare_names(&wide(a), &wide(b)).then_with(|| b.name.cmp(&a.name)));
+    entries.extend(apps(&hives[0])?);
+    sort(&mut entries);
     Ok(entries)
 }
 
+fn sort(entries: &mut [Entry]) {
+    let wide = |e: &Entry| e.name.encode_utf16().collect::<Vec<_>>();
+    // The same name in another case: small letters first.
+    entries.sort_by(|a, b| compare_names(&wide(a), &wide(b)).then_with(|| b.name.cmp(&a.name)));
+}
+
+/// The states are those of StartupTaskState: 0 off, 1 switched off by the user, 2 on, 3 and 4 off and on by a policy.
+/// An app that is on by its maker's wish starts only after it was opened once or the user has switched it on.
+fn apps(hive: &RegKey) -> Res<Vec<Entry>> {
+    let mut entries = vec![];
+    let Some(families) = found(hive.open_subkey(format!(r"{APPS}\SystemAppData")))? else { return Ok(entries) };
+    for family in families.enum_keys().flatten() {
+        let Ok(key) = families.open_subkey(&family) else { continue };
+        let Ok(package) = key.open_subkey("Schemas").and_then(|schemas| schemas.get_value::<String, _>("PackageFullName")) else { continue };
+        let Ok(installed) = hive.open_subkey(format!(r"{APPS}\Repository\Packages\{package}")) else { continue }; // the states outlive the app
+        let yes = |key: &RegKey, name: &str| key.get_value::<u32, _>(name).is_ok_and(|value| value != 0);
+        for task in key.enum_keys().flatten() {
+            let Ok(switch) = key.open_subkey(&task) else { continue };
+            let Ok(state) = switch.get_value::<u32, _>("State") else { continue };
+            entries.push(Entry {
+                name: app_name(&package, &installed.get_value::<String, _>("DisplayName").unwrap_or_default()), scope: MINE.into(), group: "App".into(),
+                enabled: state == 4 || state == 2 && (yes(&key, "WasEverActivated") || yes(&switch, "UserEnabledStartupOnce")), editable: state <= 2, id: format!(r"{family}\{task}"), ..Default::default()
+            });
+        }
+    }
+    Ok(entries)
+}
+
+/// `shown` may be a reference to a text inside the package.
+fn app_name(package: &str, shown: &str) -> String {
+    let name = package.split('_').next().unwrap_or(package);
+    let Some(text) = shown.strip_prefix("ms-resource:") else { return if shown.is_empty() { name } else { shown }.into() };
+    let text = match text {
+        _ if text.starts_with("//") => text.into(),
+        _ if text.starts_with('/') => format!("//{name}{text}"),
+        _ if text.contains('/') => format!("//{name}/{text}"),
+        _ => format!("//{name}/Resources/{text}"),
+    };
+    let mut buffer = [0; 256];
+    let read = unsafe { SHLoadIndirectString(&HSTRING::from(format!("@{{{package}?ms-resource:{text}}}")), &mut buffer, None) };
+    let read = read.map(|()| String::from_utf16_lossy(&buffer).trim_end_matches('\0').to_string()).unwrap_or_default();
+    if read.is_empty() { name.into() } else { read }
+}
+
+/// The tasks that start a program by themselves, without those of Windows. Needs COM. One that cannot be read must not hide the rest.
+fn tasks() -> windows::core::Result<Vec<Entry>> {
+    let mut entries = vec![];
+    let mut folders = vec![scheduler()?.1];
+    while let Some(folder) = folders.pop() {
+        unsafe {
+            if let Ok(inner) = folder.GetFolders(0) {
+                folders.extend((1..=inner.Count()?).filter_map(|i| inner.get_Item(&VARIANT::from(i)).ok())
+                    .filter(|folder| folder.Path().is_ok_and(|path| !path.to_string().eq_ignore_ascii_case(r"\Microsoft\Windows"))));
+            }
+            if let Ok(found) = folder.GetTasks(TASK_ENUM_HIDDEN.0) {
+                entries.extend((1..=found.Count()?).filter_map(|i| task(&found.get_Item(&VARIANT::from(i)).ok()?).ok()?));
+            }
+        }
+    }
+    Ok(entries)
+}
+
+/// None: it runs no program or never starts by itself.
+fn task(task: &IRegisteredTask) -> windows::core::Result<Option<Entry>> {
+    unsafe {
+        let definition = task.Definition()?;
+        let (triggers, actions) = (definition.Triggers()?, definition.Actions()?);
+        let mut count = 0;
+        triggers.Count(&mut count)?;
+        let mut kinds = vec![];
+        for i in 1..=count {
+            let trigger = triggers.get_Item(i)?;
+            let (mut on, mut kind) = (VARIANT_BOOL::default(), TASK_TRIGGER_TYPE2::default());
+            trigger.Enabled(&mut on)?;
+            trigger.Type(&mut kind)?;
+            if on.as_bool() {
+                kinds.push(kind);
+            }
+        }
+        actions.Count(&mut count)?;
+        let Some(program) = (1..=count).find_map(|i| actions.get_Item(i).ok()?.cast::<IExecAction>().ok()) else { return Ok(None) };
+        let Some(when) = when(&kinds) else { return Ok(None) };
+        let (mut path, mut arguments) = (BSTR::new(), BSTR::new());
+        program.Path(&mut path)?;
+        program.Arguments(&mut arguments)?;
+        let id = task.Path()?.to_string();
+        Ok(Some(Entry {
+            name: task_name(&task.Name()?.to_string()), group: "Task".into(), enabled: task.Enabled()? == VARIANT_TRUE,
+            editable: id != format!(r"\{TASK}"), // has its own switch in «Настройки Pulse»
+            id, when: when.into(), command: format!("{path} {arguments}").trim().into(), ..Default::default()
+        }))
+    }
+}
+
+/// Empty: together with Windows. None: never.
+fn when(triggers: &[TASK_TRIGGER_TYPE2]) -> Option<&'static str> {
+    let first = *triggers.first()?;
+    Some(match first {
+        _ if triggers.iter().any(|kind| matches!(*kind, TASK_TRIGGER_LOGON | TASK_TRIGGER_BOOT)) => "",
+        TASK_TRIGGER_DAILY => "Каждый день",
+        TASK_TRIGGER_WEEKLY => "Каждую неделю",
+        TASK_TRIGGER_MONTHLY | TASK_TRIGGER_MONTHLYDOW => "Каждый месяц",
+        TASK_TRIGGER_TIME => "По времени",
+        TASK_TRIGGER_IDLE => "Когда компьютер простаивает",
+        _ => "По событию Windows",
+    })
+}
+
+/// Without the numbers of the user and of the task that programs add: `Update_{B2FE1952-…}`, `Update S-1-5-21-…`.
+fn task_name(name: &str) -> String {
+    let short = name.split(" S-1-5-").next().unwrap_or(name).split('{').next().unwrap_or(name).trim_end_matches(['_', '-', ' ', '.']);
+    if short.is_empty() { name } else { short }.into()
+}
+
+/// What the page shows.
+fn all(hives: &[RegKey; 2], folders: &Value) -> Res<Vec<Entry>> {
+    let mut entries = list(hives, folders)?;
+    entries.extend(on_com_thread(tasks)?.map_err(|e| format!("Планировщик заданий: {}", e.message()))?);
+    sort(&mut entries);
+    Ok(entries)
+}
+
+fn toggle_task(item: &Entry) -> Res<()> {
+    on_com_thread(|| {
+        let text = |e: windows::core::Error| format!("Планировщик заданий: {}", e.message());
+        if !item.editable || !tasks().map_err(text)?.contains(item) {
+            return Err(STALE.into());
+        }
+        unsafe { scheduler().and_then(|(_, root)| root.GetTask(&BSTR::from(&item.id))).and_then(|task| task.SetEnabled(VARIANT_BOOL::from(!item.enabled))) }.map_err(text)
+    })?
+}
+
+const STALE: &str = "Обновите список автозагрузки.";
+
 fn toggle(hives: &[RegKey; 2], folders: &Value, item: &Entry) -> Res<()> {
     if !item.editable || !list(hives, folders)?.contains(item) {
-        return Err("Обновите список автозагрузки.".into());
+        return Err(STALE.into());
     }
     let hive = &hives[usize::from(item.scope != MINE)];
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).map_err(text)?;
+    if item.group == "App" {
+        // As the Task Manager does it.
+        let key = hive.open_subkey_with_flags(format!(r"{APPS}\SystemAppData\{}", item.id), KEY_READ | KEY_WRITE).map_err(text)?;
+        let (extra, value) = if item.enabled { ("LastDisabledTime", now.as_secs() as u32) } else { ("UserEnabledStartupOnce", 1) };
+        key.set_value(extra, &value).map_err(text)?;
+        return key.set_value("State", &(if item.enabled { 1u32 } else { 2 })).map_err(text);
+    }
     let (states, _) = hive.create_subkey_with_flags(format!(r"{APPROVED}\{}", item.group), KEY_READ | KEY_WRITE).map_err(text)?;
     let mut bytes = vec![0; 12];
     bytes[0] = if item.enabled { 3 } else { 2 };
     if item.enabled {
         // FILETIME: when it was switched off.
-        let now = SystemTime::now().duration_since(UNIX_EPOCH).map_err(text)?.as_nanos() / 100 + 116_444_736_000_000_000;
+        let now = now.as_nanos() / 100 + 116_444_736_000_000_000;
         bytes[4..].copy_from_slice(&(now as u64).to_le_bytes());
     }
     states.set_raw_value(&item.name, &RegValue { bytes, vtype: REG_BINARY }).map_err(text)
@@ -192,8 +340,9 @@ pub fn call(op: &str, m: &Value) -> Option<Res<Value>> {
     let hives = [RegKey::predef(HKEY_CURRENT_USER), RegKey::predef(HKEY_LOCAL_MACHINE)];
     let word = |name: &str| m[name].as_str().unwrap_or_default();
     Some(match op {
-        "startupList" => list(&hives, &m["folders"]).map(|entries| json!(entries)),
-        "startupToggle" => serde_json::from_value(m["entry"].clone()).map_err(text).and_then(|entry| toggle(&hives, &m["folders"], &entry)).map(Value::from),
+        "startupList" => all(&hives, &m["folders"]).map(|entries| json!(entries)),
+        "startupToggle" => serde_json::from_value(m["entry"].clone()).map_err(text)
+            .and_then(|entry: Entry| if entry.group == "Task" { toggle_task(&entry) } else { toggle(&hives, &m["folders"], &entry) }).map(Value::from),
         "autostartSet" => set_autostart(m["on"] == true, word("exe"), word("user")).map(Value::from),
         "autostartEnabled" => exists(TASK).map(Value::from),
         _ => return None,
@@ -204,8 +353,6 @@ pub fn call(op: &str, m: &Value) -> Option<Res<Value>> {
 mod tests {
     use super::*;
     use windows::Win32::System::Registry::{HKEY, REG_VALUE_TYPE, RegSetValueExW};
-    use windows::Win32::System::TaskScheduler::TASK_VALIDATE_ONLY;
-    use windows::core::HSTRING;
 
     #[test]
     fn entries_are_listed_and_switched() {
@@ -255,6 +402,31 @@ mod tests {
         toggle(&hives, &folders, &entries[0]).unwrap();
         assert_eq!(state().bytes, [2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
 
+        let app = |family: &str, package: &str, task: &str, state: u32| {
+            hives[0].create_subkey(format!(r"{APPS}\SystemAppData\{family}\Schemas")).unwrap().0.set_value("PackageFullName", &package).unwrap();
+            hives[0].create_subkey(format!(r"{APPS}\SystemAppData\{family}\{task}")).unwrap().0.set_value("State", &state).unwrap();
+        };
+        for package in ["Maker.Chat_1_x64__abc", "Maker.Work_1_x64__abc"] {
+            hives[0].create_subkey(format!(r"{APPS}\Repository\Packages\{package}")).unwrap();
+        }
+        hives[0].open_subkey_with_flags(format!(r"{APPS}\Repository\Packages\Maker.Chat_1_x64__abc"), KEY_WRITE).unwrap().set_value("DisplayName", &"Chat").unwrap();
+        app("Maker.Chat_abc", "Maker.Chat_1_x64__abc", "Start", 2);
+        app("Maker.Work_abc", "Maker.Work_1_x64__abc", "Start", 3);
+        app("Maker.Gone_abc", "Maker.Gone_1_x64__abc", "Start", 2); // was removed
+        let chat = hives[0].open_subkey_with_flags(format!(r"{APPS}\SystemAppData\Maker.Chat_abc"), KEY_READ | KEY_WRITE).unwrap();
+        let shown = || list(&hives, &folders).unwrap().into_iter().filter(|e| e.group == "App").collect::<Vec<_>>();
+        let state = |name: &str| hives[0].open_subkey(format!(r"{APPS}\SystemAppData\Maker.Chat_abc\Start")).unwrap().get_value::<u32, _>(name).unwrap();
+        assert!(!shown()[0].enabled, "was never opened");
+        chat.set_value("WasEverActivated", &1u32).unwrap();
+        let entries = shown();
+        assert_eq!(entries.iter().map(|e| (e.name.as_str(), e.enabled, e.editable)).collect::<Vec<_>>(), [("Chat", true, true), ("Maker.Work", false, false)]);
+        toggle(&hives, &folders, &entries[0]).unwrap();
+        assert!(state("State") == 1 && state("LastDisabledTime") > 1_700_000_000);
+        assert!(toggle(&hives, &folders, &entries[0]).is_err(), "not the entry that was shown");
+        assert!(toggle(&hives, &folders, &entries[1]).is_err(), "a policy decides");
+        toggle(&hives, &folders, &shown()[0]).unwrap();
+        assert!(state("State") == 2 && state("UserEnabledStartupOnce") == 1);
+
         current_user.delete_subkey_all(format!(r"{parent}\startup")).unwrap();
         let _ = current_user.delete_subkey(&parent); // stays while another test has a key there
         fs::remove_dir_all(folder).unwrap();
@@ -274,6 +446,39 @@ mod tests {
         let xml = task_xml(r"D:\R&D <x>\a.exe", r"PC\o'user");
         assert!(xml.contains(r"<Command>D:\R&amp;D &lt;x&gt;\a.exe</Command>") && xml.contains(r"<WorkingDirectory>D:\R&amp;D &lt;x&gt;</WorkingDirectory>"));
         assert!(xml.matches(r"<UserId>PC\o&apos;user</UserId>").count() == 2 && xml.contains("<ExecutionTimeLimit>PT0S</ExecutionTimeLimit>"));
+    }
+
+    #[test]
+    fn tasks_are_named_and_sorted_by_their_start() {
+        assert_eq!(when(&[TASK_TRIGGER_WEEKLY, TASK_TRIGGER_LOGON]), Some(""));
+        assert_eq!(when(&[TASK_TRIGGER_DAILY, TASK_TRIGGER_TIME]), Some("Каждый день"));
+        assert_eq!(when(&[]), None);
+        assert_eq!(task_name("NvDriverUpdateCheckDaily_{B2FE1952-0186}"), "NvDriverUpdateCheckDaily");
+        assert_eq!(task_name("Firefox Background Update S-1-5-21-32 308046"), "Firefox Background Update");
+        assert_eq!(task_name("{B2FE1952-0186}"), "{B2FE1952-0186}");
+    }
+
+    /// Reads the real list and switches a task of its own that would start in 2099.
+    #[test]
+    #[ignore]
+    fn a_real_task_is_switched() {
+        let name = format!("PulseTest-{}", std::process::id());
+        let xml = task_xml(r"C:\Windows\System32\whoami.exe", &format!(r"{}\{}", std::env::var("USERDOMAIN").unwrap(), std::env::var("USERNAME").unwrap()))
+            .replace("HighestAvailable", "LeastPrivilege");
+        let (head, tail) = (xml.split_once("<LogonTrigger>").unwrap().0, xml.split_once("</LogonTrigger>").unwrap().1);
+        register(&name, &format!("{head}<TimeTrigger><StartBoundary>2099-01-01T00:00:00</StartBoundary><Enabled>true</Enabled></TimeTrigger>{tail}"), TASK_CREATE_OR_UPDATE).unwrap();
+        let own = || on_com_thread(tasks).unwrap().unwrap().into_iter().find(|e| e.id == format!(r"\{name}")).unwrap();
+        let before = own();
+        let first = toggle_task(&before);
+        let (off, stale) = (own(), toggle_task(&before));
+        let second = toggle_task(&off);
+        let after = own();
+        change_task(&["/Delete", "/TN", &name, "/F"]).unwrap();
+        assert!(first.is_ok() && second.is_ok() && stale.is_err());
+        assert!(before.enabled && !off.enabled && after == before && before.when == "По времени" && before.command.ends_with("whoami.exe --tray"));
+        for e in all(&[RegKey::predef(HKEY_CURRENT_USER), RegKey::predef(HKEY_LOCAL_MACHINE)], &json!(["", ""])).unwrap() {
+            println!("{} | {} | {} | {} | {} | {}", e.name, e.group, e.enabled, e.editable, e.when, e.command);
+        }
     }
 
     #[test]

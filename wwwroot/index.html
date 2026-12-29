@@ -577,7 +577,7 @@
   </section>
   <section id="programs">
     <header class="page"><div><h1>Программы</h1><p id="appsHint"></p></div></header>
-    <div class="seg pageTabs" id="appTabs"><button class="on" data-tab="launch" aria-pressed="true" data-hint="Запуск с нужным приоритетом и на выбранных ядрах. Профили сохраняются автоматически и действуют только при запуске через Pulse.">Профили запуска</button><button data-tab="startups" aria-pressed="false" data-hint="Программы, которые запускаются при входе в Windows.">Автозагрузка</button><button data-tab="appUpdates" aria-pressed="false" data-hint="Новые версии установленных программ из каталога winget.">Обновление</button><button data-tab="appRemoval" aria-pressed="false" data-hint="Удаление программ и того, что от них осталось.">Удаление</button></div>
+    <div class="seg pageTabs" id="appTabs"><button class="on" data-tab="launch" aria-pressed="true" data-hint="Запуск с нужным приоритетом и на выбранных ядрах. Профили сохраняются автоматически и действуют только при запуске через Pulse.">Профили запуска</button><button data-tab="startups" aria-pressed="false" data-hint="Программы, которые запускаются сами: вместе с Windows и по расписанию.">Автозагрузка</button><button data-tab="appUpdates" aria-pressed="false" data-hint="Новые версии установленных программ из каталога winget.">Обновление</button><button data-tab="appRemoval" aria-pressed="false" data-hint="Удаление программ и того, что от них осталось.">Удаление</button></div>
     <div id="launch">
     <div class="card">
       <div class="row programPicker">
@@ -614,7 +614,7 @@
     <div id="startups" class="utility" hidden>
       <div class="diskTools"><input class="inp" type="search" id="startFilter" placeholder="Поиск по названию"><span id="startCount"></span><button class="ghost" data-reload="startups">Обновить</button></div>
       <div class="card entries" id="startData"></div>
-      <p class="diskNote">Записи Run и ярлыки в папках автозагрузки. Изменения вступят в силу при следующем входе. Запуск самой Pulse включается в разделе «Настройки Pulse».</p>
+      <p class="diskNote">Записи Run, ярлыки в папках автозагрузки, приложения из Магазина и задачи Планировщика, кроме задач самой Windows. Изменения вступят в силу при следующем входе. Запуск самой Pulse включается в разделе «Настройки Pulse».</p>
     </div>
     <div id="appUpdates" class="utility" hidden>
       <p id="appUpdatesStatus" role="status"></p>

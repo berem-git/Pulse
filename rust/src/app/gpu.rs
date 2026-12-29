@@ -290,14 +290,17 @@ impl Tuner {
     fn copy(&mut self, name: String) -> Res<Profile> {
         let engine = self.open()?;
         let state = engine.card.state()?;
-        let factory = engine.card.limits().power[1].max(1);
+        let power = match engine.card.limits().power[1] {
+            0 => 100, // the card has no limit to change
+            factory => (state.power as f64 * 100.0 / factory as f64).round() as i32,
+        };
         let (mut points, [mut core, mut volts]) = (vec![], [0; 2]);
         if engine.card.limits().volts.is_some() {
             [core, volts] = [0, 1].map(|i| state.deltas.get(i).map_or(0, |d| d / 1000));
         } else if state.deltas.iter().any(|&d| d != 0) {
             points = state.deltas;
         }
-        Ok(Profile { id: new_id(), name, core, volts, memory: state.memory, power: (state.power as f64 * 100.0 / factory as f64).round() as i32, points, ..Default::default() })
+        Ok(Profile { id: new_id(), name, core, volts, memory: state.memory, power, points, ..Default::default() })
     }
 
     /// Only adds to the user's own profiles, the card is not touched.

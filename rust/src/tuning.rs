@@ -104,6 +104,7 @@ pub trait Card {
     /// The driver forgets the offsets of the curve with it.
     fn set_memory(&mut self, mhz: i32) -> Res<()>;
     fn set_deltas(&mut self, khz: &[i32]) -> Res<()>;
+    /// A driver that does not let the limit be changed is no error: the limits then have none, the rest of a profile still works.
     fn set_power(&mut self, mw: u32) -> Res<()>;
     fn set_fans(&mut self, percent: u32) -> Res<()>;
     fn release_fans(&mut self) -> Res<()>;
@@ -360,7 +361,7 @@ impl Engine {
         if factory != 0 && self.card.state()?.power != power {
             self.card.set_power(power)?;
         }
-        let state = self.card.state()?;
+        let (state, factory) = (self.card.state()?, self.card.limits().power[1]); // 0 now when the driver keeps the limit to itself
         if (state.memory - want.memory).abs() > 10 || state.power.abs_diff(power) > 2000 && factory != 0 {
             return Err("драйвер не принял частоту памяти или лимит мощности".into());
         }
@@ -454,6 +455,7 @@ mod tests {
         temperature: Res<f32>,
         writes: Vec<String>,
         refuses: bool, // takes the curve and does nothing
+        locked: bool,  // tells the power limit and does not let it be changed
     }
 
     #[derive(Clone)]
@@ -463,7 +465,7 @@ mod tests {
         fn new() -> Self {
             let limits = Limits { core: [-1000, 1000], core_clock: 2482, memory: [-1000, 3000], memory_clock: 14001, power: [250_000, 300_000, 300_000], fan: Some([30, 100]), volts: None, undervolt: [[975, 75], [925, 200], [900, 300]] };
             let state = State { curve: stock(), deltas: vec![0; 127], memory: 0, power: 300_000, fan: None };
-            Self(Rc::new(RefCell::new(Pc { limits, state, temperature: Ok(50.0), writes: vec![], refuses: false })))
+            Self(Rc::new(RefCell::new(Pc { limits, state, temperature: Ok(50.0), writes: vec![], refuses: false, locked: false })))
         }
         fn with<T>(&self, work: impl FnOnce(&mut Pc) -> T) -> T { work(&mut self.0.borrow_mut()) }
         fn writes(&self) -> Vec<String> { self.with(|pc| std::mem::take(&mut pc.writes)) }
@@ -484,7 +486,7 @@ mod tests {
         fn pci(&self) -> String { String::new() }
         fn limits(&self) -> &Limits { &self.1 }
         fn live(&self) -> Value { Value::Null }
-        fn state(&mut self) -> Res<State> { Ok(self.0.state()) }
+        fn state(&mut self) -> Res<State> { Ok(State { power: if self.1.power[1] == 0 { 0 } else { self.0.state().power }, ..self.0.state() }) }
         fn temperature(&mut self) -> Res<f32> { self.0.with(|pc| pc.temperature.clone()) }
         fn set_memory(&mut self, mhz: i32) -> Res<()> {
             assert!((self.1.memory[0]..=self.1.memory[1]).contains(&mhz));
@@ -502,6 +504,10 @@ mod tests {
         }
         fn set_power(&mut self, mw: u32) -> Res<()> {
             assert!((self.1.power[0]..=self.1.power[2]).contains(&mw));
+            if self.0.with(|pc| pc.locked) {
+                self.1.power = [0; 3];
+                return Ok(());
+            }
             self.0.with(|pc| { pc.state.power = mw; pc.writes.push(format!("power {mw}")); });
             Ok(())
         }
@@ -604,6 +610,24 @@ mod tests {
         e.tick(60_000, false);
         let state = fake.state();
         assert!(state.memory == 0 && state.power == 300_000 && state.fan.is_none() && state.deltas.iter().all(|&d| d == 0));
+    }
+
+    /// A GTX 1660 Ti of a laptop: the undervolt works without the power limit.
+    #[test]
+    fn a_locked_power_limit_does_not_stop_the_rest() {
+        let fake = Fake::new();
+        fake.with(|pc| (pc.locked, pc.state.power) = (true, 80_000));
+        let mut e = engine(&fake);
+        e.active = Some(quiet());
+        for i in 0..30 {
+            fake.with(|pc| pc.state.power = 80_000 + i as u32 * 1000); // the laptop moves it all the time
+            e.tick(i * 2000, false);
+        }
+        assert_eq!((e.blocked.as_deref(), e.applied()), (None, Some(&quiet())));
+        assert_eq!(fake.writes(), ["memory 500", "curve 0", "curve", "fan 40"]);
+        e.on = false;
+        e.tick(60_000, false);
+        assert_eq!(fake.writes(), ["memory 0", "curve 0", "fan auto"]);
     }
 
     #[test]
