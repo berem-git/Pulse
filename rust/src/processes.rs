@@ -105,11 +105,15 @@ fn grouped(list: &mut [Process], own: u32, windows: &str, mut about: impl FnMut(
     let mut family: HashMap<u32, i64> = HashMap::new();
     let mut found: HashMap<String, usize> = HashMap::new();
     let mut programs: Vec<Program> = vec![];
+    let mut home = String::new(); // the file of Pulse
     for p in list.iter() {
         let (path, ends) = about(p);
         let lower = path.to_lowercase();
-        // The page of Pulse runs in WebView2, as that of many programs: its processes are not to be ended together with theirs.
-        let mine = p.id == own || p.name.eq_ignore_ascii_case("msedgewebview2.exe") && family.get(&p.parent).is_some_and(|&born| born <= p.created);
+        // The page of Pulse runs in WebView2, as that of many programs: its processes are not to be ended together with theirs. Nor is the other process of Pulse, which draws the wallpaper.
+        let mine = p.id == own || !path.is_empty() && lower == home || p.name.eq_ignore_ascii_case("msedgewebview2.exe") && family.get(&p.parent).is_some_and(|&born| born <= p.created);
+        if p.id == own {
+            home = lower.clone();
+        }
         if mine {
             family.insert(p.id, p.created);
         }
@@ -232,7 +236,8 @@ mod tests {
     #[test]
     fn processes_are_put_together_by_their_program() {
         let mut list = vec![process(7, 5, 3, "msedgewebview2.exe"), process(5, 1, 2, "Pulse.exe"), process(8, 1, 4, "msedgewebview2.exe"), process(9, 5, 1, "msedgewebview2.exe"),
-            process(10, 1, 5, "svchost.exe"), process(11, 1, 6, "a.exe"), process(12, 11, 7, "A.exe"), process(13, 5, 8, "a.exe"), process(4, 0, 0, "System"), process(14, 1, 9, "guard.exe")];
+            process(10, 1, 5, "svchost.exe"), process(11, 1, 6, "a.exe"), process(12, 11, 7, "A.exe"), process(13, 5, 8, "a.exe"), process(4, 0, 0, "System"), process(14, 1, 9, "guard.exe"),
+            process(15, 1, 10, "Pulse.exe"), process(16, 15, 11, "msedgewebview2.exe")]; // the wallpaper
         let about = |p: &Process| match p.name.as_str() {
             "System" => (String::new(), false),
             "svchost.exe" => (r"C:\WINDOWS\System32\svchost.exe".into(), true),
@@ -241,7 +246,7 @@ mod tests {
         };
         let programs = grouped(&mut list, 5, r"C:\Windows", about);
         let shown: Vec<_> = programs.iter().map(|p| (p.id.as_str(), p.count, p.memory, p.windows, p.own, p.ends)).collect();
-        assert_eq!(shown, [("?System", 1, 10, true, false, false), (r"d:\apps\msedgewebview2.exe", 2, 20, false, false, true), ("pulse", 2, 20, false, true, false),
+        assert_eq!(shown, [("?System", 1, 10, true, false, false), (r"d:\apps\msedgewebview2.exe", 2, 20, false, false, true), ("pulse", 4, 40, false, true, false),
             (r"c:\windows\system32\svchost.exe", 1, 10, true, false, false), (r"d:\apps\a.exe", 3, 30, false, false, true), (r"d:\guard\guard.exe", 1, 10, false, false, false)]);
         for id in ["?System", "pulse", r"c:\windows\system32\svchost.exe", r"d:\guard\guard.exe", "no such"] {
             assert!(end(&programs, id).is_err(), "{id}");

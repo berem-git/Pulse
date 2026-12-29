@@ -22,6 +22,7 @@ mod limits;
 mod look;
 mod mft;
 mod monitor;
+mod motionbgs;
 mod number;
 mod overlay;
 mod panel;
@@ -41,6 +42,7 @@ mod startup;
 mod tuning;
 mod tweaks;
 mod updates;
+mod wallpaper;
 mod whea;
 mod winget;
 

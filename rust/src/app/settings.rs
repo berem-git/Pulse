@@ -7,6 +7,7 @@ use crate::ryzen;
 use crate::screen::Layout;
 use crate::shared::{Moment, Res, date, day_ms};
 use crate::tuning;
+use crate::wallpaper;
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -57,6 +58,8 @@ pub struct Config {
     pub ryzen: ryzen::Settings,
     #[serde(default, deserialize_with = "or_default")]
     pub overlay: overlay::Settings, // the readings over a game
+    #[serde(default, deserialize_with = "or_default")]
+    pub wallpaper: wallpaper::Settings,
 }
 
 #[derive(Clone, Serialize, Deserialize)]

@@ -2,7 +2,7 @@
 //! a thread of its own, step by step, and goes to the thread of the window for the state, the dialogs and the page.
 use super::page::{App, flag, int, text};
 use super::window::{self, Pick, app, ask, attempt, confirm, guard, lock, post, visible, with};
-use super::{core, exe, folder, folders, gpu, known, limits, persona, rails, startup_folders, updates, user, web};
+use super::{core, exe, folder, folders, gpu, known, limits, persona, rails, startup_folders, updates, user, wallpaper, web};
 use crate::cards::Cards;
 use crate::cleanup;
 use crate::disk::DiskIndex;
@@ -698,6 +698,7 @@ pub fn on_message(a: &mut App, kind: &str, m: &Value) -> Res<()> {
         _ if kind.starts_with("gpu") => gpu::on_message(a, kind, m)?,
         _ if kind.starts_with("limits") => limits::on_message(a, kind, m)?,
         _ if kind.starts_with("look") => persona::on_message(kind, m),
+        _ if kind.starts_with("wall") => wallpaper::on_message(a, kind, m)?,
         _ => {}
     }
     Ok(())

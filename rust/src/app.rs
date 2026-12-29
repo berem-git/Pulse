@@ -24,6 +24,7 @@ mod rails;
 mod settings;
 mod tools;
 mod updates;
+mod wallpaper;
 mod web;
 mod window;
 
@@ -86,6 +87,7 @@ pub fn run() -> i32 {
             let request = || serde_json::from_slice::<Value>(&settings::unbase64(payload)?).map_err(|e| e.to_string());
             return if admin { 5 } else { exit_code(request().and_then(|request| core("programWorker", json!({ "request": request })))) };
         }
+        ["--wallpaper"] => return if admin && !testing() { 5 } else { wallpaper::run() },
         _ => {}
     }
     if !admin && !testing() {
@@ -120,7 +122,7 @@ fn exit_code(result: Res<Value>) -> i32 {
 
 /// Parts of the program answer and its files are in place. The logic is checked by `cargo test`.
 fn selftest() -> Res<String> {
-    for file in ["index.html", "programs.css", "studio.css", "programs.js", "studio.js", "disks.js", "tools.js", "tweaks.js", "look.js", "gpu.js", "limits.js", "ram.js", "overlay.js", "processes.js", "icon.png", "scenes/0.png", "weather/landscapes.png", "weather/banks.png",
+    for file in ["index.html", "programs.css", "studio.css", "programs.js", "studio.js", "disks.js", "tools.js", "tweaks.js", "look.js", "wallpaper.js", "wallpaper.html", "gpu.js", "limits.js", "ram.js", "overlay.js", "processes.js", "icon.png", "scenes/0.png", "weather/landscapes.png", "weather/banks.png",
         "weather/winter.png"] {
         if !folder().join("wwwroot").join(file).is_file() {
             return Err(format!("selftest: нет файла wwwroot/{file}"));

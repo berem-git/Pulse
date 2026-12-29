@@ -184,6 +184,7 @@ fn start(number: u32, controller: ICoreWebView2Controller) -> windows::core::Res
         let hosts = view.cast::<ICoreWebView2_3>()?;
         hosts.SetVirtualHostNameToFolderMapping(w!("app.local"), &HSTRING::from(folder().join("wwwroot").as_path()), COREWEBVIEW2_HOST_RESOURCE_ACCESS_KIND_DENY_CORS)?;
         hosts.SetVirtualHostNameToFolderMapping(w!("lcd.local"), &HSTRING::from(folder().join("lcd").as_path()), COREWEBVIEW2_HOST_RESOURCE_ACCESS_KIND_ALLOW)?; // thumbnails
+        hosts.SetVirtualHostNameToFolderMapping(w!("wall.local"), &HSTRING::from(super::wallpaper::library().as_path()), COREWEBVIEW2_HOST_RESOURCE_ACCESS_KIND_DENY_CORS)?;
         let mut token = Default::default();
         view.add_WebMessageReceived(&WebMessageReceivedEventHandler::create(Box::new(|_, event| {
             if let Some(event) = event {

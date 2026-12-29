@@ -1,0 +1,414 @@
+//! «Живые обои» for the page: the list, the films from the catalogue, and the process that draws them (wallpaper.rs).
+use super::page::{App, new_id, text};
+use super::tools::background;
+use super::window::{self, Pick, ask, attempt, lock, post, with};
+use super::{exe, folder, known, web};
+use crate::motionbgs::{self, STOPPED};
+use crate::panel::Bitmap;
+use crate::programs::on_com_thread;
+use crate::removal::{recycle, same};
+use crate::shared::{Moment, Res, loading_text};
+use crate::wallpaper::{self, AGAIN, CHANGED, CLASS, FAILED, FILES, Item, PAUSED, STATUS, Settings, is_address, kind};
+use serde_json::{Value, json};
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
+use std::thread;
+use std::time::{Duration, Instant};
+use windows::Win32::Foundation::{HANDLE, HWND, SIZE};
+use windows::Win32::Graphics::Gdi::DeleteObject;
+use windows::Win32::System::JobObjects::*;
+use windows::Win32::System::Threading::*;
+use windows::Win32::UI::Shell::{FOLDERID_LocalAppData, IShellItemImageFactory, SHCreateItemFromParsingName, SIIGBF_BIGGERSIZEOK, SIIGBF_THUMBNAILONLY};
+use windows::Win32::UI::WindowsAndMessaging::{FindWindowExW, GetShellWindow, GetWindowThreadProcessId, PostMessageW, SMTO_ABORTIFHUNG, SendMessageTimeoutW, WM_CLOSE};
+use windows::core::{Error, HRESULT, HSTRING, Owned, PCWSTR, PWSTR, w};
+
+/// Downloaded films and the small pictures of the list.
+pub fn library() -> PathBuf {
+    folder().join("wallpapers")
+}
+
+// ---------- the process ----------
+
+struct Keeper {
+    on: bool,
+    running: bool,  // the thread that keeps the process alive
+    process: u32,   // 0: none
+    error: String,
+}
+
+static KEEPER: Mutex<Keeper> = Mutex::new(Keeper { on: false, running: false, process: 0, error: String::new() });
+
+/// `--wallpaper`: draws until Pulse ends it.
+pub fn run() -> i32 {
+    let read = || fs::read_to_string(folder().join("config.json")).map_err(|e| e.to_string()).and_then(|text| super::settings::Config::parse(&text)).map(|config| config.wallpaper.sane());
+    // The folder of Pulse may be closed to a normal user.
+    let data = Path::new(&known(&FOLDERID_LocalAppData)).join(r"Pulse\Wallpaper");
+    wallpaper::run(read, &folder().join(r"wwwroot\wallpaper.html"), &data)
+}
+
+/// The settings are in config.json already: the process reads them there.
+pub fn set(settings: &Settings) {
+    let mut keeper = lock(&KEEPER);
+    keeper.on = settings.on;
+    if keeper.on && !keeper.running {
+        (keeper.running, keeper.error) = (true, String::new());
+        thread::spawn(keep);
+    } else if let Some(window) = window_of(keeper.process) {
+        let _ = unsafe { PostMessageW(window, if keeper.on { CHANGED } else { WM_CLOSE }, None, None) };
+    }
+}
+
+/// At the end of the program.
+pub fn stop() {
+    set(&Settings::default());
+    let until = Instant::now() + Duration::from_secs(2);
+    while lock(&KEEPER).running && Instant::now() < until {
+        thread::sleep(Duration::from_millis(20));
+    }
+}
+
+fn window_of(process: u32) -> Option<HWND> {
+    let mut window = HWND::default();
+    while process != 0 {
+        window = unsafe { FindWindowExW(None, window, CLASS, None) }.ok().filter(|window| !window.is_invalid())?;
+        let mut owner = 0;
+        unsafe { GetWindowThreadProcessId(window, Some(&mut owner)) };
+        if owner == process {
+            return Some(window);
+        }
+    }
+    None
+}
+
+/// Starts the process again when Explorer or the browser has gone; gives up when that does not help.
+fn keep() {
+    let mut failures = 0;
+    loop {
+        {
+            let mut keeper = lock(&KEEPER);
+            if !keeper.on || failures == 5 {
+                (keeper.running, keeper.process) = (false, 0);
+                return;
+            }
+        }
+        if unsafe { GetShellWindow() }.is_invalid() { // the user is still logging on, or Explorer restarts
+            thread::sleep(Duration::from_millis(500));
+            continue;
+        }
+        let started = Instant::now();
+        let code = attempt(|| start().map_err(|e| e.message()));
+        let mut keeper = lock(&KEEPER);
+        keeper.process = 0;
+        if !keeper.on {
+            continue;
+        }
+        failures = if started.elapsed() > Duration::from_secs(60) { 0 } else { failures + 1 };
+        keeper.error = match code {
+            Ok(0 | AGAIN) => String::new(),
+            Ok(code) => format!("Живые обои не запустились: {}", Some(HRESULT(code).message()).filter(|text| !text.is_empty()).unwrap_or_else(|| format!("код {code}"))),
+            Err(e) => format!("Живые обои не запустились: {e}"),
+        };
+        if failures == 5 && keeper.error.is_empty() {
+            keeper.error = "Живые обои остановлены: рабочий стол несколько раз подряд перезапустился.".into();
+        }
+        drop(keeper);
+        thread::sleep(Duration::from_secs(1));
+    }
+}
+
+/// Runs the process with the rights of Explorer, not with those of an administrator, until it ends. It never outlives Pulse. Returns its exit code.
+/// A child of Explorer gets its rights. CreateProcessWithTokenW would need the service «Secondary Logon», which is switched off on some computers.
+fn start() -> windows::core::Result<i32> {
+    let (program, home) = (HSTRING::from(exe().as_path()), HSTRING::from(folder()));
+    let mut command: Vec<u16> = format!("\"{}\" --wallpaper\0", exe().display()).encode_utf16().collect();
+    let (command, mut child) = (PWSTR(command.as_mut_ptr()), PROCESS_INFORMATION::default());
+    unsafe {
+        let job = Owned::new(CreateJobObjectW(None, PCWSTR::null())?);
+        let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+        limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE; // and its browser with it
+        SetInformationJobObject(*job, JobObjectExtendedLimitInformation, (&raw const limits).cast(), size_of_val(&limits) as u32)?;
+        let (mut explorer, mut size) = (0, 0);
+        GetWindowThreadProcessId(GetShellWindow(), Some(&mut explorer));
+        let explorer = Owned::new(OpenProcess(PROCESS_CREATE_PROCESS, false, explorer)?);
+        let _ = InitializeProcThreadAttributeList(LPPROC_THREAD_ATTRIBUTE_LIST::default(), 1, 0, &mut size); // only tells the size
+        let mut room = vec![0usize; size.div_ceil(size_of::<usize>())];
+        let list = LPPROC_THREAD_ATTRIBUTE_LIST(room.as_mut_ptr().cast());
+        InitializeProcThreadAttributeList(list, 1, 0, &mut size)?;
+        let startup = STARTUPINFOEXW { StartupInfo: STARTUPINFOW { cb: size_of::<STARTUPINFOEXW>() as u32, ..Default::default() }, lpAttributeList: list };
+        let started = UpdateProcThreadAttribute(list, 0, PROC_THREAD_ATTRIBUTE_PARENT_PROCESS as usize, Some((&raw const *explorer).cast()), size_of::<HANDLE>(), None, None)
+            .and_then(|()| CreateProcessW(&program, command, None, None, false, CREATE_SUSPENDED | EXTENDED_STARTUPINFO_PRESENT, None, &home, (&raw const startup).cast(), &mut child));
+        DeleteProcThreadAttributeList(list);
+        started?;
+        let (process, thread) = (Owned::new(child.hProcess), Owned::new(child.hThread));
+        AssignProcessToJobObject(*job, *process).inspect_err(|_| { let _ = TerminateProcess(*process, 1); })?;
+        {
+            let mut keeper = lock(&KEEPER);
+            if !keeper.on { // switched off in the meantime: there was no window to tell
+                return Ok(0);
+            }
+            keeper.process = child.dwProcessId;
+        }
+        ResumeThread(*thread);
+        // Until its window is there nothing reaches it, so what has changed is told again.
+        while WaitForSingleObject(*process, 1000).0 == 258 { // WAIT_TIMEOUT
+            if !lock(&KEEPER).on {
+                if let Some(window) = window_of(child.dwProcessId) {
+                    let _ = PostMessageW(window, WM_CLOSE, None, None);
+                }
+                if WaitForSingleObject(*process, 1500).0 != 0 {
+                    return Ok(0); // the job ends it
+                }
+            }
+        }
+        let mut code = 0;
+        GetExitCodeProcess(*process, &mut code)?;
+        Ok(code as i32)
+    }
+}
+
+/// What the process says about itself.
+fn status() -> Value {
+    let (process, error) = {
+        let keeper = lock(&KEEPER);
+        (keeper.process, keeper.error.clone())
+    };
+    let mut bits = 0;
+    if let Some(window) = window_of(process) {
+        unsafe { SendMessageTimeoutW(window, STATUS, None, None, SMTO_ABORTIFHUNG, 500, Some(&mut bits)) };
+    }
+    let error = if bits as isize & FAILED != 0 { "Эти обои не показываются: файл удалён, повреждён или сайт не отвечает.".into() } else { error };
+    json!({ "error": error, "paused": bits as isize & PAUSED != 0 })
+}
+
+// ---------- the page ----------
+
+static STOP: AtomicBool = AtomicBool::new(false);
+static LOADING: Mutex<String> = Mutex::new(String::new()); // the page of the film that is being downloaded
+
+pub fn stop_loading() {
+    STOP.store(true, SeqCst);
+}
+
+pub fn on_message(a: &mut App, kind: &str, m: &Value) -> Res<()> {
+    match kind {
+        "wall" => {}
+        "wallSet" => change(a, |settings| merge(settings, &m["values"]))?,
+        "wallAdd" => background(|| {
+            let picked = ask(|| window::pick(Pick::Open(w!("Обои для рабочего стола"), w!("Видео, картинки и страницы"), FILES))).unwrap_or(Ok(None))?;
+            let Some(path) = picked else { return Ok(()) };
+            let name = Path::new(&path).file_stem().unwrap_or_default().to_string_lossy().into_owned();
+            add(name, path)
+        }),
+        "wallAddress" => {
+            let address = text(m, "address")?.trim();
+            let address = if address.contains("://") { address.to_string() } else { format!("https://{address}") };
+            if !is_address(&address) {
+                return Err("Введите адрес сайта, например https://example.com.".into());
+            }
+            let name = address.split('/').nth(2).unwrap_or(&address).to_string();
+            background(move || add(name, address));
+        }
+        "wallRemove" => {
+            let id = text(m, "id")?.to_string();
+            let source = a.config.wallpaper.items.iter().find(|item| item.id == id).map(|item| item.source.clone());
+            change(a, |settings| { settings.items.retain(|item| item.id != id); Ok(()) })?;
+            background(move || {
+                let _ = fs::remove_file(library().join(format!("{id}.png")));
+                source.map_or(Ok(()), |source| discard(&source))
+            });
+        }
+        "wallFind" => {
+            let path = m["path"].as_str().map_or_else(|| motionbgs::first(m["words"].as_str().unwrap_or_default()), String::from);
+            let request = m["request"].clone();
+            thread::spawn(move || {
+                let found = attempt(|| motionbgs::list(&path));
+                let answer = match found {
+                    Ok((films, next)) => json!({ "type": "wallFound", "request": request, "films": films, "next": next }),
+                    Err(e) => json!({ "type": "wallFound", "request": request, "films": [], "error": e }),
+                };
+                post(move || web::send(answer));
+            });
+            return Ok(());
+        }
+        "wallLoad" => {
+            let (page, title) = (text(m, "page")?.to_string(), text(m, "title")?.to_string());
+            {
+                let mut loading = lock(&LOADING);
+                if !loading.is_empty() {
+                    return Err("Дождитесь конца загрузки или остановите её.".into());
+                }
+                *loading = page.clone();
+            }
+            background(move || {
+                let done = attempt(|| load(&page, title));
+                lock(&LOADING).clear();
+                post(show); // the button of the film is free again
+                done
+            });
+            return Ok(());
+        }
+        _ => return Ok(()),
+    }
+    show();
+    Ok(())
+}
+
+/// Sends the list and how the process does.
+fn show() {
+    let Some(settings) = window::app(|a| a.config.wallpaper.clone()) else {
+        post(show); // inside a message of the page: right after it
+        return;
+    };
+    thread::spawn(move || {
+        let screens: Vec<_> = wallpaper::monitors().into_iter().map(|monitor| monitor.name).collect();
+        let shown: Vec<_> = screens.iter().filter_map(|screen| settings.choice(screen, Moment::now())).map(|item| item.id.clone()).collect();
+        let mut answer = json!({ "type": "wall", "settings": settings, "screens": screens, "shown": shown, "loading": *lock(&LOADING), "status": status() });
+        // The page tells films, pictures and sites apart by this.
+        for item in answer["settings"]["items"].as_array_mut().into_iter().flatten() {
+            item["kind"] = json!(kind(item["source"].as_str().unwrap_or_default()));
+            item["own"] = (Path::new(item["source"].as_str().unwrap_or_default()).parent() == Some(library().as_path())).into(); // its file goes with it
+            item["picture"] = library().join(format!("{}.png", item["id"].as_str().unwrap_or_default())).is_file().into();
+        }
+        post(move || web::send(answer));
+    });
+}
+
+/// From another thread.
+pub fn off() -> Res<()> {
+    let done = with(|a| change(a, |settings| { settings.on = false; Ok(()) })).unwrap_or(Ok(()));
+    post(show);
+    done
+}
+
+/// Changes, saves and shows the settings.
+fn change(a: &mut App, edit: impl FnOnce(&mut Settings) -> Res<()>) -> Res<()> {
+    let (mut new, old) = (a.config.wallpaper.clone(), a.config.wallpaper.current.clone());
+    edit(&mut new)?;
+    new = new.sane();
+    if new.current != old {
+        new.since = Moment::now().utc;
+    }
+    a.config.wallpaper = new;
+    a.save()?;
+    set(&a.config.wallpaper);
+    Ok(())
+}
+
+/// The fields the page names take their new values. The list is changed only by the commands for it: `sources` are files of this PC.
+fn merge(settings: &mut Settings, values: &Value) -> Res<()> {
+    let mut all = json!(settings);
+    for (name, value) in values.as_object().into_iter().flatten().filter(|(name, _)| *name != "items" && *name != "since") {
+        all[name.as_str()] = value.clone();
+    }
+    *settings = serde_json::from_value(all).map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+/// Puts new wallpapers into the list and on the desktop. Known ones are only shown.
+fn add(name: String, source: String) -> Res<()> {
+    if kind(&source).is_none() {
+        return Err("Такие файлы Pulse показывать не умеет.".into());
+    }
+    let known = { let source = source.clone(); with(move |a| a.config.wallpaper.items.iter().find(|item| same(&item.source, &source)).map(|item| item.id.clone())).flatten() };
+    let id = known.unwrap_or_else(|| new_id('w'));
+    let picture = library().join(format!("{id}.png"));
+    if !is_address(&source) && !picture.is_file() && let Ok(png) = thumbnail(&source) {
+        let _ = fs::write(picture, png); // without it the tile has no picture, that is all
+    }
+    with(move |a| {
+        let added = change(a, |settings| {
+            if !settings.items.iter().any(|item| item.id == id) {
+                settings.items.push(Item { id: id.clone(), name, source });
+            }
+            (settings.current, settings.on) = (id, true);
+            Ok(())
+        });
+        post(show);
+        added
+    }).unwrap_or(Ok(()))
+}
+
+/// As Explorer shows it.
+fn thumbnail(file: &str) -> Res<Vec<u8>> {
+    let file = HSTRING::from(file);
+    on_com_thread(move || unsafe {
+        let item: IShellItemImageFactory = SHCreateItemFromParsingName(&file, None).map_err(|e: Error| e.message())?;
+        let picture = item.GetImage(SIZE { cx: 480, cy: 270 }, SIIGBF_THUMBNAILONLY | SIIGBF_BIGGERSIZEOK).map_err(|e| e.message())?;
+        let png = Bitmap::of_windows(picture).and_then(|bitmap| bitmap.png());
+        let _ = DeleteObject(picture);
+        png
+    })?
+}
+
+fn load(page: &str, title: String) -> Res<()> {
+    let file = library().join(file_name(page).ok_or("Неизвестный адрес каталога.")?);
+    if !file.is_file() {
+        let _working = web::Working::start("Скачиваю обои…");
+        STOP.store(false, SeqCst);
+        let tell = |done, total| web::working(&loading_text(&title, done, total), done, total, true);
+        if let Err(e) = motionbgs::save(page, &file, &tell, &|| STOP.load(SeqCst)) {
+            if e != STOPPED {
+                return Err(e);
+            }
+            post(|| web::toast(STOPPED, false));
+            return Ok(());
+        }
+    }
+    add(title, file.to_string_lossy().into_owned())
+}
+
+/// "/tokyo-midnight-rain" → "tokyo-midnight-rain.mp4"
+fn file_name(page: &str) -> Option<String> {
+    let name = page.trim_matches('/');
+    (!name.is_empty() && name.len() <= 120 && name.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-' || c == b'_')).then(|| format!("{name}.mp4"))
+}
+
+/// A film Pulse has downloaded goes to the recycle bin; files of the user are left alone.
+fn discard(source: &str) -> Res<()> {
+    let file = Path::new(source);
+    if file.parent() != Some(library().as_path()) || !file.is_file() {
+        return Ok(());
+    }
+    // The process lets go of the file a moment after it has been told.
+    let free = || fs::OpenOptions::new().write(true).open(file).is_ok();
+    let until = Instant::now() + Duration::from_secs(5);
+    while !free() && Instant::now() < until {
+        thread::sleep(Duration::from_millis(200));
+    }
+    recycle(source, window::handle().0 as isize)?;
+    post(|| web::toast("Видео перемещено в корзину", false));
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_page_changes_only_what_it_may() {
+        let mut settings = Settings { items: vec![Item { id: "a".into(), name: "a".into(), source: "a.mp4".into() }], since: 5, ..Default::default() };
+        merge(&mut settings, &json!({ "volume": 30, "fit": "contain", "items": [], "since": 9, "screens": { "1": "a" } })).unwrap();
+        assert_eq!((settings.volume, settings.items.len(), settings.since, settings.screens.len()), (30, 1, 5, 1));
+        assert!(merge(&mut settings, &json!({ "fit": "url(x)" })).is_err() && settings.volume == 30);
+    }
+
+    #[test]
+    fn names_of_downloaded_films() {
+        assert_eq!(file_name("/tokyo-midnight-rain").as_deref(), Some("tokyo-midnight-rain.mp4"));
+        for bad in ["/", "/../x", r"/..\x", "/a/b", "/a.exe", "/a:b"] {
+            assert_eq!(file_name(bad), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn only_own_films_are_thrown_away() {
+        let mine = std::env::temp_dir().join(format!("pulse-own-{}.mp4", std::process::id()));
+        fs::write(&mine, "film").unwrap();
+        discard(mine.to_str().unwrap()).unwrap();
+        assert!(mine.is_file());
+        fs::remove_file(mine).unwrap();
+        discard("https://example.com").unwrap();
+    }
+}

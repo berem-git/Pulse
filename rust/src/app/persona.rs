@@ -1,6 +1,6 @@
 //! «Персонализация» for the page. Installers, the network and questions: never on the thread of the window.
-use super::window::{ask, attempt, confirm, lock, post};
-use super::{core, folder, folders, known, web};
+use super::window::{app, ask, attempt, confirm, lock, post};
+use super::{core, folder, folders, known, wallpaper, web};
 use crate::shared::Res;
 use serde_json::{Value, json};
 use std::sync::Mutex;
@@ -32,6 +32,7 @@ pub fn on_message(kind: &str, m: &Value) {
             match state {
                 Ok(mut state) => {
                     state["type"] = "look".into();
+                    state["wallpaper"] = app(|a| a.config.wallpaper.on).into();
                     web::send(state);
                 }
                 Err(e) => web::toast(&e, true),
@@ -143,7 +144,7 @@ fn act(kind: &str, m: &Value) -> Res<&'static str> {
         "lookOff" if icons(id) => Some(format!("Вернуть обычные значки папок?\n\n{EXPLORER}")),
         "lookSet" => entries("sets").iter().find(|entry| entry["id"] == id).map(|entry| format!("Включить образ «{}»?\n\n\
             Изменятся панель задач, «Пуск», уведомления и Проводник. Темы, которые вы выбрали для них раньше, заменятся.", entry["title"].as_str().unwrap_or_default())),
-        "lookReset" => Some(format!("Выключить всё, что включено на этой странице?\n\nWindows станет выглядеть как раньше, прежний курсор вернётся. Настройки сохранятся, моды из самого Windhawk не изменятся.{}",
+        "lookReset" => Some(format!("Выключить всё, что включено на этой странице?\n\nWindows станет выглядеть как раньше, прежний курсор вернётся, живые обои выключатся. Настройки сохранятся, моды из самого Windhawk не изменятся.{}",
             if icons_on { format!("\n\n{EXPLORER}") } else { String::new() })),
         _ => None,
     };
@@ -152,6 +153,9 @@ fn act(kind: &str, m: &Value) -> Res<&'static str> {
     }
     if kind == "lookReset" && state["cursor"]["before"].is_string() {
         core("lookCursorBack", m.clone())?;
+    }
+    if kind == "lookReset" {
+        wallpaper::off()?;
     }
     if kind != "lookReset" || state["windhawk"] == "ready" {
         core(kind, m.clone())?;

@@ -1,0 +1,50 @@
+<!DOCTYPE html>
+<!-- The desktop itself: shows the file rust/src/wallpaper.rs names. -->
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<title>Pulse</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #000; overflow: hidden; }
+  video, img { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; transition: opacity .8s; }
+  .on { opacity: 1; }
+</style>
+</head>
+<body>
+<script>
+"use strict";
+let source, current;
+function adjust(m) {
+  document.body.style.filter = m.brightness < 100 ? `brightness(${m.brightness}%)` : "";
+  current.style.objectFit = m.fit;
+  if (!m.film) return;
+  current.muted = !m.volume; current.volume = m.volume / 100;
+  current.playbackRate = current.defaultPlaybackRate = m.speed / 100;
+  m.paused ? current.pause() : current.play().catch(() => {}); // a broken file is told by onerror
+}
+// Lets go of the file too: it may be on its way to the recycle bin.
+function drop(old) {
+  old.onerror = null; old.remove();
+  old.removeAttribute("src"); old.load?.();
+}
+function change(m) {
+  const next = document.createElement(m.film ? "video" : "img");
+  // The old one goes when the new one is in view.
+  const shown = () => {
+    if (next !== current) return drop(next);
+    next.className = "on";
+    setTimeout(() => document.querySelectorAll("video, img").forEach(old => old !== current && drop(old)), 900);
+  };
+  next.onerror = () => next === current && chrome.webview.postMessage("failed");
+  if (m.film) { next.loop = true; next.onloadeddata = shown; } else next.onload = shown;
+  current = next; source = m.source;
+  next.src = m.source;
+  document.body.append(next);
+}
+chrome.webview.addEventListener("message", ({ data: m }) => {
+  if (m.source !== source) change(m);
+  adjust(m);
+});
+</script>
+</body>
+</html>

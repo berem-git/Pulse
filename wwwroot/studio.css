@@ -351,6 +351,22 @@ body.mini {grid-template-columns:72px 1fr}
 #look label.toolRow{cursor:pointer}
 #lookStatus:empty{min-height:0;margin:0}
 #lookBody>.studioLine{margin-bottom:14px}
+.wallItem{position:relative;display:grid}
+.wallRemove{position:absolute;top:8px;right:8px;width:28px;height:28px;border-radius:50%;background:rgba(10,11,18,.75);color:#fff;font-size:16px;line-height:1}
+.wallRemove:hover{background:#c0304a}
+.wallRemove:focus-visible{outline:2px solid #c497ff;outline-offset:2px}
+.wallSign{position:absolute;inset:0;display:grid;place-items:center;color:rgba(255,255,255,.55);font-size:15px;font-style:normal;font-weight:600}
+#wall .lookTile img{object-fit:cover}
+#wall .lookTile:disabled{opacity:.55}#wall .lookTile.wallBusy{opacity:1;border-color:#c497ff}
+#wall .lookTile:disabled{pointer-events:none}
+.wallBusy.ghost::before,.lookTile.wallBusy i::after{content:"";display:inline-block;width:14px;height:14px;box-sizing:border-box;border:2px solid #ffffff30;border-top-color:#c497ff;border-radius:50%;animation:spin .8s linear infinite}
+.wallBusy.ghost::before{margin-right:9px;vertical-align:-2px}
+.lookTile.wallBusy i::after{position:absolute;inset:0;margin:auto;width:44px;height:44px;border:4px solid #ffffff59;border-top-color:#c497ff;background:#0a0b12cc}
+#wall [hidden]{display:none}
+#wall .wallError{color:var(--warn)}
+.wallAdd{gap:10px;justify-content:flex-start;margin-bottom:16px}
+.wallAdd input{flex:0 1 360px;min-width:0}.wallAdd button{flex:none;white-space:nowrap}
+#wall .lookLine input[type=time]{flex:none;width:130px}
 #gpu .card,#processor .card,#ram .card{margin-bottom:16px}
 #gpuTop,#cpuTop,#ramTop{padding:20px 22px}
 #gpuTop h3,#cpuTop h3,#ramTop h3{font-size:20px;margin:0 0 4px}

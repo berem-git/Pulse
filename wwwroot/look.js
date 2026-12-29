@@ -1,6 +1,6 @@
 (()=>{
   const panel=$("#look"),tabs=$("#lookTabs"),host=$("#lookBody"),GITHUB="https://raw.githubusercontent.com/ramensoftware/";
-  const SETS="Готовые образы",CURSORS="Курсор";
+  const SETS="Готовые образы",WALLS="Живые обои",CURSORS="Курсор";
   let state,view=SETS;
   // winget: what it found, what it does now, and the updates the user does not want.
   let programs,busy="";const skipped=new Set();
@@ -130,22 +130,23 @@
     $("#appUpdatesBody").replaceChildren(...updates());
   }
   $('#appTabs [data-tab="appUpdates"]').addEventListener("click",()=>{if(!programs&&!busy)winget("lookPrograms",{},"Ищу обновления…");else renderApps()});
+  window.look={node,button,range,tile}; // for wallpaper.js
   function render(){
-    const groups=[SETS,...new Set(state.catalog.mods.map(mod=>mod.group))];
+    const groups=[SETS,WALLS,...new Set(state.catalog.mods.map(mod=>mod.group))];
     tabs.replaceChildren(...groups.map(name=>{
-      const b=button(name,()=>{view=name;render()},name===view?"on":"");
+      const b=button(name,()=>{view=name;render();if(name===WALLS)window.wallpaper.open()},name===view?"on":"");
       b.setAttribute("aria-pressed",String(name===view));return b;
     }));
     const count=Object.values(state.mods).filter(own=>own.on).length;
-    $("#lookReset").disabled=!count&&state.cursor.before==null;
+    $("#lookReset").disabled=!count&&state.cursor.before==null&&!state.wallpaper;
     $("#lookStatus").textContent=state.error||(count?"Включено: "+count:"");
-    $("#lookSetup").hidden=state.windhawk==="ready";
+    $("#lookSetup").hidden=state.windhawk==="ready"||view===WALLS;
     $("#lookInstall").textContent=state.windhawk==="old"?"Обновить Windhawk…":"Установить Windhawk…";
-    host.replaceChildren(...(view===SETS?sets():[...(view===CURSORS?[cursors()]:[]),...state.catalog.mods.filter(mod=>mod.group===view).map(card)]));
+    host.replaceChildren(...(view===SETS?sets():view===WALLS?[window.wallpaper.box]:[...(view===CURSORS?[cursors()]:[]),...state.catalog.mods.filter(mod=>mod.group===view).map(card)]));
   }
   $("#lookReset").onclick=()=>send("lookReset");
   $("#lookInstall").onclick=()=>send("lookWindhawk");
-  const ask=()=>post({type:"look"});
+  const ask=()=>{post({type:"look"});if(view===WALLS)window.wallpaper.open()};
   $('nav [data-page="look"]').addEventListener("click",ask);
   window.chrome?.webview?.addEventListener("message",({data:m})=>{
     if(m.type==="lookProgress"){busy=m.text;renderApps();return}

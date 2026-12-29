@@ -8,6 +8,7 @@ use std::ptr::{null, null_mut};
 use std::result::Result::Ok; // not the status of GDI+
 use std::sync::{Arc, Mutex, PoisonError};
 use windows::Win32::Foundation::RECT;
+use windows::Win32::Graphics::Gdi::{HBITMAP, HPALETTE};
 use windows::Win32::Graphics::GdiPlus::*;
 use windows::Win32::System::Com::{STREAM_SEEK_END, STREAM_SEEK_SET};
 use windows::Win32::UI::Shell::SHCreateMemStream;
@@ -83,6 +84,11 @@ impl Bitmap {
         gdi_start();
         let bits = (!bits.is_null()).then_some(bits.cast_const());
         Ok(Self(made(|b| unsafe { GdipCreateBitmapFromScan0(width, height, width * 4, PREMULTIPLIED32, bits, b) })?.cast()))
+    }
+
+    pub(crate) fn of_windows(bitmap: HBITMAP) -> Res<Self> {
+        gdi_start();
+        Self::decoded(made(|b| unsafe { GdipCreateBitmapFromHBITMAP(bitmap, HPALETTE::default(), b) })?)
     }
 
     pub(crate) fn png(&self) -> Res<Vec<u8>> {

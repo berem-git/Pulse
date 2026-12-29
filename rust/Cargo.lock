@@ -116,7 +116,7 @@ dependencies = [
 
 [[package]]
 name = "pulse_core"
-version = "2.13.1"
+version = "2.14.0"
 dependencies = [
  "rayon",
  "serde",

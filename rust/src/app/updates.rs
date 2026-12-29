@@ -51,9 +51,12 @@ pub fn on_message(a: &mut App, kind: &str, m: &Value) -> Res<()> {
             let (part, index) = (int(m, "part")? as usize, int(m, "index")? as usize);
             background(move || load(part, index));
         }
-        "updateStop" => if let Some((stop, _)) = &state.loading {
-            stop.store(true, SeqCst);
-        },
+        "updateStop" => {
+            super::wallpaper::stop_loading(); // the button is the same for every download
+            if let Some((stop, _)) = &state.loading {
+                stop.store(true, SeqCst);
+            }
+        }
         "updateInstall" => {
             let (part, index, clean) = (int(m, "part")? as usize, int(m, "index")? as usize, m["clean"] == true);
             background(move || alone(|| install(part, index, clean)));

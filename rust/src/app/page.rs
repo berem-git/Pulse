@@ -140,7 +140,7 @@ fn alarm(title: &str, text: &str) {
 }
 
 /// As DateTime.Ticks: new ids look like the old ones.
-fn new_id(letter: char) -> String {
+pub fn new_id(letter: char) -> String {
     format!("{letter}{}", (Moment::now().local + 62_135_596_800_000) * 10_000)
 }
 
@@ -150,6 +150,7 @@ impl App {
         let mut notice = None;
         let board = Board::open(Some(&folder.join("board-chips.txt")));
         let _ = fs::create_dir_all(media());
+        let _ = fs::create_dir_all(super::wallpaper::library());
         let player = Arc::new(Player::new(screen_folders(), Box::new(|| {
             post(|| { app(|a| { a.sync_design(); a.send_init(); }); });
         })));
@@ -189,6 +190,7 @@ impl App {
         super::gpu::stop();
         super::limits::stop();
         overlay::stop();
+        super::wallpaper::stop();
         let _ = attempt(|| { super::rails::stop(); Ok(()) });
         let _ = unsafe { KillTimer(handle(), TICK) };
         let _ = attempt(|| { self.tools.stop(); self.stop_design(); Ok(()) });
@@ -255,6 +257,8 @@ impl App {
         super::gpu::set(&self.config.gpu);
         super::limits::set(&self.config.cpu, &self.config.ryzen);
         overlay::set(&self.config.overlay);
+        self.config.wallpaper = std::mem::take(&mut self.config.wallpaper).sane();
+        super::wallpaper::set(&self.config.wallpaper);
         self.config.lcd_media.clone().filter(|id| self.config.lcd_items.iter().any(|item| item.id == *id))
     }
 
