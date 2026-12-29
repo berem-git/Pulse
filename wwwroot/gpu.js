@@ -13,7 +13,7 @@
     uv1:"Прохладнее, подходит большинству карт",uv2:"Холоднее и тише, держит не каждая карта",uv3:"Самый холодный, нужна удачная карта"};
   function hint(p){
     const parts=[];
-    if(p.points?.length){const top=shelf(p);parts.push(top?top[0]+" мВ, "+top[1]+" МГц":"готовая кривая")}
+    if(p.points?.length){const top=shelf(p);parts.push(top?top[0]+" мВ, "+(guessed(top[0])?"≈ ":"")+top[1]+" МГц":"готовая кривая")}
     if(p.cap)parts.push("до "+p.cap+" мВ");
     if(p.volts)parts.push(signed(p.volts)+" мВ");
     if(p.core)parts.push("ядро "+signed(p.core));
@@ -40,7 +40,7 @@
   let shown=""; // the tiles as they are: made anew they would lose the focus and the pointer
   function tiles(){
     const groups=[["Готовые профили",state.presets||[]],["Мои профили",state.profiles]];
-    const now=JSON.stringify([groups,picked,touched,state.applied?.id,state.stock?.length]);
+    const now=JSON.stringify([groups,picked,touched,state.applied?.id,state.stock?.length,state.guess]);
     if(now===shown)return;
     shown=now;
     $("#gpuProfiles").replaceChildren(...groups.flatMap(([title,list],mine)=>{
@@ -69,24 +69,22 @@
 
   // ---- voltage and clock
   const clockAt=(curve,mv)=>curve.reduce((best,p)=>Math.abs(p[0]-mv)<Math.abs(best[0]-mv)?p:best)[1];
-  // Another program may hide the upper part of the factory curve until Pulse has written once.
-  const known=mv=>!!state.stock?.length&&mv<=state.stock.at(-1)[0]+4;
+  // Another program may hide the upper part of the factory curve until Pulse has written once: that part is a guess.
+  const guessed=mv=>state.guess!=null&&mv>=state.guess;
   function result(core){
     const {cap}=simple();
-    if(!radeon()&&cap)return known(cap)?" = "+(clockAt(state.stock,cap)+core)+" на "+cap+" мВ":", итог — после «Применить»";
+    if(!radeon()&&cap)return state.stock?.length?(guessed(cap)?" ≈ ":" = ")+(clockAt(state.stock,cap)+core)+" на "+cap+" мВ":", итог — после «Применить»";
     return state.limits.coreClock>0?" = "+(state.limits.coreClock+core)+(radeon()?"":" в бусте"):" к заводской";
   }
-  // The curve of another program over the factory one, as far as that one is known.
+  // The curve of another program over the factory one.
   function copied(points){
-    const stock=state.stock||[];let last=0;
-    const made=stock.map(([mv,mhz],i)=>[mv,last=Math.max(last,mhz+Math.round((points[i]||0)/1000))]),end=state.curve?.at(-1)?.[0];
-    if(made.length&&end>made.at(-1)[0]&&points[made.length]<points[made.length-1])made.push([end,last]);
-    return made;
+    let last=0;
+    return (state.stock||[]).map(([mv,mhz],i)=>[mv,last=Math.max(last,mhz+Math.round((points[i]||0)/1000))]);
   }
-  // Where it becomes flat: mV and MHz. Nothing while a part of it is unknown.
+  // Where it becomes flat: mV and MHz. Nothing while the factory curve is unknown.
   function shelf(p){
-    const made=copied(p.points),top=made.at(-1);
-    return top&&top[0]>=(state.curve?.at(-1)?.[0]||0)?made.find(q=>q[1]===top[1]):null;
+    const made=copied(p.points);
+    return made.find(q=>q[1]===made.at(-1)[1]);
   }
   // A curve of another program in the terms of the sliders: where it becomes flat and the offset there.
   function simple(){
@@ -102,7 +100,7 @@
   function planned(){
     const stock=state.stock||[];
     if(draft.points?.length)return copied(draft.points);
-    if(!stock.length||!radeon()&&draft.cap&&!known(draft.cap))return [];
+    if(!stock.length)return [];
     if(radeon()){
       const volts=stock.map(p=>p[0]),low=Math.min(...volts),high=Math.max(...volts),top=stock.at(-1)[1]+draft.core;
       return stock.map(([mv,mhz],i)=>[mv+Math.round(draft.volts*(high===low?1:(mv-low)/(high-low))),i===stock.length-1?top:Math.min(mhz,top)]);
@@ -110,9 +108,7 @@
     if(!draft.cap)return stock.map(([mv,mhz])=>[mv,mhz+draft.core]);
     const near=stock.reduce((best,p,i)=>Math.abs(p[0]-draft.cap)<Math.abs(stock[best][0]-draft.cap)?i:best,0);
     const top=stock[near][1]+draft.core;let last=0;
-    const made=stock.map(([mv,mhz],i)=>[mv,last=Math.max(last,i>near?top:i>near-25?mhz+draft.core:mhz)]),end=state.curve?.at(-1)?.[0];
-    if(end>made.at(-1)[0])made.push([end,top]);
-    return made;
+    return stock.map(([mv,mhz],i)=>[mv,last=Math.max(last,i>near?top:i>near-25?mhz+draft.core:mhz)]);
   }
   let scale;
   function graph(){
@@ -133,7 +129,7 @@
     const cap=draft&&!radeon()&&simple().cap,wish=cap&&planned();
     if(wish?.length)g+=`<circle class="pt" cx="${X(cap)}" cy="${Y(clockAt(wish,cap))}" r="7"/>`;
     svg.innerHTML=g;
-    $("#gpuGraphHint").textContent=radeon()?"":!state.stock?.length?"Заводская кривая появится после первого «Применить».":known(1200)?"Нажмите на график: это напряжение и частота, выше которых карта не пойдёт.":"Выше "+state.stock.at(-1)[0]+" мВ заводскую кривую скрывает другая программа. Целиком — после первого «Применить».";
+    $("#gpuGraphHint").textContent=radeon()?"":!state.stock?.length?"Заводская кривая появится после первого «Применить».":state.guess==null?"Нажмите на график: это напряжение и частота, выше которых карта не пойдёт.":"От "+state.guess+" мВ заводская кривая примерная: на карте стоит другой профиль. Точная — после «Применить».";
   }
   const svg=$("#gpuGraph");
   function aim(e){
@@ -359,7 +355,7 @@
       temperature:46,fan:34,live:{clock:2527,volts:.85,watts:182},curve,stock:curve};
     state.applied=state.presets.find(p=>p.id===state.active);picked=state.active;draft=saved();
     if(!amd)state.curve=planned();
-    if(location.hash==="#hidden")state.stock=curve.filter(p=>p[0]<=850); // under an undervolt of Afterburner
+    if(location.hash==="#hidden"){state.guess=856;state.applied=null;state.on=false;state.curve=copied(mine.points)} // under an undervolt of Afterburner
     heat=amd?{spot:71,memory:88}:{spot:57.4,memory:54};
     cells=[{taken:true,profile:mine},{taken:true,profile:null},{},{},{}];
     editor();render();

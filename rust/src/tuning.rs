@@ -14,6 +14,9 @@ const BAND: usize = 25; // points under the cap that move with it: under load th
 const DROP: i32 = 100; // MHz the points above the cap are asked to stay under it, more than the curve moves with the temperature
 const BIN: i32 = 16_000; // kHz, the coarsest step of the clock
 const BOOST: i32 = 1200; // MHz: while the card changes its state the whole curve reads lower than this
+// How the factory curve goes on where it is hidden: within 20 MHz of a real RTX 5070 Ti, not compared with other cards.
+const STEEPEST: f32 = 4.5; // MHz per mV
+const FLAT_AFTER: f32 = 460.0; // mV: its slope falls evenly to nothing
 pub const CAPS: [i32; 2] = [700, 1200]; // mV
 
 /// `cap` in mV (0: none), `core` and `memory` in MHz on top of the factory clocks, `power` in % of the factory limit,
@@ -177,11 +180,26 @@ fn rising(clocks: &[i32]) -> Vec<i32> {
     clocks.iter().scan(0, |top, &clock| { *top = clock.max(*top); Some(*top) }).collect()
 }
 
-/// The factory curve as far as it shows under the offsets on the card. Where another program has flattened it, nothing is known.
-pub fn seen_stock(state: &State) -> Vec<[i32; 2]> {
-    let hidden = (1..state.curve.len().min(state.deltas.len())).find(|&i| state.curve[i][1] == state.curve[i - 1][1] && state.deltas[i] < state.deltas[i - 1]);
-    let count = hidden.unwrap_or(state.curve.len());
-    state.curve.iter().zip(&state.deltas).take(count).map(|(p, d)| [p[0], p[1] - d / 1000]).collect()
+/// The factory curve under the offsets on the card, and how many of its points are known. Where another program has flattened the curve
+/// the driver hides the factory clocks: the points from there on are a guess, for the graph only. Empty: too little to go by.
+pub fn seen_stock(state: &State) -> (Vec<[i32; 2]>, usize) {
+    // A point that stands above the one before it got the clock it was asked for.
+    let mut seen = true;
+    let known: Vec<[f32; 2]> = state.curve.iter().zip(&state.deltas).enumerate().filter(|&(i, (p, d))| {
+        seen = i == 0 || p[1] > state.curve[i - 1][1] || seen && *d >= state.deltas[i - 1];
+        seen
+    }).map(|(_, (p, d))| [p[0] as f32, (p[1] - d / 1000) as f32]).collect();
+    let last = known.last().filter(|p| p[1] >= BOOST as f32);
+    let below = last.and_then(|last| known.iter().rev().find(|p| p[0] <= last[0] - 25.0));
+    let (Some(&[mv, mhz]), Some(below)) = (last, below) else { return (vec![], 0) };
+    let slope = ((mhz - below[1]) / (mv - below[0])).clamp(0.0, STEEPEST);
+    let clock = |at: f32| {
+        let on = (at - mv).clamp(0.0, FLAT_AFTER);
+        interp(&known, at) + slope * (on - on * on / (2.0 * FLAT_AFTER))
+    };
+    let stock: Vec<[i32; 2]> = state.curve.iter().map(|p| [p[0], clock(p[0] as f32).round() as i32]).collect();
+    let count = stock.iter().filter(|p| p[0] as f32 <= mv).count();
+    (stock, count)
 }
 
 fn top(curve: &[[i32; 2]]) -> i32 {
@@ -516,13 +534,31 @@ mod tests {
     #[test]
     fn the_factory_curve_shows_up_to_the_cap() {
         let fake = Fake::new();
-        assert_eq!(seen_stock(&fake.state()), stock());
+        assert_eq!(seen_stock(&fake.state()), (stock(), 127));
         fake.hold(&[50_000; 127]);
-        assert_eq!(seen_stock(&fake.state()), stock());
+        assert_eq!(seen_stock(&fake.state()), (stock(), 127));
         // As Afterburner leaves it: everything above 850 mV far below the factory.
         fake.hold(&stock().iter().map(|p| if p[0] <= 850 { 300_000 } else { -2_000_000 }).collect::<Vec<_>>());
-        let seen = seen_stock(&fake.state());
-        assert!(seen.last().unwrap()[0] == 850 && seen == stock()[..seen.len()]);
+        let (seen, known) = seen_stock(&fake.state());
+        assert!(seen.len() == 127 && seen[known - 1][0] == 850 && seen[..known] == stock()[..known]);
+    }
+
+    /// Clocks and offsets of an RTX 5070 Ti under an undervolt of Afterburner.
+    #[test]
+    fn the_hidden_part_of_the_factory_curve_is_guessed() {
+        let real = [[800, 1902], [825, 2077], [835, 2120], [850, 2189], [900, 2396], [925, 2505], [975, 2677], [1000, 2767], [1100, 2992], [1240, 3202]];
+        let deltas = [490, 405, 360, 338, -1786, -1786, -1786, -1786, -1786, -1786].map(|mhz| mhz * 1000).to_vec();
+        let clocks = rising(&real.iter().zip(&deltas).map(|(p, d)| p[1] + d / 1000).collect::<Vec<_>>());
+        let state = State { curve: real.iter().zip(clocks).map(|(p, clock)| [p[0], clock]).collect(), deltas, ..Default::default() };
+        assert_eq!((state.curve[2][1], state.curve[9][1]), (2482, 2527)); // 835 mV is hidden, 850 mV is not
+        let (seen, known) = seen_stock(&state);
+        assert!(known == 4 && seen[3] == real[3] && seen.is_sorted());
+        for (seen, real) in seen.iter().zip(real) {
+            assert!(seen[0] == real[0] && (seen[1] - real[1]).abs() <= 20, "{seen:?} {real:?}");
+        }
+        // While the card changes its state every clock reads low: nothing to go by.
+        let low = State { curve: state.curve.iter().map(|p| [p[0], 600]).collect(), ..state };
+        assert!(seen_stock(&low).0.is_empty() && seen_stock(&State::default()).0.is_empty());
     }
 
     #[test]

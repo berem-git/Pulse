@@ -414,7 +414,9 @@ impl Tuner {
                     if state.deltas.iter().all(|&d| d == 0) && (limits.volts.is_some() || state.curve.iter().any(|p| p[1] > 1200)) {
                         engine.stock = state.curve.clone();
                     }
-                    message["stock"] = json!(if engine.stock.is_empty() && limits.volts.is_none() { seen_stock(&state) } else { engine.stock.clone() });
+                    let (stock, known) = if engine.stock.is_empty() && limits.volts.is_none() { seen_stock(&state) } else { (engine.stock.clone(), engine.stock.len()) };
+                    message["guess"] = json!(stock.get(known).map(|p| p[0])); // mV from which on the factory curve is a guess
+                    message["stock"] = json!(stock);
                     message["curve"] = json!(state.curve);
                     message["memory"] = state.memory.into();
                     message["power"] = (state.power as u64 * 100 / limits.power[1].max(1) as u64).into();
