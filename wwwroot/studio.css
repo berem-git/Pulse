@@ -141,7 +141,17 @@ aside { overflow-y:auto; scrollbar-width:thin; scrollbar-color:#474354 transpare
 .toolRow>div,.toolRow>button:first-of-type:not(.switch),.copyRow>button:first-child {text-align:left;flex:1;min-width:0}
 .toolRow small {display:block;margin-top:3px}
 .toolRow .switch {flex:none}
+#processes .number{flex:none;min-width:72px;text-align:right;font-size:14px;font-variant-numeric:tabular-nums}
+#processes .quiet{flex:none;min-width:42px}
+#processes .quiet.end{min-width:70px}
+#processes .appIcon{width:26px;height:26px}
+#processes .toolRow>.quiet,#startData .toolRow>.remove{flex:none;padding:8px 2px;font-size:13px;color:var(--muted)}
+#processes .toolRow>.end:hover,#startData .toolRow>.remove:hover{color:#ff879b}
+#processCount{color:var(--muted);font-size:14px}
+#processWindows{margin-top:14px}
+#processWindows summary{cursor:pointer;padding:12px 0;color:var(--muted);font-size:14px}
 #startData h2{margin:18px 0 6px}
+#startData .tag{display:inline-block;margin-left:10px;padding:2px 8px;border-radius:6px;font-size:12px}
 #startData .command{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .toolRow input{width:17px;height:17px;accent-color:#a64dff}
 .toolRow button:hover,.copyRow button:hover{color:#c798ff}

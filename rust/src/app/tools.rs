@@ -237,13 +237,17 @@ impl App {
             let data = attempt(|| match kind.as_str() {
                 "monitor" => Ok(json!({ "overlay": game.as_ref().map(overlay::page), "groups": core("monitorSnapshot", json!({ "charts": charts }))? })),
                 "health" => core("driveCards", json!({})),
+                "processes" => core("processList", json!({})),
                 _ => core("startupList", json!({ "folders": startup_folders() })),
             });
             #[derive(Serialize)]
             struct Answer<'a, T> { r#type: &'a str, data: T }
-            with(move |_| {
+            with(move |a| {
                 if page != web::number() {
                     return;
+                }
+                if kind == "processes" && let Ok(list) = &data {
+                    a.send_icons(list.as_array().into_iter().flatten().filter_map(|p| p["path"].as_str().filter(|path| !path.is_empty()).map(String::from)).collect());
                 }
                 match data {
                     Err(e) => web::send(json!({ "type": kind, "error": e })),
@@ -521,7 +525,25 @@ pub fn on_message(a: &mut App, kind: &str, m: &Value) -> Res<()> {
     let busy = a.tools.launching; // the profile is in use
     match kind {
         "monitorReset" => { thread::spawn(|| core("monitorReset", json!({}))); }
-        "monitor" | "health" | "startups" => a.read_tools(kind, m),
+        "monitor" | "health" | "startups" | "processes" => a.read_tools(kind, m),
+        "processEnd" => {
+            let program = m["program"].clone();
+            background(move || {
+                let name = program["name"].as_str().unwrap_or_default().to_string();
+                let again = if program["service"] == true { "\n\nЭто служба: Windows может запустить её снова." } else { "" };
+                let question = format!("Завершить «{name}»?\n\nЗакроются все процессы этой программы: {}. Несохранённое пропадёт.{again}\n\n{}", program["count"], program["path"].as_str().unwrap_or_default());
+                if !confirm(question, "Pulse · Процессы", MB_ICONWARNING) {
+                    return Ok(());
+                }
+                let done = core("processEnd", json!({ "id": program["id"] }));
+                with(|a| a.read_tools("processes", &Value::Null));
+                done.map(|_| { post(move || web::toast(&format!("Завершено: «{name}»"), false)); })
+            });
+        }
+        "processFolder" => {
+            let path = text(m, "path")?.to_string();
+            background(move || reveal(&path));
+        }
         "startupToggle" => {
             let entry = m["entry"].clone();
             thread::spawn(move || {
@@ -532,6 +554,24 @@ pub fn on_message(a: &mut App, kind: &str, m: &Value) -> Res<()> {
                     }
                     a.read_tools("startups", &Value::Null);
                 });
+            });
+        }
+        "startupRemove" => {
+            let entry = m["entry"].clone();
+            background(move || {
+                let name = entry["name"].as_str().unwrap_or_default().to_string();
+                let gone = if entry["missing"] == true { "Файл программы не найден, эта запись ничего не запускает." } else { "Сама программа останется. Некоторые программы создают запись заново: такую лучше не удалять, а выключить." };
+                let copy = if entry["group"] == "StartupFolder" { "Ярлык попадёт в корзину." } else { "Копия записи останется в папке %LOCALAPPDATA%\\Pulse\\RegistryBackups." };
+                if !confirm(format!("Удалить «{name}» из автозагрузки?\n\n{gone}\n\n{copy}"), "Pulse · Автозагрузка", MB_ICONWARNING) {
+                    return Ok(());
+                }
+                let done = core("startupRemove", json!({ "folders": startup_folders(), "entry": entry, "local": known(&FOLDERID_LocalAppData), "owner": window::handle().0 as i64 }));
+                with(|a| a.read_tools("startups", &Value::Null));
+                match done {
+                    Ok(_) => { post(move || web::toast(&format!("Удалено из автозагрузки: «{name}»"), false)); Ok(()) }
+                    Err(e) if e == CANCELLED => Ok(()),
+                    Err(e) => Err(e),
+                }
             });
         }
         "tweaks" | "changeTweak" => {

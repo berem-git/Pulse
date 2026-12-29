@@ -258,14 +258,20 @@ fn key_stamp(key: &RegKey) -> Res<String> {
     Ok(hex(&hash.finalize()))
 }
 
+/// Where copies of what is deleted from the registry and the task scheduler are kept.
+pub(crate) fn backups(local: &str) -> Res<String> {
+    let folder = format!(r"{local}\Pulse\RegistryBackups");
+    if !Path::new(&folder).is_absolute() || fs::create_dir_all(&folder).is_err() || !regular(&folder) {
+        return Err("Папка для копии недоступна.".into());
+    }
+    Ok(folder)
+}
+
 /// Returns the .reg file with the copy.
 fn remove_key(item: &Remnant, folders: &Value) -> Res<String> {
     const NO_WINDOW: u32 = 0x0800_0000;
     let key = item.path.strip_prefix(r"HKCU\").filter(|key| key.starts_with(r"Software\")).ok_or("Обновите список программ.")?;
-    let folder = format!(r"{}\Pulse\RegistryBackups", folders["local"].as_str().unwrap_or_default());
-    if !Path::new(&folder).is_absolute() || fs::create_dir_all(&folder).is_err() || !regular(&folder) {
-        return Err("Папка для копии недоступна.".into());
-    }
+    let folder = backups(folders["local"].as_str().unwrap_or_default())?;
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_err(text)?;
     let file = format!(r"{folder}\{}.reg", now.as_nanos());
     let saved = std::process::Command::new(format!(r"{}\reg.exe", system_directory())).args(["export", &item.path, &file]).creation_flags(NO_WINDOW).output();
@@ -320,7 +326,7 @@ unsafe extern "system" {
 }
 
 /// Moves one file or folder to the recycle bin. `owner` is the window the prompts of Windows belong to.
-fn recycle(path: &str, owner: isize) -> Res<()> {
+pub(crate) fn recycle(path: &str, owner: isize) -> Res<()> {
     if !fixed_drive(path) || path.encode_utf16().count() >= 260 || path.contains(['*', '?', '\0']) {
         return Err("Для этого пути корзина недоступна.".into());
     }

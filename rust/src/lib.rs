@@ -27,6 +27,7 @@ mod overlay;
 mod panel;
 mod pawnio;
 mod pcinfo;
+mod processes;
 mod programs;
 mod radeon;
 mod radeon_tuning;

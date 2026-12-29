@@ -5,6 +5,8 @@ use std::sync::{Arc, OnceLock};
 use windows::Win32::Foundation::FILETIME;
 use windows::Win32::System::Diagnostics::ToolHelp::{CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS};
 use windows::Win32::System::SystemInformation::{GetSystemTimePreciseAsFileTime, GetTickCount64};
+use windows::Win32::System::Threading::{OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW};
+use windows::core::{Owned, PWSTR};
 use windows::Win32::System::Time::{FileTimeToSystemTime, SystemTimeToFileTime, SystemTimeToTzSpecificLocalTime};
 
 pub type Res<T> = Result<T, String>;
@@ -123,6 +125,16 @@ pub fn running(mut accepted: impl FnMut(&str) -> bool) -> bool {
         more = unsafe { Process32NextW(processes, &mut entry) }.is_ok();
     }
     false
+}
+
+/// The file of a process. None: it has ended or Windows keeps it to itself.
+pub fn process_path(process: u32) -> Option<String> {
+    let (mut path, mut length) = ([0; 1024], 1024);
+    unsafe {
+        let process = Owned::new(OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, process).ok()?);
+        QueryFullProcessImageNameW(*process, PROCESS_NAME_WIN32, PWSTR(path.as_mut_ptr()), &mut length).ok()?;
+    }
+    Some(String::from_utf16_lossy(&path[..length as usize]))
 }
 
 /// Milliseconds since Windows started.

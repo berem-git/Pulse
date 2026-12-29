@@ -394,12 +394,21 @@
       if(!i||!entry.when!==!found[i-1].when)host.append(node("h2",entry.when?"По расписанию и событиям":"Вместе с Windows"));
       const row=node("div","","toolRow"),body=node("div"),toggle=node("button","","switch"+(entry.enabled?" on":""));
       const own=entry.group==="Task"&&!entry.editable;
-      body.append(node("b",entry.name),node("small",[entry.when,entry.scope,kinds[entry.group]||entry.group,own&&"меняется в «Настройках Pulse»"].filter(Boolean).join(" · ")));
+      const title=node("b",entry.name);
+      if(entry.missing)title.append(node("span","Файл не найден","tag warn"));
+      body.append(title,node("small",[entry.when,entry.scope,kinds[entry.group]||entry.group,own&&"меняется в «Настройках Pulse»"].filter(Boolean).join(" · ")));
       if(entry.command){const command=node("small",entry.command,"command");command.title=entry.command;body.append(command)}
       toggle.setAttribute("aria-label",entry.name);toggle.setAttribute("aria-pressed",entry.enabled);
       toggle.disabled=!entry.editable;
       toggle.onclick=()=>{toggle.disabled=true;post({type:"startupToggle",entry})};
-      row.append(body,toggle);host.append(row);
+      row.append(body);
+      if(entry.editable&&entry.group!=="App"){ // an app of the Store goes only with the app
+        const remove=node("button","Удалить","remove");
+        remove.setAttribute("aria-label","Удалить "+entry.name+" из автозагрузки");
+        remove.onclick=()=>post({type:"startupRemove",entry});
+        row.append(remove);
+      }
+      row.append(toggle);host.append(row);
     }
     if(!host.childNodes.length)host.textContent="Ничего не найдено";
   }

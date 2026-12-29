@@ -2,11 +2,11 @@
 use crate::disk::{Res, compare_names};
 use crate::launcher::scheduler;
 use crate::programs::on_com_thread;
-use crate::removal::{self, system_directory};
+use crate::removal::{self, expand, system_directory};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::fs;
-use std::io::{self, ErrorKind};
+use std::io::{self, ErrorKind, Write};
 use std::os::windows::fs::MetadataExt;
 use std::os::windows::process::CommandExt;
 use std::path::Path;
@@ -36,7 +36,8 @@ struct Entry {
     editable: bool,
     id: String,      // where the switch is: the key of an app, the path of a task
     when: String,    // of a task that does not start together with Windows
-    command: String, // of a task: its name alone says little
+    command: String,
+    missing: bool,   // the program it starts
 }
 
 fn text(e: impl std::fmt::Display) -> String {
@@ -77,8 +78,9 @@ fn list(hives: &[RegKey; 2], folders: &Value) -> Res<Vec<Entry>> {
     for (i, scope) in [MINE, EVERYONE].into_iter().enumerate() {
         let hive = &hives[i];
         let run32 = if scope == EVERYONE { value_names(hive, RUN32)? } else { vec![] };
-        let groups = [("Run", value_names(hive, RUN)?), ("Run32", run32), ("StartupFolder", file_names(folders[i].as_str().unwrap_or_default())?)];
-        for (group, names) in groups {
+        let groups = [("Run", RUN, value_names(hive, RUN)?), ("Run32", RUN32, run32), ("StartupFolder", "", file_names(folders[i].as_str().unwrap_or_default())?)];
+        for (group, path, names) in groups {
+            let values = if path.is_empty() { None } else { found(hive.open_subkey(path))? };
             let states = found(hive.open_subkey(format!(r"{APPROVED}\{group}")))?;
             for name in names.into_iter().filter(|name| !name.is_empty()) {
                 // One value of an unknown type must not hide the whole list.
@@ -86,13 +88,26 @@ fn list(hives: &[RegKey; 2], folders: &Value) -> Res<Vec<Entry>> {
                     .filter(|v| matches!(v.vtype, REG_BINARY | REG_NONE | REG_DWORD_BIG_ENDIAN)).map(|v| v.bytes);
                 let enabled = state.as_ref().and_then(|s| s.first()).is_none_or(|first| first % 2 == 0);
                 let editable = state.is_none_or(|s| s.len() == 12 && matches!(s[0], 2 | 3));
-                entries.push(Entry { name, scope: scope.into(), group: group.into(), enabled, editable, ..Default::default() });
+                let command = values.as_ref().and_then(|key| key.get_value::<String, _>(&name).ok()).unwrap_or_default();
+                let missing = missing(&command);
+                entries.push(Entry { name, scope: scope.into(), group: group.into(), enabled, editable, command, missing, ..Default::default() });
             }
         }
     }
     entries.extend(apps(&hives[0])?);
     sort(&mut entries);
     Ok(entries)
+}
+
+/// The file of the program is known and is not there. A disk that is not connected looks the same.
+fn missing(command: &str) -> bool {
+    let command = expand(command);
+    let command = command.trim();
+    let file = match command.strip_prefix('"') {
+        Some(quoted) => quoted.split('"').next().unwrap_or_default(),
+        None => command.to_ascii_lowercase().find(".exe").map_or("", |at| &command[..at + 4]),
+    };
+    file.as_bytes().get(1) == Some(&b':') && Path::new(file).is_absolute() && Path::new(file).try_exists().is_ok_and(|there| !there)
 }
 
 fn sort(entries: &mut [Entry]) {
@@ -184,7 +199,8 @@ fn task(task: &IRegisteredTask) -> windows::core::Result<Option<Entry>> {
         Ok(Some(Entry {
             name: task_name(&task.Name()?.to_string()), group: "Task".into(), enabled: task.Enabled()? == VARIANT_TRUE,
             editable: id != format!(r"\{TASK}"), // has its own switch in «Настройки Pulse»
-            id, when: when.into(), command: format!("{path} {arguments}").trim().into(), ..Default::default()
+            id, when: when.into(), command: format!("{path} {arguments}").trim().into(),
+            missing: missing(&format!("\"{}\"", path.to_string().trim_matches('"'))), ..Default::default()
         }))
     }
 }
@@ -217,14 +233,62 @@ fn all(hives: &[RegKey; 2], folders: &Value) -> Res<Vec<Entry>> {
     Ok(entries)
 }
 
-fn toggle_task(item: &Entry) -> Res<()> {
+fn refused(e: windows::core::Error) -> String {
+    format!("Планировщик заданий: {}", e.message())
+}
+
+/// Only with the task that was shown.
+fn on_task(item: &Entry, work: impl FnOnce(&ITaskFolder, &IRegisteredTask) -> Res<()> + Send) -> Res<()> {
     on_com_thread(|| {
-        let text = |e: windows::core::Error| format!("Планировщик заданий: {}", e.message());
-        if !item.editable || !tasks().map_err(text)?.contains(item) {
+        if !item.editable || !tasks().map_err(refused)?.contains(item) {
             return Err(STALE.into());
         }
-        unsafe { scheduler().and_then(|(_, root)| root.GetTask(&BSTR::from(&item.id))).and_then(|task| task.SetEnabled(VARIANT_BOOL::from(!item.enabled))) }.map_err(text)
+        let (_, root) = scheduler().map_err(refused)?;
+        let task = unsafe { root.GetTask(&BSTR::from(&item.id)) }.map_err(refused)?;
+        work(&root, &task)
     })?
+}
+
+fn toggle_task(item: &Entry) -> Res<()> {
+    on_task(item, |_, task| unsafe { task.SetEnabled(VARIANT_BOOL::from(!item.enabled)) }.map_err(refused))
+}
+
+fn remove_task(item: &Entry, backups: &str) -> Res<()> {
+    on_task(item, |root, task| {
+        keep(backups, "xml", &unsafe { task.Xml() }.map_err(refused)?.to_string())?;
+        unsafe { root.DeleteTask(&BSTR::from(&item.id), 0) }.map_err(refused)
+    })
+}
+
+/// In UTF-16: so the editor of the registry and the scheduler read their files.
+fn keep(folder: &str, kind: &str, copy: &str) -> Res<()> {
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).map_err(text)?.as_nanos();
+    let bytes: Vec<u8> = [0xFEFF].into_iter().chain(copy.encode_utf16()).flat_map(u16::to_le_bytes).collect();
+    fs::File::create_new(format!(r"{folder}\{now}.{kind}")).and_then(|mut file| file.write_all(&bytes))
+        .map_err(|e| format!("Копия не сохранилась, поэтому запись не удалена: {e}"))
+}
+
+/// Deletes the entry, the program stays. An app of the Store has none of its own: it goes with the app.
+fn remove(hives: &[RegKey; 2], folders: &Value, item: &Entry, backups: &str, owner: isize) -> Res<()> {
+    if !item.editable || item.group == "App" || !list(hives, folders)?.contains(item) {
+        return Err(STALE.into());
+    }
+    let whose = usize::from(item.scope != MINE);
+    if item.group == "StartupFolder" {
+        return removal::recycle(&format!(r"{}\{}", folders[whose].as_str().unwrap_or_default(), item.name), owner);
+    }
+    let path = if item.group == "Run32" { RUN32 } else { RUN };
+    let key = hives[whose].open_subkey_with_flags(path, KEY_READ | KEY_WRITE).map_err(text)?;
+    let value = key.get_raw_value(&item.name).map_err(text)?;
+    let hive = ["HKEY_CURRENT_USER", "HKEY_LOCAL_MACHINE"][whose];
+    let name = item.name.replace('\\', r"\\").replace('"', "\\\"");
+    let bytes = value.bytes.iter().map(|b| format!("{b:02x}")).collect::<Vec<_>>().join(",");
+    keep(backups, "reg", &format!("Windows Registry Editor Version 5.00\r\n\r\n[{hive}\\{path}]\r\n\"{name}\"=hex({:x}):{bytes}\r\n", value.vtype.clone() as u32))?;
+    key.delete_value(&item.name).map_err(text)?;
+    if let Ok(states) = hives[whose].open_subkey_with_flags(format!(r"{APPROVED}\{}", item.group), KEY_WRITE) {
+        let _ = states.delete_value(&item.name); // the switch of what is no more
+    }
+    Ok(())
 }
 
 const STALE: &str = "Обновите список автозагрузки.";
@@ -343,6 +407,10 @@ pub fn call(op: &str, m: &Value) -> Option<Res<Value>> {
         "startupList" => all(&hives, &m["folders"]).map(|entries| json!(entries)),
         "startupToggle" => serde_json::from_value(m["entry"].clone()).map_err(text)
             .and_then(|entry: Entry| if entry.group == "Task" { toggle_task(&entry) } else { toggle(&hives, &m["folders"], &entry) }).map(Value::from),
+        "startupRemove" => serde_json::from_value(m["entry"].clone()).map_err(text).and_then(|entry: Entry| {
+            let backups = removal::backups(word("local"))?;
+            if entry.group == "Task" { remove_task(&entry, &backups) } else { remove(&hives, &m["folders"], &entry, &backups, m["owner"].as_i64().unwrap_or(0) as isize) }
+        }).map(Value::from),
         "autostartSet" => set_autostart(m["on"] == true, word("exe"), word("user")).map(Value::from),
         "autostartEnabled" => exists(TASK).map(Value::from),
         _ => return None,
@@ -402,6 +470,18 @@ mod tests {
         toggle(&hives, &folders, &entries[0]).unwrap();
         assert_eq!(state().bytes, [2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
 
+        let copies = folder.join("copies");
+        fs::create_dir_all(&copies).unwrap();
+        let gone = |item: &Entry| remove(&hives, &folders, item, copies.to_str().unwrap(), 0);
+        let entries = list(&hives, &folders).unwrap();
+        assert!(entries[0].command == "x.exe" && gone(&entries[2]).is_err() && gone(&Entry { enabled: false, ..serde_json::from_value(json!(entries[0])).unwrap() }).is_err());
+        gone(&entries[0]).unwrap();
+        assert!(hives[1].open_subkey(RUN32).unwrap().get_raw_value("alpha").is_err() && hives[1].open_subkey(format!(r"{APPROVED}\Run32")).unwrap().get_raw_value("alpha").is_err());
+        assert!(gone(&entries[0]).is_err() && list(&hives, &folders).unwrap() == entries[1..]);
+        let copy = fs::read(fs::read_dir(&copies).unwrap().next().unwrap().unwrap().path()).unwrap();
+        let copy = String::from_utf16(&copy.chunks(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect::<Vec<_>>()).unwrap();
+        assert_eq!(copy, format!("\u{FEFF}Windows Registry Editor Version 5.00\r\n\r\n[HKEY_LOCAL_MACHINE\\{RUN32}]\r\n\"alpha\"=hex(1):78,00,2e,00,65,00,78,00,65,00,00,00\r\n"));
+
         let app = |family: &str, package: &str, task: &str, state: u32| {
             hives[0].create_subkey(format!(r"{APPS}\SystemAppData\{family}\Schemas")).unwrap().0.set_value("PackageFullName", &package).unwrap();
             hives[0].create_subkey(format!(r"{APPS}\SystemAppData\{family}\{task}")).unwrap().0.set_value("State", &state).unwrap();
@@ -424,6 +504,7 @@ mod tests {
         assert!(state("State") == 1 && state("LastDisabledTime") > 1_700_000_000);
         assert!(toggle(&hives, &folders, &entries[0]).is_err(), "not the entry that was shown");
         assert!(toggle(&hives, &folders, &entries[1]).is_err(), "a policy decides");
+        assert!(gone(&shown()[0]).is_err(), "goes with the app");
         toggle(&hives, &folders, &shown()[0]).unwrap();
         assert!(state("State") == 2 && state("UserEnabledStartupOnce") == 1);
 
@@ -458,11 +539,23 @@ mod tests {
         assert_eq!(task_name("{B2FE1952-0186}"), "{B2FE1952-0186}");
     }
 
-    /// Reads the real list and switches a task of its own that would start in 2099.
+    #[test]
+    fn a_missing_program_is_seen() {
+        for there in [r"%windir%\System32\cmd.exe /c x", r#""C:\Windows\System32\cmd.exe" /c"#, "cmd.exe", r"C:\nowhere\run.bat x", r"\\server\x.exe", ""] {
+            assert!(!missing(there), "{there}");
+        }
+        for gone in [r#""C:\no such\a.exe" -x"#, r"C:\no such\a.EXE -x", "C:/no such/a.exe", r#""C:\no such\a.bat""#] {
+            assert!(missing(gone), "{gone}");
+        }
+    }
+
+    /// Reads the real list, switches and deletes a task of its own that would start in 2099.
     #[test]
     #[ignore]
     fn a_real_task_is_switched() {
-        let name = format!("PulseTest-{}", std::process::id());
+        let folder = std::env::temp_dir().join(format!("PulseTaskTest-{}", std::process::id()));
+        fs::create_dir_all(&folder).unwrap();
+        let name = format!(r"PulseTest-{}\Example", std::process::id()); // in a folder of the scheduler
         let xml = task_xml(r"C:\Windows\System32\whoami.exe", &format!(r"{}\{}", std::env::var("USERDOMAIN").unwrap(), std::env::var("USERNAME").unwrap()))
             .replace("HighestAvailable", "LeastPrivilege");
         let (head, tail) = (xml.split_once("<LogonTrigger>").unwrap().0, xml.split_once("</LogonTrigger>").unwrap().1);
@@ -473,11 +566,19 @@ mod tests {
         let (off, stale) = (own(), toggle_task(&before));
         let second = toggle_task(&off);
         let after = own();
-        change_task(&["/Delete", "/TN", &name, "/F"]).unwrap();
+        let removed = remove_task(&after, folder.to_str().unwrap());
+        let left = exists(&name).unwrap();
+        if left {
+            change_task(&["/Delete", "/TN", &name, "/F"]).unwrap();
+        }
+        on_com_thread(|| unsafe { scheduler().unwrap().1.DeleteFolder(&BSTR::from(name.split('\\').next().unwrap()), 0) }).unwrap().unwrap();
+        let copy = fs::read(fs::read_dir(&folder).unwrap().next().unwrap().unwrap().path()).unwrap();
+        fs::remove_dir_all(&folder).unwrap();
+        assert!(removed.is_ok() && !left && copy[..2] == [0xFF, 0xFE] && copy.len() > 1000, "{removed:?}");
         assert!(first.is_ok() && second.is_ok() && stale.is_err());
         assert!(before.enabled && !off.enabled && after == before && before.when == "По времени" && before.command.ends_with("whoami.exe --tray"));
         for e in all(&[RegKey::predef(HKEY_CURRENT_USER), RegKey::predef(HKEY_LOCAL_MACHINE)], &json!(["", ""])).unwrap() {
-            println!("{} | {} | {} | {} | {} | {}", e.name, e.group, e.enabled, e.editable, e.when, e.command);
+            println!("{} | {} | {} | {} | {} | {} | {}", e.name, e.group, e.enabled, e.editable, e.missing, e.when, e.command);
         }
     }
 

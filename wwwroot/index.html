@@ -577,7 +577,7 @@
   </section>
   <section id="programs">
     <header class="page"><div><h1>Программы</h1><p id="appsHint"></p></div></header>
-    <div class="seg pageTabs" id="appTabs"><button class="on" data-tab="launch" aria-pressed="true" data-hint="Запуск с нужным приоритетом и на выбранных ядрах. Профили сохраняются автоматически и действуют только при запуске через Pulse.">Профили запуска</button><button data-tab="startups" aria-pressed="false" data-hint="Программы, которые запускаются сами: вместе с Windows и по расписанию.">Автозагрузка</button><button data-tab="appUpdates" aria-pressed="false" data-hint="Новые версии установленных программ из каталога winget.">Обновление</button><button data-tab="appRemoval" aria-pressed="false" data-hint="Удаление программ и того, что от них осталось.">Удаление</button></div>
+    <div class="seg pageTabs" id="appTabs"><button class="on" data-tab="launch" aria-pressed="true" data-hint="Запуск с нужным приоритетом и на выбранных ядрах. Профили сохраняются автоматически и действуют только при запуске через Pulse.">Профили запуска</button><button data-tab="startups" aria-pressed="false" data-hint="Программы, которые запускаются сами: вместе с Windows и по расписанию.">Автозагрузка</button><button data-tab="processes" aria-pressed="false" data-hint="Что работает прямо сейчас и сколько занимает.">Процессы</button><button data-tab="appUpdates" aria-pressed="false" data-hint="Новые версии установленных программ из каталога winget.">Обновление</button><button data-tab="appRemoval" aria-pressed="false" data-hint="Удаление программ и того, что от них осталось.">Удаление</button></div>
     <div id="launch">
     <div class="card">
       <div class="row programPicker">
@@ -615,6 +615,12 @@
       <div class="diskTools"><input class="inp" type="search" id="startFilter" placeholder="Поиск по названию"><span id="startCount"></span><button class="ghost" data-reload="startups">Обновить</button></div>
       <div class="card entries" id="startData"></div>
       <p class="diskNote">Записи Run, ярлыки в папках автозагрузки, приложения из Магазина и задачи Планировщика, кроме задач самой Windows. Изменения вступят в силу при следующем входе. Запуск самой Pulse включается в разделе «Настройки Pulse».</p>
+    </div>
+    <div id="processes" class="utility" hidden>
+      <div class="diskTools"><input class="inp" type="search" id="processFilter" placeholder="Поиск по названию" aria-label="Поиск процесса"><span id="processCount" role="status">Загрузка…</span><div class="seg" id="processOrder" role="group" aria-label="Порядок"><button class="on" data-order="memory" aria-pressed="true">Память</button><button data-order="cpu" aria-pressed="false">Процессор</button><button data-order="name" aria-pressed="false">Название</button></div></div>
+      <div class="card entries" id="processData"></div>
+      <details class="card entries" id="processWindows"><summary>Процессы Windows</summary><div id="processSystem"></div></details>
+      <p class="diskNote">«Завершить» закрывает программу сразу, несохранённое пропадёт. Чтобы она не запускалась сама, выключите её в «Автозагрузке». Процессы Windows и сама Pulse только показаны: без них компьютер может зависнуть.</p>
     </div>
     <div id="appUpdates" class="utility" hidden>
       <p id="appUpdatesStatus" role="status"></p>
@@ -791,7 +797,7 @@ document.querySelectorAll("nav button").forEach(b => b.onclick = () => {
   localStorage.setItem("page", b.dataset.page);
   if (b.dataset.page === "programs") $("#appTabs .on").click(); // its tab reads its list again
 });
-// «Программы»: four tabs in one section. The scripts of the tabs listen to the clicks.
+// «Программы»: five tabs in one section. The scripts of the tabs listen to the clicks.
 for (const b of $("#appTabs").children) b.onclick = () => {
   for (const x of $("#appTabs").children) {
     x.classList.toggle("on", x === b); x.setAttribute("aria-pressed", String(x === b));
@@ -1649,6 +1655,7 @@ if (!window.chrome?.webview) {
 <script src="studio.js"></script>
 <script src="disks.js"></script>
 <script src="tools.js"></script>
+<script src="processes.js"></script>
 <script src="tweaks.js"></script>
 <script src="look.js"></script>
 <script src="gpu.js"></script>

@@ -1,6 +1,6 @@
 [package]
 name = "pulse_core"
-version = "2.12.3"
+version = "2.13.0"
 edition = "2024"
 
 [[bin]]
@@ -69,6 +69,7 @@ features = [
     "Win32_System_Time",
     "Win32_System_Variant",
     "Win32_System_WinRT",
+    "Win32_System_WindowsProgramming",
     "Win32_System_Wmi",
     "Win32_UI_Controls",
     "Win32_UI_Controls_Dialogs",

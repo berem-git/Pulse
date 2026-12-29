@@ -520,7 +520,7 @@ fn cores() -> Vec<Core> {
 
 #[link(name = "ntdll")]
 unsafe extern "system" {
-    fn NtQuerySystemInformation(class: i32, data: *mut c_void, size: u32, length: *mut u32) -> i32;
+    pub(crate) fn NtQuerySystemInformation(class: i32, data: *mut c_void, size: u32, length: *mut u32) -> i32;
 }
 
 /// Idle and total time of every logical processor.

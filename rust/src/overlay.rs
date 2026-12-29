@@ -7,6 +7,7 @@ use crate::frames::Frames;
 use crate::gdi::gdi_start;
 use crate::monitor::{self, BOARD, CPU, Found, GPU, MEMORY, MODULES, lows};
 use crate::programs::base64;
+use crate::shared::process_path;
 use crate::panel::{Bitmap, Brush, Family, Font, Format, Graphics, Pen, argb, check, made};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -21,12 +22,12 @@ use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::Graphics::GdiPlus::*;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows::Win32::System::Threading::{GetCurrentProcessId, OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW};
+use windows::Win32::System::Threading::GetCurrentProcessId;
 use windows::Win32::UI::HiDpi::{DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetThreadDpiAwarenessContext};
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::Input::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
-use windows::core::{Owned, PCWSTR, PWSTR, w};
+use windows::core::{PCWSTR, w};
 
 /// Behind the settings on the page: «Мониторинг», «В играх».
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -683,12 +684,7 @@ fn corner(corner: u8, screen: RECT, size: (i32, i32)) -> POINT {
 
 /// "Game.exe"
 fn program(process: u32) -> Option<String> {
-    let (mut path, mut length) = ([0; 1024], 1024);
-    unsafe {
-        let process = Owned::new(OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, process).ok()?);
-        QueryFullProcessImageNameW(*process, PROCESS_NAME_WIN32, PWSTR(path.as_mut_ptr()), &mut length).ok()?;
-    }
-    Some(Path::new(&String::from_utf16_lossy(&path[..length as usize])).file_name()?.to_string_lossy().into_owned())
+    Some(Path::new(&process_path(process)?).file_name()?.to_string_lossy().into_owned())
 }
 
 /// MOD_ALT, MOD_CONTROL and MOD_SHIFT that are held down.
