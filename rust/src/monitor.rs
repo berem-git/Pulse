@@ -594,18 +594,21 @@ const GPU_NAMES: [(&str, &str, u32, &str, &str, &str); 10] = [
     ("SmallData", "GPU Memory Used", OTHER, "GPU Memory Allocated", "MB", "Занято видеопамяти"),
 ];
 
-/// Average and the mean of the slowest 1 % and 0.1 % of frames, in FPS.
+/// Average of the last two seconds and the mean of the slowest 1 % and 0.1 % of all these frames, in FPS. `times`: µs, oldest first.
 pub(crate) fn lows(times: &[i32]) -> Option<[f64; 3]> {
     let mut frames: Vec<i64> = times.iter().filter(|&&t| t > 0 && t < 10_000_000).map(|&t| t as i64).collect(); // the buffer holds rare garbage
     if frames.len() < 100 {
         return None;
     }
+    let fps = |frames: &[i64]| 1e6 / (frames.iter().sum::<i64>() as f64 / frames.len() as f64);
+    // By time and not by count: a thousand frames of a menu with 700 FPS would hide the 30 FPS of the game behind it for half a minute.
+    let mut left = 2_000_000;
+    let recent = frames.iter().rev().take_while(|&&time| { let more = left > 0; left -= time; more }).count();
+    let average = fps(&frames[frames.len() - recent..]);
     frames.sort_unstable_by(|a, b| b.cmp(a));
     // shortcut: 1024 frames, so 0.1 % is the single worst one
-    Some([1, 100, 1000].map(|part| {
-        let slowest = &frames[..(frames.len() / part).max(1)];
-        1e6 / (slowest.iter().sum::<i64>() as f64 / slowest.len() as f64)
-    }))
+    let [low1, low01] = [100, 1000].map(|part| fps(&frames[..(frames.len() / part).max(1)]));
+    Some([average, low1, low01])
 }
 
 /// «#» in the pattern stands for a number.
@@ -826,11 +829,13 @@ mod tests {
 
     #[test]
     fn slow_frames_count_and_garbage_does_not() {
-        let mut times = vec![10_000; 990];
-        times.extend([20_000; 10]);
+        let mut times: Vec<i32> = (0..1000).map(|i| if i % 100 == 50 { 20_000 } else { 10_000 }).collect();
         times.push(1_433_423_648);
         let [average, low1, _] = lows(&times).unwrap();
         assert!((average - 99.0).abs() < 0.1 && (low1 - 50.0).abs() < 0.1);
+        // From a menu with 700 FPS into a game with 30: two seconds later the average is that of the game.
+        let into_the_game = [vec![1_429; 964], vec![33_333; 60]].concat();
+        assert!((lows(&into_the_game).unwrap()[0] - 30.0).abs() < 0.5);
         assert_eq!(lows(&[0; 1024]), None);
     }
 

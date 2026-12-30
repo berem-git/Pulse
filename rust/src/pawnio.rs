@@ -140,11 +140,14 @@ pub(crate) const DEEPEST: i32 = -512;
 /// +100 mV. More wears these processors out: keep it.
 pub(crate) const HIGHEST: i32 = 102;
 
-/// `data` is what the mailbox tells about a domain: the offset of the voltage in the bits 31:21. Only the offset may differ from the BIOS.
+/// `data` is what the mailbox tells about a domain: the offset of the voltage in the bits 31:21, the highest ratio in 7:0, 0: that of the
+/// factory. Only the offset may differ from the BIOS and, since the owner allowed it on 30.12.2026, the ratio of the cores.
 /// Cores, ring and the L2 of the E-cores, no other domain is touched.
 fn fits_offset(domain: u8, data: u32, bios: u32) -> bool {
-    let fits = data == bios || (DEEPEST..=HIGHEST).contains(&(data as i32 >> 21)) && bios & OVERRIDE == 0;
-    [0, 2, 5].contains(&domain) && (data ^ bios) << 11 == 0 && fits
+    let (offset, ratio) = (data as i32 >> 21, data as u8);
+    let volts = offset == bios as i32 >> 21 || (DEEPEST..=HIGHEST).contains(&offset);
+    let ceiling = ratio == bios as u8 || domain == 0 && (16..=HIGHEST_RATIO).contains(&ratio);
+    [0, 2, 5].contains(&domain) && (data == bios || bios & OVERRIDE == 0 && (data ^ bios) & 0x1F_FF00 == 0 && volts && ceiling)
 }
 
 /// The system agent, it feeds the memory controller.
@@ -879,12 +882,34 @@ pub(crate) mod tests {
         for offset in [-513, -1024, 103, 1023] {
             assert!(!cpu.set_offset(0, data(offset), bios), "{offset}");
         }
-        // Another ratio, a fixed voltage, a domain that is not the cores.
-        assert!(!cpu.set_offset(0, data(-50) + 1, bios) && !cpu.set_offset(0, data(-50) | 1 << 20, bios) && !cpu.set_offset(0, data(-50) | 1 << 20, bios | 1 << 20));
+        // Another ratio of the ring, a fixed voltage, a domain that is not the cores.
+        assert!(!cpu.set_offset(2, data(-50) + 1, bios) && !cpu.set_offset(0, data(-50) | 1 << 20, bios) && !cpu.set_offset(0, data(-50) | 1 << 20, bios | 1 << 20));
         assert!(cpu.set_offset(5, data(-50), bios) && fake.written.borrow_mut().pop().is_some());
         assert!([1, 3, 4, 6].iter().all(|&domain| !cpu.set_offset(domain, data(-50), bios)) && fake.written.borrow().is_empty());
         // What the BIOS itself set can always come back.
         assert!(cpu.set_offset(0, data(200), data(200)));
+    }
+
+    #[test]
+    fn the_ceiling_of_the_cores_stays_in_its_bounds() {
+        const BIOS: u32 = 0xF2A0_0000; // -107 mV, the ceiling of the factory
+        let fake = Fake::default();
+        let cpu = processor(&fake);
+        for ratio in [16, 55, 65] {
+            assert!(cpu.set_offset(0, BIOS | ratio, BIOS), "{ratio}");
+        }
+        assert_eq!(fake.written.borrow()[1], (0x150, 0x8000_0011_F2A0_0037));
+        // An offset beyond the bounds that the BIOS has set itself may stay beside it.
+        assert!(cpu.set_offset(0, 200 << 21 | 55, 200 << 21) && !cpu.set_offset(0, 201 << 21 | 55, 200 << 21));
+        fake.written.borrow_mut().clear();
+        for ratio in [1, 15, 66, 85, 255] {
+            assert!(!cpu.set_offset(0, BIOS | ratio, BIOS), "{ratio}");
+        }
+        assert!(!cpu.set_offset(0, BIOS, BIOS | 60)); // that of the factory, when the BIOS has its own
+        // Not of the ring or the L2 cache, not with a fixed voltage, not with a target voltage.
+        assert!(!cpu.set_offset(2, BIOS | 55, BIOS) && !cpu.set_offset(5, BIOS | 55, BIOS));
+        assert!(!cpu.set_offset(0, BIOS | 1 << 20 | 55, BIOS | 1 << 20) && !cpu.set_offset(0, BIOS | 1 << 8 | 55, BIOS));
+        assert!(fake.written.borrow().is_empty());
     }
 
     #[test]

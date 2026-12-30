@@ -908,7 +908,7 @@ mod tests {
         let cell = |id| { let (value, unit) = data.cell(id); format!("{value} {unit}") };
         assert_eq!(["cpuClock", "vcore", "cpuHeat", "ramSpeed", "ramUsed", "gpuPower", "vramHeat", ""].map(cell),
             ["5.4/4.3 GHz", "1.24 V", "71/63 C", "7200 CL34", "21480 MB", "287.5 W", "— ", " "]);
-        assert_eq!((cell("fpsAverage"), data.cell("fpsLow01").1), ("127 FPS".into(), "FPS".into()));
+        assert_eq!((cell("fpsAverage"), data.cell("fpsLow01").1), ("126 FPS".into(), "FPS".into()));
         // No game yet and no sensors read: dashes, never old numbers.
         let empty = (Found::default(), Pace::default());
         let data = Data { found: &empty.0, pace: &empty.1 };
