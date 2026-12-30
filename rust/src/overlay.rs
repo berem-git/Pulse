@@ -7,6 +7,7 @@ use crate::frames::Frames;
 use crate::gdi::gdi_start;
 use crate::monitor::{self, BOARD, CPU, Found, GPU, MEMORY, MODULES, lows};
 use crate::programs::base64;
+use crate::removal::expand;
 use crate::shared::process_path;
 use crate::panel::{Bitmap, Brush, Family, Font, Format, Graphics, Pen, argb, check, made};
 use serde::{Deserialize, Serialize};
@@ -621,7 +622,7 @@ fn run() {
             return;
         }
     };
-    let mut overlay = Overlay { window, settings: Settings::default(), process: 0, playing: false, hidden: false, frames: None, canvas: None, look: None, found: Found::default(), pace: Pace::default(),
+    let mut overlay = Overlay { window, settings: Settings::default(), process: 0, other: false, playing: false, hidden: false, frames: None, canvas: None, look: None, found: Found::default(), pace: Pace::default(),
         flushed: None, drawn: None, changes: 0, pause: 0, shown: false, listening: false, pressed: false };
     WINDOW.store(window.0 as isize, Relaxed);
     overlay.change();
@@ -687,6 +688,15 @@ fn program(process: u32) -> Option<String> {
     Some(Path::new(&process_path(process)?).file_name()?.to_string_lossy().into_owned())
 }
 
+/// Programs that fill the screen and draw all the time as a game does: those of Windows, for screenshots and for films.
+fn may_be_game(path: &str, windows: &str) -> bool {
+    const OTHERS: [&str; 16] = ["snippingtool", "sharex", "lightshot", "greenshot", "flameshot", "picpick", "snipaste", "microsoft.media.player", "vlc", "mpv",
+        "mpc-hc", "mpc-hc64", "mpc-be", "mpc-be64", "potplayermini", "potplayermini64"];
+    let path = path.to_lowercase();
+    let path = Path::new(&path);
+    !path.starts_with(windows.to_lowercase()) && path.file_stem().is_none_or(|name| !OTHERS.iter().any(|other| name == *other))
+}
+
 /// MOD_ALT, MOD_CONTROL and MOD_SHIFT that are held down.
 fn held() -> u32 {
     [(VK_MENU, MOD_ALT), (VK_CONTROL, MOD_CONTROL), (VK_SHIFT, MOD_SHIFT)].iter().filter(|(key, _)| unsafe { GetAsyncKeyState(key.0 as i32) } < 0).map(|(_, modifier)| modifier.0).sum()
@@ -696,6 +706,7 @@ struct Overlay {
     window: HWND,
     settings: Settings,
     process: u32,  // the program that fills the screen
+    other: bool,   // and is no game, see may_be_game
     playing: bool, // and draws frames all the time
     hidden: bool,  // by the key, until Pulse starts anew
     frames: Option<Frames>,
@@ -756,8 +767,9 @@ impl Overlay {
         if process != self.process {
             self.rest();
             self.process = process;
+            self.other = process_path(process).is_some_and(|path| !may_be_game(&path, &expand("%SystemRoot%")));
         }
-        if self.playing && self.hidden {
+        if self.other || self.playing && self.hidden {
             self.every(SLOW);
             return;
         }
@@ -996,6 +1008,18 @@ mod tests {
     }
 
     #[test]
+    fn a_screenshot_and_a_film_are_no_games() {
+        let windows = r"C:\Windows";
+        for path in [r"C:\Program Files\WindowsApps\Microsoft.ScreenSketch_11.2610.26.0_x64__8wekyb3d8bbwe\SnippingTool\SnippingTool.exe", r"c:\windows\SystemApps\Client.Core\ScreenClippingHost.exe",
+            r"D:\Tools\ShareX.exe", r"C:\Program Files\VideoLAN\VLC\vlc.exe", r"C:\Program Files\DAUM\PotPlayer\PotPlayerMini64.exe"] {
+            assert!(!may_be_game(path, windows), "{path}");
+        }
+        for path in [r"D:\SteamLibrary\steamapps\common\Counter-Strike\cs2.exe", r"E:\Client.exe", r"C:\Windows Games\game.exe", r"C:\Program Files\WindowsApps\Studio.Game_1.0\Game.exe"] {
+            assert!(may_be_game(path, windows), "{path}");
+        }
+    }
+
+    #[test]
     fn settings_are_brought_into_their_limits() {
         assert_eq!(Settings { on: true, key: 0x0009_005A, corner: 9, size: 5, shade: 900, every: 0, rows: vec![Row::new(Kind::Values, &"я".repeat(99), ["fps", "неизвестно", ""])] }.sane(),
             Settings { on: true, key: CTRL_Z, corner: 3, size: 50, shade: 100, every: 500, rows: vec![Row::new(Kind::Values, &"я".repeat(24), ["fps", "", ""])] });
@@ -1009,7 +1033,7 @@ mod tests {
     #[ignore]
     fn the_window_lets_everything_through() {
         let before = unsafe { GetForegroundWindow() };
-        let mut overlay = Overlay { window: create().unwrap(), settings: Settings { corner: 3, ..Default::default() }, process: 0, playing: true, hidden: false, frames: None, canvas: None, look: None,
+        let mut overlay = Overlay { window: create().unwrap(), settings: Settings { corner: 3, ..Default::default() }, process: 0, other: false, playing: true, hidden: false, frames: None, canvas: None, look: None,
             found: example().0, pace: example().1, flushed: None, drawn: None, changes: 0, pause: 0, shown: false, listening: false, pressed: false };
         let screen = RECT { left: 0, top: 0, right: 1920, bottom: 1080 };
         overlay.draw(screen).unwrap();

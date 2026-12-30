@@ -6,8 +6,11 @@
   const node=(tag,text,cls)=>{const n=document.createElement(tag);n.textContent=text||"";if(cls)n.className=cls;return n};
   // A limit the BIOS switched off has the end of its slider above every processor.
   const FREE={long:400,short:400,current:511},volts=key=>state.offsets[key];
-  const own=key=>volts(key)?volts(key)[0]:state.bios[key]??FREE[key]??0,less=key=>draft[key]!==BIOS[key];
-  const value=key=>less(key)?draft[key]:own(key);
+  // The cores and the L3 cache share one supply, it follows the higher of the two: one slider moves both and shows that one.
+  const both=key=>key==="offset"&&volts("offset")&&volts("cache")?["offset","cache"]:[key];
+  const bios=key=>volts(key)?volts(key)[0]:state.bios[key]??FREE[key]??0,changed=key=>draft[key]!==BIOS[key];
+  const own=key=>Math.max(...both(key).map(bios)),less=key=>both(key).some(changed);
+  const value=key=>Math.max(...both(key).map(k=>changed(k)?draft[k]:bios(k)));
   const edited=()=>KEYS.some(key=>draft[key]!==state.settings[key]);
   let rows=[];
   // The slider covers the usual values, the field takes everything from `least` to `most`.
@@ -20,7 +23,7 @@
     const set=v=>{
       v=Number.isFinite(v)?Math.round(v):own(key);
       // A laptop may have less than the lowest that can be chosen: asking for still less leaves it as the BIOS set it.
-      v=v<least&&own(key)<least?own(key):Math.min(Math.max(v,least),max);draft[key]=v===own(key)?BIOS[key]:v;
+      v=v<least&&own(key)<least?own(key):Math.min(Math.max(v,least),max);both(key).forEach(k=>draft[k]=v===own(key)?BIOS[k]:v);
       // The long limit is never above the short one.
       if(key==="long"&&value("long")>value("short"))draft.short=draft.long;
       if(key==="short"&&value("short")<value("long"))draft.long=draft.short;
@@ -35,13 +38,13 @@
     $("#cpuChanged").hidden=!edited()&&!(state.stopped&&KEYS.some(less));$("#cpuBios").hidden=!KEYS.some(less);
   }
   function build(){
-    const [watts,ratio,amperes]=state.least.map((least,i)=>[least,state.most[i]]),fill=(id,open,closed,lines)=>{const box=$(id).lastElementChild;box.replaceChildren(...(open?lines():[node("p",closed,"diskNote")]))};
+    const [watts,ratio,amperes,degrees]=state.least,fill=(id,open,closed,lines)=>{const box=$(id).lastElementChild;box.replaceChildren(...(open?lines():[node("p",closed,"diskNote")]))};
     rows=[];const add=(...a)=>{const row=line(...a);rows.push(row);return row};
     // A Ryzen: the app says which cards and sliders there are.
     if(state.cards){state.cards.forEach((card,i)=>{const id=["#cpuPower","#cpuRatios","#cpuVolts"][i],[title,note]=$(id).querySelectorAll("b,small");title.textContent=card.title;note.textContent=card.note;fill(id,card.rows.length,card.closed,()=>card.rows.map(r=>add(r.title,r.key,r.least,r.most,r.usual,()=>r.unit)))});show();return}
-    fill("#cpuPower",state.power||state.current,"BIOS запрещает менять мощность из Windows.",()=>[...(state.power?[add("Длительная","long",...watts,[0,400],()=>"Вт"),add("Короткая","short",...watts,[0,400],()=>"Вт")]:[]),...(state.current?[add("Ток (IccMax)","current",...amperes,[0,400],()=>"А")]:[])]);
-    fill("#cpuRatios",state.ratios||state.bios.ring,"BIOS или процессор не дают менять множители.",()=>[[state.bios.efficient?"P-ядра":"Ядра","performance"],["E-ядра","efficient"],["Ring (кэш L3)","ring"]].filter(([,key])=>state.bios[key]&&(state.ratios||key==="ring")).map(([title,key])=>add(title,key,ratio[0],state.faster?ratio[1]:own(key),[0,own(key)+6],v=>"= "+v*100+" МГц")).concat(state.faster?[]:node("p","Плата или процессор не дают поднимать частоту выше BIOS, её можно только снизить. Разгон открыт на платах серии Z с процессорами K.","diskNote")));
-    const offsets=[["Ядра","offset"],["Кэш L3 (Ring)","cache"],["Кэш L2 E-ядер","l2"]].filter(([,key])=>volts(key));
+    fill("#cpuPower",state.power||state.current||state.bios.heat,"BIOS запрещает менять мощность из Windows.",()=>[...(state.power?[add("Длительная","long",watts,state.most[0],[0,400],()=>"Вт"),add("Короткая","short",watts,state.most[0],[0,400],()=>"Вт")]:[]),...(state.current?[add("Ток (IccMax)","current",amperes,state.most[1],[0,400],()=>"А")]:[]),...(state.bios.heat?[add("Температура","heat",degrees,own("heat"),[0,0],()=>"°C")]:[])]);
+    fill("#cpuRatios",state.ratios||state.bios.ring,"BIOS или процессор не дают менять множители.",()=>[[state.bios.efficient?"P-ядра":"Ядра","performance"],["E-ядра","efficient"],["Ring (кэш L3)","ring"]].filter(([,key])=>state.bios[key]&&(state.ratios||key==="ring")).map(([title,key])=>add(title,key,ratio,own(key),[0,0],v=>"= "+v*100+" МГц")));
+    const one=both("offset").length>1,offsets=[[one?"Ядра и кэш L3":"Ядра","offset"],["Кэш L3 (Ring)","cache"],["Кэш L2 E-ядер","l2"]].filter(([,key])=>volts(key)&&!(one&&key==="cache"));
     fill("#cpuVolts",offsets.length,state.unknownVolts?"На Core Ultra Pulse напряжение и лимит тока пока не меняет: как они там устроены, не проверено.":"BIOS или процессор не дают менять напряжение, либо в BIOS задано постоянное.",()=>offsets.map(([title,key])=>add(title,key,...volts(key).slice(1),[-250,100],()=>"мВ")));
     show();
   }
@@ -78,5 +81,5 @@
     if(m.type==="monitor"&&m.data&&panel.classList.contains("on"))live(m.data.groups);
   });
   // A plain browser shows an example.
-  else receive({settings:{long:125,short:180,performance:0,efficient:0,ring:0,current:0,offset:null,cache:null,l2:null},offsets:{offset:[-50,-500,100],cache:[-50,-500,100],l2:[0,-500,100]},least:[35,16,100],most:[4095,65,511],bios:{long:250,short:250,performance:54,efficient:43,ring:48,current:307},current:true,power:true,ratios:true,faster:true,active:true});
+  else receive({settings:{long:125,short:180,performance:0,efficient:0,ring:0,current:0,heat:0,offset:null,cache:null,l2:null},offsets:{offset:[-50,-500,100],cache:[-50,-500,100],l2:[0,-500,100]},least:[35,16,100,60],most:[4095,511],bios:{long:250,short:250,performance:54,efficient:43,ring:48,current:307,heat:100},current:true,power:true,ratios:true,active:true});
 })();

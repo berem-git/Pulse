@@ -293,12 +293,11 @@ impl Keeper {
         }
         if let Some(Cpu::Intel(engine)) = &self.engine {
             let ([long, short, performance, efficient, ring, amperes], [power, ratios, current]) = (engine.bios(), engine.open_to());
-            message["bios"] = json!({ "long": long, "short": short, "performance": performance, "efficient": efficient, "ring": ring, "current": amperes });
+            message["bios"] = json!({ "long": long, "short": short, "performance": performance, "efficient": efficient, "ring": ring, "current": amperes, "heat": engine.heat() });
             let [cores, cache, l2] = engine.offsets(); // of the BIOS, the lowest, the highest
             message["offsets"] = json!({ "offset": cores, "cache": cache, "l2": l2 });
             message["power"] = power.into();
             message["ratios"] = ratios.into();
-            message["faster"] = engine.faster.into();
             message["current"] = current.into();
             message["least"] = json!(engine.least());
             message["unknownVolts"] = engine.unknown_voltage().into();

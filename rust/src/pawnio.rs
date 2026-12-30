@@ -101,8 +101,8 @@ const POWER_INFO: u32 = 0x614; // the power the processor is built for in the bi
 /// Eighths of a watt, 35 W: no power limit has to be lower on a desktop.
 const LEAST_POWER: u64 = 35 * 8;
 
-/// Far above what any of these processors reaches: against a slip of the finger.
-pub(crate) const HIGHEST_RATIO: u8 = 65;
+/// °C. A lower limit slows the PC down with next to no work.
+pub(crate) const COOLEST: u64 = 60;
 
 /// What the owner may change. The register of each.
 #[derive(Clone, Copy, Debug)]
@@ -111,10 +111,12 @@ pub(crate) enum Limit {
     Performance = 0x1AD, // ratios of the P-cores, a byte for every number of busy ones
     Efficient = 0x650,
     Ring = 0x620, // the highest ratio in the bits 6:0, the lowest in 14:8
+    Heat = 0x1A2, // the highest temperature in the bits 23:16, how far below it the clock begins to fall in 29:24, 31: locked
 }
 
 impl Limit {
-    /// Not so low that the PC stands still, nothing else in the register touched. Above the BIOS is the choice of the owner.
+    /// Not so low that the PC stands still, nothing else in the register touched. More power than the BIOS gave is the choice of the owner,
+    /// ratios and the temperature only go down.
     /// `least_power`: eighths of a watt, see Registers::least_power.
     fn allows(self, value: u64, bios: u64, least_power: u64) -> bool {
         if value == bios {
@@ -129,8 +131,12 @@ impl Limit {
                     new == old || new & ON != 0 && new & WATTS >= least_power
                 })
             }
-            Limit::Ring => (value ^ bios) & !0x7F == 0 && ((bios >> 8 & 0x7F).max(16)..=HIGHEST_RATIO as u64).contains(&(value & 0x7F)),
-            Limit::Performance | Limit::Efficient => value.to_le_bytes().iter().zip(bios.to_le_bytes()).all(|(&new, old)| new == old || old != 0 && (16..=HIGHEST_RATIO).contains(&new)),
+            Limit::Ring => (value ^ bios) & !0x7F == 0 && ((bios >> 8 & 0x7F).max(16)..=bios & 0x7F).contains(&(value & 0x7F)),
+            Limit::Performance | Limit::Efficient => value.to_le_bytes().iter().zip(bios.to_le_bytes()).all(|(&new, old)| new == old || (16..old).contains(&new)),
+            Limit::Heat => {
+                let below = |register: u64| register >> 24 & 63;
+                (value ^ bios) & !(63 << 24) == 0 && bios >> 31 & 1 == 0 && below(value) >= below(bios) && (bios >> 16 & 0xFF) >= below(value) + COOLEST
+            }
         }
     }
 }
@@ -140,14 +146,11 @@ pub(crate) const DEEPEST: i32 = -512;
 /// +100 mV. More wears these processors out: keep it.
 pub(crate) const HIGHEST: i32 = 102;
 
-/// `data` is what the mailbox tells about a domain: the offset of the voltage in the bits 31:21, the highest ratio in 7:0, 0: that of the
-/// factory. Only the offset may differ from the BIOS and, since the owner allowed it on 30.12.2026, the ratio of the cores.
+/// `data` is what the mailbox tells about a domain: the offset of the voltage in the bits 31:21. Only the offset may differ from the BIOS.
 /// Cores, ring and the L2 of the E-cores, no other domain is touched.
 fn fits_offset(domain: u8, data: u32, bios: u32) -> bool {
-    let (offset, ratio) = (data as i32 >> 21, data as u8);
-    let volts = offset == bios as i32 >> 21 || (DEEPEST..=HIGHEST).contains(&offset);
-    let ceiling = ratio == bios as u8 || domain == 0 && (16..=HIGHEST_RATIO).contains(&ratio);
-    [0, 2, 5].contains(&domain) && (data == bios || bios & OVERRIDE == 0 && (data ^ bios) & 0x1F_FF00 == 0 && volts && ceiling)
+    let fits = data == bios || (DEEPEST..=HIGHEST).contains(&(data as i32 >> 21)) && bios & OVERRIDE == 0;
+    [0, 2, 5].contains(&domain) && (data ^ bios) << 11 == 0 && fits
 }
 
 /// The system agent, it feeds the memory controller.
@@ -616,7 +619,7 @@ pub(crate) mod tests {
                         (0x150, 0x10) => written.iter().rev().find(|w| w.0 == 0x150 && w.1 >> 32 == last >> 32 | 1).map_or(0xF340_0000, |w| w.1 & 0xFFFF_FFFF),
                         (0x150, 0x16) => written.iter().rev().find(|w| w.0 == 0x150 && w.1 >> 32 == last >> 32 | 1).map_or(0x4D0, |w| w.1 & 0xFFFF_FFFF),
                         (0x608, _) => 0x0400_0200,
-                        (0x610 | 0x1AD | 0x650 | 0x620, _) => written.iter().rev().chain(&self.first).find(|w| w.0 == index).map_or(0, |w| w.1),
+                        (0x610 | 0x1AD | 0x650 | 0x620 | 0x1A2, _) => written.iter().rev().chain(&self.first).find(|w| w.0 == index).map_or(0, |w| w.1),
                         _ => 0,
                     }, |f| f.1) as i64;
                 }
@@ -861,11 +864,28 @@ pub(crate) mod tests {
         let set = |eighths: u64| processor(&laptop).set_limit(Limit::Power, 0x0042_8230_00DD_8000 | eighths, 0x0042_8230_00DD_8168);
         assert!(set(180) && !set(179) && laptop.written.borrow().len() == 1);
         let ratios = |value| cpu.set_limit(Limit::Performance, value, 0x3535_3535_3535_3636);
-        for value in [0x3535_3535_3535_3642, 0xFF35_3535_3535_3636, 0x3535_3535_3535_350F, 0] {
+        // Above the BIOS by one step as well.
+        for value in [0x3535_3535_3535_3637, 0x3636_3535_3535_3636, 0xFF35_3535_3535_3636, 0x3535_3535_3535_350F, 0] {
             assert!(!ratios(value), "{value:X}");
         }
         assert!(fake.written.borrow().is_empty());
-        assert!(ratios(0x3232_3232_3232_3232) && ratios(0x3636_3636_3636_3737) && cpu.set_limit(Limit::Efficient, 0x10, 0x2B) && fake.written.borrow().len() == 3);
+        assert!(ratios(0x3232_3232_3232_3232) && ratios(0x3535_3535_3535_3535) && cpu.set_limit(Limit::Efficient, 0x10, 0x2B) && fake.written.borrow().len() == 3);
+    }
+
+    #[test]
+    fn the_processor_only_gets_cooler() {
+        const BIOS: u64 = 0x0A64_1400; // 100 °C, the BIOS stops 10 below that
+        let fake = Fake::default();
+        let cpu = processor(&fake);
+        let set = |value| cpu.set_limit(Limit::Heat, value, BIOS);
+        assert!(set(BIOS) && set(0x0B64_1400) && set(0x2864_1400)); // 90, 89 and 60 °C
+        fake.written.borrow_mut().clear();
+        // Hotter than the BIOS, 59 °C, another highest temperature, another time window, locked until the next start.
+        for value in [0x0964_1400, 0x0064_1400, 0x2964_1400, 0x0B6E_1400, 0x0B64_1401, 0x8B64_1400, 0x4B64_1400, 0] {
+            assert!(!set(value), "{value:X}");
+        }
+        assert!(!cpu.set_limit(Limit::Heat, BIOS | 1 << 31 | 1 << 24, BIOS | 1 << 31));
+        assert!(fake.written.borrow().is_empty());
     }
 
     #[test]
@@ -882,8 +902,8 @@ pub(crate) mod tests {
         for offset in [-513, -1024, 103, 1023] {
             assert!(!cpu.set_offset(0, data(offset), bios), "{offset}");
         }
-        // Another ratio of the ring, a fixed voltage, a domain that is not the cores.
-        assert!(!cpu.set_offset(2, data(-50) + 1, bios) && !cpu.set_offset(0, data(-50) | 1 << 20, bios) && !cpu.set_offset(0, data(-50) | 1 << 20, bios | 1 << 20));
+        // Another ratio, a fixed voltage, a domain that is not the cores.
+        assert!(!cpu.set_offset(0, data(-50) + 1, bios) && !cpu.set_offset(0, data(-50) | 1 << 20, bios) && !cpu.set_offset(0, data(-50) | 1 << 20, bios | 1 << 20));
         assert!(cpu.set_offset(5, data(-50), bios) && fake.written.borrow_mut().pop().is_some());
         assert!([1, 3, 4, 6].iter().all(|&domain| !cpu.set_offset(domain, data(-50), bios)) && fake.written.borrow().is_empty());
         // What the BIOS itself set can always come back.
@@ -891,39 +911,17 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn the_ceiling_of_the_cores_stays_in_its_bounds() {
-        const BIOS: u32 = 0xF2A0_0000; // -107 mV, the ceiling of the factory
-        let fake = Fake::default();
-        let cpu = processor(&fake);
-        for ratio in [16, 55, 65] {
-            assert!(cpu.set_offset(0, BIOS | ratio, BIOS), "{ratio}");
-        }
-        assert_eq!(fake.written.borrow()[1], (0x150, 0x8000_0011_F2A0_0037));
-        // An offset beyond the bounds that the BIOS has set itself may stay beside it.
-        assert!(cpu.set_offset(0, 200 << 21 | 55, 200 << 21) && !cpu.set_offset(0, 201 << 21 | 55, 200 << 21));
-        fake.written.borrow_mut().clear();
-        for ratio in [1, 15, 66, 85, 255] {
-            assert!(!cpu.set_offset(0, BIOS | ratio, BIOS), "{ratio}");
-        }
-        assert!(!cpu.set_offset(0, BIOS, BIOS | 60)); // that of the factory, when the BIOS has its own
-        // Not of the ring or the L2 cache, not with a fixed voltage, not with a target voltage.
-        assert!(!cpu.set_offset(2, BIOS | 55, BIOS) && !cpu.set_offset(5, BIOS | 55, BIOS));
-        assert!(!cpu.set_offset(0, BIOS | 1 << 20 | 55, BIOS | 1 << 20) && !cpu.set_offset(0, BIOS | 1 << 8 | 55, BIOS));
-        assert!(fake.written.borrow().is_empty());
-    }
-
-    #[test]
     fn ring_and_current_stay_sane() {
         let fake = Fake::default();
         let cpu = processor(&fake);
         let ring = |value| cpu.set_limit(Limit::Ring, value, 0x0830);
-        assert!(ring(0x0830) && ring(0x082D) && ring(0x0810) && ring(0x0832));
+        assert!(ring(0x0830) && ring(0x082D) && ring(0x0810) && ring(0x082F));
         let current = |data| cpu.set_current(3, data, 0x4CC);
         assert!(current(0x4CC) && current(1000) && current(400) && current(0x7FF) && cpu.set_current(3, 1000, UNLIMITED | 0x4CC));
         assert_eq!(fake.written.borrow()[5], (0x150, 0x8000_0317_0000_03E8));
         fake.written.borrow_mut().clear();
         // Out of reach, too low, the lowest ratio changed, nothing at all.
-        for value in [0x0842, 0x080F, 0x072D, 0x0A2D, 0] {
+        for value in [0x0831, 0x0842, 0x080F, 0x072D, 0x0A2D, 0] {
             assert!(!ring(value), "{value:X}");
         }
         assert!(!cpu.set_limit(Limit::Ring, 0x1E1D, 0x1E30)); // below the lowest ratio of the BIOS

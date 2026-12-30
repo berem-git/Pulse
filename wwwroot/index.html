@@ -499,9 +499,9 @@
       <div id="cpuLive"></div>
     </div>
     <div id="cpuRest" hidden>
-      <div class="card entries" id="cpuPower"><div class="toolRow"><div><b>Мощность и ток</b><small>Сколько ватт процессор может потреблять долго и в коротком рывке и сколько ампер брать. Упрётся — сбросит частоту.</small></div></div><div></div></div>
-      <div class="card entries" id="cpuRatios"><div class="toolRow"><div><b>Частота</b><small>Множитель, выше которого ядра и кэш не пойдут: 50 — это 5000 МГц.</small></div></div><div></div></div>
-      <div class="card entries" id="cpuVolts"><div class="toolRow"><div><b>Смещение напряжения</b><small>Минус — холоднее, но слишком низкое даёт зависания: меняйте по 10 мВ и проверяйте. Плюс помогает удержать высокую частоту, но сильнее греет и изнашивает процессор. Ядра и кэш L3 питаются вместе и получают большее из двух, поэтому сдвигайте их одинаково.</small></div></div><div></div></div>
+      <div class="card entries" id="cpuPower"><div class="toolRow"><div><b>Мощность, ток и температура</b><small>Сколько ватт процессор может потреблять долго и в коротком рывке, сколько ампер брать и до скольких градусов греться. Упрётся — сбросит частоту. Температуру можно только снизить.</small></div></div><div></div></div>
+      <div class="card entries" id="cpuRatios"><div class="toolRow"><div><b>Частота</b><small>Множитель, выше которого ядра и кэш не пойдут: 50 — это 5000 МГц. Поднять выше BIOS нельзя, только снизить.</small></div></div><div></div></div>
+      <div class="card entries" id="cpuVolts"><div class="toolRow"><div><b>Смещение напряжения</b><small>Минус — холоднее, но слишком низкое даёт зависания: меняйте по 10 мВ и проверяйте. Плюс сильнее греет и изнашивает процессор. Ядра и кэш L3 питаются вместе, поэтому ползунок у них общий.</small></div></div><div></div></div>
       <p class="diskNote">Если ползунка не хватает, введите своё число в поле. Когда Pulse закрыт, действуют настройки BIOS. <button class="lookLink" id="cpuBios">Вернуть как в BIOS</button></p>
       <div class="card entries applyBar" id="cpuChanged" hidden><p role="status">Настройки изменены, процессор их ещё не получил.</p><button class="ghost" id="cpuReset">Сбросить</button><button class="primary" id="cpuApply">Применить</button></div>
     </div>
