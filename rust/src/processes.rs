@@ -159,14 +159,14 @@ fn read(seen: &mut Seen) -> Res<Vec<Program>> {
     }
     for program in &mut programs {
         program.name = if program.own { "Pulse".into() } else if program.path.is_empty() { program.file.clone() } else {
-            seen.names.entry(program.id.clone()).or_insert_with(|| description(&program.path).unwrap_or_else(|| Path::new(&program.file).file_stem().unwrap_or_default().to_string_lossy().into())).clone()
+            seen.names.entry(program.id.clone()).or_insert_with(|| file_text(&program.path, "FileDescription").unwrap_or_else(|| Path::new(&program.file).file_stem().unwrap_or_default().to_string_lossy().into())).clone()
         };
     }
     Ok(programs)
 }
 
-/// «Steam Client WebHelper»: what the maker calls the file, as in the Task Manager.
-fn description(path: &str) -> Option<String> {
+/// What the maker wrote into the file. FileDescription: «Steam Client WebHelper», as in the Task Manager.
+pub(crate) fn file_text(path: &str, field: &str) -> Option<String> {
     let path = wide(path);
     let path = PCWSTR(path.as_ptr());
     unsafe {
@@ -180,7 +180,7 @@ fn description(path: &str) -> Option<String> {
             (VerQueryValueW(data.as_ptr().cast(), name, &mut value, &mut length).as_bool() && length > 0 && !value.is_null()).then_some((value.cast::<u16>(), length as usize))
         };
         let (language, _) = value(w!(r"\VarFileInfo\Translation")).filter(|(_, bytes)| *bytes >= 4)?;
-        let name = wide(&format!(r"\StringFileInfo\{:04x}{:04x}\FileDescription", language.read_unaligned(), language.add(1).read_unaligned()));
+        let name = wide(&format!(r"\StringFileInfo\{:04x}{:04x}\{field}", language.read_unaligned(), language.add(1).read_unaligned()));
         let (text, length) = value(PCWSTR(name.as_ptr()))?;
         let text = String::from_utf16_lossy(std::slice::from_raw_parts(text, length));
         Some(text.trim_matches(['\0', ' ']).to_string()).filter(|text| !text.is_empty())

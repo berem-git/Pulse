@@ -71,7 +71,7 @@
     post({type:"diskScan",drive:path});
   }
   function scanning(on,editing=false) {
-    busy=on;
+    busy=on;wait($("#diskStatus"),on);
     $("#diskStop").hidden=!on||editing;
     $("#diskScan").disabled=on||!activeDrive;
     $("#diskResults").inert=on;

@@ -74,9 +74,9 @@
     $("#updateFolder").textContent=state.folder||"не выбрана, файлы с сайтов попадут в «Загрузки» Windows";
     $("#updatePick").textContent=state.folder?"Изменить…":"Выбрать папку…";
     $("#updateOpen").hidden=!state.folder;
-    $("#updateCheck").disabled=state.checking;
+    $("#updateCheck").disabled=state.checking;wait($("#updateCheck"),!!state.checking);
     if(state.parts.length)host.replaceChildren(...state.parts.map((part,p)=>shown(part,view)&&card(part,p)).filter(Boolean)); // the numbers are those of the whole list
-    else host.textContent=state.checking?"Проверяю сайты производителей…":"Проверка не удалась. Нажмите «Проверить».";
+    else host.replaceChildren(state.checking?loading("Проверяю сайты производителей…"):"Проверка не удалась. Нажмите «Проверить».");
   }
   const ask=again=>post({type:"updates",again});
   $('nav [data-page="updates"]').addEventListener("click",()=>ask(false));

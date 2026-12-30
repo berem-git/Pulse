@@ -1,5 +1,5 @@
 //! «Живые обои» for the page: the list, the films from the catalogue, and the process that draws them (wallpaper.rs).
-use super::page::{App, new_id, text};
+use super::page::{App, media, new_id, text};
 use super::tools::background;
 use super::window::{self, Pick, ask, attempt, lock, post, with};
 use super::{exe, folder, known, web};
@@ -8,12 +8,13 @@ use crate::panel::Bitmap;
 use crate::programs::on_com_thread;
 use crate::removal::{recycle, same};
 use crate::shared::{Moment, Res, loading_text};
+use crate::themes;
 use crate::wallpaper::{self, AGAIN, CHANGED, CLASS, FAILED, FILES, Item, PAUSED, STATUS, Settings, is_address, kind};
 use serde_json::{Value, json};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::SeqCst};
 use std::thread;
 use std::time::{Duration, Instant};
 use windows::Win32::Foundation::{HANDLE, HWND, SIZE};
@@ -185,6 +186,8 @@ fn status() -> Value {
 // ---------- the page ----------
 
 static STOP: AtomicBool = AtomicBool::new(false);
+static LIST: AtomicU32 = AtomicU32::new(0); // grows with every new list of themes
+static THEMES: Mutex<()> = Mutex::new(()); // one list at a time: two would write the same files
 static LOADING: Mutex<String> = Mutex::new(String::new()); // the page of the film that is being downloaded
 
 pub fn stop_loading() {
@@ -220,20 +223,55 @@ pub fn on_message(a: &mut App, kind: &str, m: &Value) -> Res<()> {
             });
         }
         "wallFind" => {
-            let path = m["path"].as_str().map_or_else(|| motionbgs::first(m["words"].as_str().unwrap_or_default()), String::from);
+            let field = |name: &str| m[name].as_str().unwrap_or_default().to_string();
+            let (kind, words, path) = (field("kind"), field("words"), field("path"));
+            let size = (m["width"].as_u64().unwrap_or(0), m["height"].as_u64().unwrap_or(0));
             let request = m["request"].clone();
+            let ours = m["source"] == "themes";
+            // Another list of themes: the films of the one before are not waited for any more.
+            let new = (ours && path.is_empty()) as u32;
+            let turn = LIST.fetch_add(new, SeqCst) + new;
             thread::spawn(move || {
-                let found = attempt(|| motionbgs::list(&path));
+                let found = attempt(|| match path.as_str() {
+                    _ if ours && size.0 == 0 => Err("Экран AIO не найден. Темы подбираются под его размер.".into()),
+                    from if ours => Ok(themes::list(&kind, from.parse().unwrap_or(0), size)),
+                    "" => motionbgs::list(&motionbgs::first(&words)),
+                    path => motionbgs::list(path),
+                });
+                let films = if ours { found.as_ref().map(|(films, _)| films.clone()).unwrap_or_default() } else { vec![] };
                 let answer = match found {
                     Ok((films, next)) => json!({ "type": "wallFound", "request": request, "films": films, "next": next }),
                     Err(e) => json!({ "type": "wallFound", "request": request, "films": [], "error": e }),
                 };
                 post(move || web::send(answer));
+                // The server has no pictures of its themes: the tiles show the films themselves.
+                let _one = lock(&THEMES);
+                let old = || LIST.load(SeqCst) != turn;
+                each(&films, |film| {
+                    let done = if old() { return } else { attempt(|| themes::save(film, size, &looked(), &old)) };
+                    if done.is_err() && old() {
+                        return;
+                    }
+                    let answer = json!({ "type": "wallTheme", "page": film.page, "ok": done.is_ok() });
+                    post(move || web::send(answer));
+                });
+            });
+            return Ok(());
+        }
+        "wallTags" => {
+            let pages: Vec<String> = m["pages"].as_array().into_iter().flatten().take(200).filter_map(|page| page.as_str().map(String::from)).collect();
+            thread::spawn(move || {
+                let found = Mutex::new(serde_json::Map::new());
+                each(&pages, |page| if let Ok(tags) = attempt(|| motionbgs::tags(page)) {
+                    lock(&found).insert(page.clone(), json!(tags));
+                });
+                let answer = json!({ "type": "wallTags", "pages": pages, "tags": *lock(&found) });
+                post(move || web::send(answer));
             });
             return Ok(());
         }
         "wallLoad" => {
-            let (page, title) = (text(m, "page")?.to_string(), text(m, "title")?.to_string());
+            let (page, title, screen) = (text(m, "page")?.to_string(), text(m, "title")?.to_string(), m["screen"] == true);
             {
                 let mut loading = lock(&LOADING);
                 if !loading.is_empty() {
@@ -242,7 +280,7 @@ pub fn on_message(a: &mut App, kind: &str, m: &Value) -> Res<()> {
                 *loading = page.clone();
             }
             background(move || {
-                let done = attempt(|| load(&page, title));
+                let done = attempt(|| if screen { load_for_screen(page, title) } else { load(&page, title) });
                 lock(&LOADING).clear();
                 post(show); // the button of the film is free again
                 done
@@ -253,6 +291,19 @@ pub fn on_message(a: &mut App, kind: &str, m: &Value) -> Res<()> {
     }
     show();
     Ok(())
+}
+
+/// Six at a time: a site is asked no harder than by a browser.
+fn each<T: Sync>(items: &[T], work: impl Fn(&T) + Sync) {
+    let queue = Mutex::new(items.iter());
+    thread::scope(|scope| for _ in 0..6 {
+        scope.spawn(|| while let Some(item) = { let next = lock(&queue).next(); next } { work(item) });
+    });
+}
+
+/// The themes that were looked at, until Pulse starts again.
+pub fn looked() -> PathBuf {
+    media().join("themes")
 }
 
 /// Sends the list and how the process does.
@@ -344,19 +395,36 @@ fn thumbnail(file: &str) -> Res<Vec<u8>> {
 
 fn load(page: &str, title: String) -> Res<()> {
     let file = library().join(file_name(page).ok_or("Неизвестный адрес каталога.")?);
-    if !file.is_file() {
-        let _working = web::Working::start("Скачиваю обои…");
-        STOP.store(false, SeqCst);
-        let tell = |done, total| web::working(&loading_text(&title, done, total), done, total, true);
-        if let Err(e) = motionbgs::save(page, &file, &tell, &|| STOP.load(SeqCst)) {
-            if e != STOPPED {
-                return Err(e);
-            }
-            post(|| web::toast(STOPPED, false));
-            return Ok(());
-        }
+    if file.is_file() || download(page, &title, true, &file)? {
+        add(title, file.to_string_lossy().into_owned())?;
     }
-    add(title, file.to_string_lossy().into_owned())
+    Ok(())
+}
+
+/// The film for the screen of the AIO: the page makes frames of it and then lets it go ("lcdTaken").
+fn load_for_screen(page: String, title: String) -> Res<()> {
+    if download(&page, &title, false, &screen_film())? {
+        post(move || web::send(json!({ "type": "lcdFilm", "page": page, "title": title })));
+    }
+    Ok(())
+}
+
+pub fn screen_film() -> PathBuf {
+    media().join("film.mp4")
+}
+
+/// False: the user has stopped it.
+fn download(page: &str, title: &str, sharp: bool, file: &Path) -> Res<bool> {
+    let _working = web::Working::start("Скачиваю видео…");
+    STOP.store(false, SeqCst);
+    let tell = |done, total| web::working(&loading_text(title, done, total), done, total, true);
+    match motionbgs::save(page, sharp, file, &tell, &|| STOP.load(SeqCst)) {
+        Err(e) if e == STOPPED => {
+            post(|| web::toast(STOPPED, false));
+            Ok(false)
+        }
+        done => done.map(|()| true),
+    }
 }
 
 /// "/tokyo-midnight-rain" → "tokyo-midnight-rain.mp4"

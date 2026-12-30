@@ -10,7 +10,7 @@ use windows::Win32::Storage::Packaging::Appx::{GetPackagePathByFullName, GetPack
 use windows::core::{PCWSTR, PWSTR, w};
 
 /// A command of winget: its arguments; the exit code and what it printed.
-type Run<'a> = &'a dyn Fn(&[&str]) -> Res<(u32, String)>;
+pub(crate) type Run<'a> = &'a dyn Fn(&[&str]) -> Res<(u32, String)>;
 
 /// The program inside the package, in the folder only Windows can change. The short name `winget` lies in a folder of the user, where any
 /// program could put its own, and this process would run it as administrator.
@@ -39,7 +39,7 @@ fn program() -> Option<PathBuf> {
     }
 }
 
-fn winget(arguments: &[&str]) -> Res<(u32, String)> {
+pub(crate) fn winget(arguments: &[&str]) -> Res<(u32, String)> {
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
     let program = program().ok_or("В Windows нет winget. Установите или обновите «Установщик приложений» в Microsoft Store.")?;
     let output = Command::new(program).args(arguments).args(["--source", "winget", "--disable-interactivity"]).stdin(Stdio::null())
@@ -49,7 +49,7 @@ fn winget(arguments: &[&str]) -> Res<(u32, String)> {
 
 /// The rows of the table winget prints: name, id, version, available version. Its words are in the language of Windows, so the columns are
 /// found by where the words of the header start. A column with nothing in it is left out by winget.
-fn table(text: &str) -> Vec<[String; 4]> {
+pub(crate) fn table(text: &str) -> Vec<[String; 4]> {
     // The progress it draws first ends with \r.
     let lines: Vec<&str> = text.lines().map(|line| line.trim_end_matches('\r').rsplit('\r').next().unwrap_or_default()).collect();
     let Some(ruler) = lines.iter().position(|line| line.len() > 20 && line.bytes().all(|b| b == b'-')).filter(|&i| i > 0) else { return vec![] };
@@ -68,7 +68,7 @@ fn table(text: &str) -> Vec<[String; 4]> {
 const NOTHING_FOUND: u32 = 0x8A15_0014;
 
 /// What of winget's catalogue is on this PC.
-fn installed(run: Run) -> Res<Vec<[String; 4]>> {
+pub(crate) fn installed(run: Run) -> Res<Vec<[String; 4]>> {
     let (code, text) = run(&["list"])?;
     let rows = table(&text);
     if rows.is_empty() && code != NOTHING_FOUND {
@@ -90,7 +90,7 @@ fn state(run: Run) -> Res<Value> {
 }
 
 /// The meaning of an exit code. True: done, and Windows has to restart to finish.
-fn told(code: u32) -> Res<bool> {
+pub(crate) fn told(code: u32) -> Res<bool> {
     Err(match code {
         0 => return Ok(false),
         0x8A15_0109 => return Ok(true),
@@ -107,7 +107,7 @@ fn told(code: u32) -> Res<bool> {
 }
 
 /// Without questions: the user has agreed to the licences in Pulse.
-fn upgrade(run: Run, id: &str) -> Res<bool> {
+pub(crate) fn upgrade(run: Run, id: &str) -> Res<bool> {
     if !installed(run)?.iter().any(|row| row[1] == id && !row[3].is_empty()) {
         return Err("обновления больше нет".into());
     }

@@ -65,7 +65,7 @@ fn early(since: i64, own: i64, pace: i64) -> bool {
     since + pace / 2 < own
 }
 
-fn media() -> PathBuf {
+pub fn media() -> PathBuf {
     folder().join("lcd")
 }
 
@@ -150,6 +150,7 @@ impl App {
         let mut notice = None;
         let board = Board::open(Some(&folder.join("board-chips.txt")));
         let _ = fs::create_dir_all(media());
+        let _ = fs::remove_dir_all(super::wallpaper::looked()); // left from the last time
         let _ = fs::create_dir_all(super::wallpaper::library());
         let player = Arc::new(Player::new(screen_folders(), Box::new(|| {
             post(|| { app(|a| { a.sync_design(); a.send_init(); }); });
@@ -913,6 +914,7 @@ impl App {
             }
             // A new photo / GIF / video: the page decodes it to JPEG frames at the screen size and sends them here one by one.
             "lcdBegin" => self.upload.clear(),
+            "lcdTaken" => { let _ = fs::remove_file(super::wallpaper::screen_film()); } // the page has read the film
             "lcdFrame" => {
                 let jpeg = unbase64(text(m, "jpeg")?)?;
                 if !(4..=450_000).contains(&jpeg.len()) || !jpeg.starts_with(&[0xFF, 0xD8]) {

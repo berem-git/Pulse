@@ -1,4 +1,5 @@
-//! Free films for the desktop from motionbgs.com. The site has nothing for programs: its ordinary pages are read, one for each press of a button.
+//! Free films from motionbgs.com. The site has nothing for programs: its ordinary pages are read, one for each press of a button,
+//! and one for each film of a list while the user hides some kinds: only the page of a film names them.
 use crate::feeds::{escape, get};
 use crate::shared::Res;
 use serde::Serialize;
@@ -15,6 +16,7 @@ pub struct Film {
     pub page: String, // its path on the site
     pub title: String,
     pub picture: String,
+    pub preview: String, // where the page plays it from; empty: it is found by the picture
 }
 
 /// The path of the first page: the newest films or what is found by the words.
@@ -33,17 +35,19 @@ fn address(path: &str) -> Res<String> {
 }
 
 fn page(path: &str) -> Res<String> {
+    let url = address(path)?;
     const LIMIT: usize = 8 << 20;
     let mut body = vec![];
-    get(&address(path)?, "", TIMEOUT, |part, _| {
+    get(&url, "", TIMEOUT, |part, _| {
         body.extend_from_slice(part);
         body.len() <= LIMIT
-    }).map_err(failure)?;
+    }).map_err(|status| failure(&url, status))?;
     Ok(String::from_utf8_lossy(&body).into_owned())
 }
 
-fn failure(status: u32) -> String {
-    if status == 0 { "Нет связи с motionbgs.com. Проверьте интернет.".into() } else { format!("motionbgs.com ответил ошибкой {status}. Попробуйте позже.") }
+fn failure(url: &str, status: u32) -> String {
+    let site = url.split('/').nth(2).unwrap_or_default().trim_start_matches("www.");
+    if status == 0 { format!("Нет связи с {site}. Проверьте интернет.") } else { format!("{site} ответил ошибкой {status}. Попробуйте позже.") }
 }
 
 /// The value of an attribute, with quotes or without.
@@ -66,7 +70,7 @@ fn parse(html: &str) -> (Vec<Film>, Option<String>) {
         let Some(path) = attribute(&link, "href").filter(|path| path.starts_with('/')) else { continue };
         let title = attribute(&link, "title").and_then(|title| title.strip_suffix(" live wallpaper"));
         if let (Some(title), Some(picture)) = (title, attribute(&link, "src").filter(|picture| picture.starts_with('/'))) {
-            let film = Film { page: path.into(), title: plain(title), picture: format!("{SITE}{picture}") };
+            let film = Film { page: path.into(), title: plain(title), picture: format!("{SITE}{picture}"), preview: String::new() };
             if !films.contains(&film) {
                 films.push(film);
             }
@@ -80,18 +84,33 @@ fn parse(html: &str) -> (Vec<Film>, Option<String>) {
     (films, next)
 }
 
-/// Where the film itself is: in 4K when there is one.
-fn film(html: &str) -> Option<&str> {
+/// The sections of the site a film belongs to: "anime", "cat"…
+pub fn tags(path: &str) -> Res<Vec<String>> {
+    own_tags(&page(path)?).ok_or("На странице нет меток.".into())
+}
+
+/// The page links to every section there is, the ones of the film are in a list of their own.
+fn own_tags(html: &str) -> Option<Vec<String>> {
+    let list = html.split_once("class=\"subtags")?.1.split("</ul>").next()?;
+    Some(list.split("<a ").skip(1).filter_map(|link| Some(attribute(&format!(" {link}"), "href")?.strip_prefix("/tag:")?.trim_end_matches('/').to_string())).collect())
+}
+
+/// Where the film itself is: in 4K (`sharp`) or in HD, when there is such a one.
+fn film(html: &str, sharp: bool) -> Option<&str> {
     let links: Vec<_> = html.split(" href=").skip(1).filter_map(|rest| rest.trim_start_matches('"').split(['"', ' ', '>']).next()).filter(|path| path.starts_with("/dl/")).collect();
-    links.iter().find(|path| path.starts_with("/dl/4k/")).or(links.first()).copied()
+    links.iter().find(|path| path.starts_with(if sharp { "/dl/4k/" } else { "/dl/hd/" })).or(links.first()).copied()
 }
 
 /// Downloads the film of a page. The file gets its name only when it is whole.
-pub fn save(path: &str, file: &Path, progress: &dyn Fn(u64, u64), stopped: &dyn Fn() -> bool) -> Res<()> {
+pub fn save(path: &str, sharp: bool, file: &Path, progress: &dyn Fn(u64, u64), stopped: &dyn Fn() -> bool) -> Res<()> {
     let html = page(path)?;
-    let url = address(film(&html).ok_or("На странице нет ссылки на видео. Попробуйте другие обои.")?)?;
+    let url = address(film(&html, sharp).ok_or("На странице нет ссылки на видео. Попробуйте другое.")?)?;
+    keep(&url, file, progress, stopped)
+}
+
+pub(crate) fn keep(url: &str, file: &Path, progress: &dyn Fn(u64, u64), stopped: &dyn Fn() -> bool) -> Res<()> {
     let part = file.with_extension("part");
-    let done = fetch(&url, &part, progress, stopped).and_then(|()| fs::rename(&part, file).map_err(|e| e.to_string()));
+    let done = fetch(url, &part, progress, stopped).and_then(|()| fs::rename(&part, file).map_err(|e| e.to_string()));
     if done.is_err() {
         let _ = fs::remove_file(&part);
     }
@@ -122,7 +141,7 @@ fn fetch(url: &str, part: &Path, progress: &dyn Fn(u64, u64), stopped: &dyn Fn()
     if let Some(error) = error {
         return Err(error);
     }
-    answer.map_err(failure)?;
+    answer.map_err(|status| failure(url, status))?;
     if start.get(4..8) != Some(b"ftyp") {
         return Err("Сайт вместо видео прислал другой файл. Попробуйте позже.".into());
     }
@@ -140,7 +159,7 @@ mod tests {
     #[test]
     fn films_of_a_page() {
         let (films, next) = parse(PAGE);
-        assert_eq!(films, [Film { page: "/tom-rain".into(), title: "Tom & Jerry's Rain".into(), picture: "https://motionbgs.com/i/c/364x205/media/9/tom.jpg".into() }]);
+        assert_eq!(films, [Film { page: "/tom-rain".into(), title: "Tom & Jerry's Rain".into(), picture: "https://motionbgs.com/i/c/364x205/media/9/tom.jpg".into(), preview: String::new() }]);
         assert_eq!(next, None);
         assert_eq!(parse(&format!("{PAGE}<a href=/tag:rain/1/>1</a><a href=/tag:rain/2/ rel=next>2</a>")).1.as_deref(), Some("/tag:rain/2/"));
         assert_eq!(parse("<p>nothing").0, []);
@@ -148,14 +167,23 @@ mod tests {
     }
 
     #[test]
-    fn the_best_film_of_its_own_site() {
-        assert_eq!(film("<a href=/dl/hd/7 rel=nofollow><a href=/dl/4k/7 rel=nofollow>"), Some("/dl/4k/7"));
-        assert_eq!(film(r#"<a class=x href="/dl/hd/7">"#), Some("/dl/hd/7"));
-        assert_eq!(film("<a href=/about>"), None);
+    fn the_right_film_of_its_own_site() {
+        let both = "<a href=/dl/4k/7 rel=nofollow><a href=/dl/hd/7 rel=nofollow>";
+        assert_eq!((film(both, true), film(both, false)), (Some("/dl/4k/7"), Some("/dl/hd/7")));
+        assert_eq!(film(r#"<a class=x href="/dl/hd/7">"#, true), Some("/dl/hd/7"));
+        assert_eq!(film("<a href=/dl/4k/7>", false), Some("/dl/4k/7"));
+        assert_eq!(film("<a href=/about>", true), None);
         assert!(address("//evil.com/x").is_ok_and(|url| url.starts_with("https://motionbgs.com//")));
         for bad in ["https://evil.com/", ".evil.com/", "/a b", "/a\r\nb", ""] {
             assert!(address(bad).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn only_the_tags_of_the_film() {
+        let html = r#"<a href=/tag:cat/>Cat</a><ul class="subtags mb-8"><li><a href=/tag:games/> <img></a></li><li><a class=x href="/tag:anime/">Anime</a></li></ul><a href=/tag:car/>Car</a>"#;
+        assert_eq!(own_tags(html).unwrap(), ["games", "anime"]);
+        assert_eq!(own_tags("<a href=/tag:cat/>Cat</a>"), None);
     }
 
     /// cargo test --lib motionbgs -- --ignored
@@ -169,13 +197,16 @@ mod tests {
         let (found, next) = list(&first("rain")).unwrap();
         assert!(found.len() > 20 && next.is_some_and(|next| list(&next).is_ok_and(|(more, _)| more[0] != found[0])));
         assert_eq!(list(&first("zzqqxx")).unwrap(), (vec![], None));
+        let (cats, next) = list("/tag:cat/").unwrap();
+        assert!(cats.len() > 20 && next.as_deref() == Some("/tag:cat/2/"));
+        assert!(tags(&cats[0].page).unwrap().contains(&"cat".to_string()));
         let html = page(&films[0].page).unwrap();
-        assert!(film(&html).is_some_and(|url| url.starts_with("/dl/4k/")));
+        assert!(film(&html, true).is_some_and(|url| url.starts_with("/dl/4k/")) && film(&html, false).is_some_and(|url| url.starts_with("/dl/hd/")));
         // Stopped after the first part: the file is not left behind.
         let file = std::env::temp_dir().join(format!("pulse-film-{}.mp4", std::process::id()));
         let asked = std::cell::Cell::new(0);
         let stop = || { asked.set(asked.get() + 1); asked.get() > 3 };
-        assert_eq!(save(&films[0].page, &file, &|_, _| {}, &stop), Err(STOPPED.into()));
+        assert_eq!(save(&films[0].page, true, &file, &|_, _| {}, &stop), Err(STOPPED.into()));
         assert!(!file.exists() && !file.with_extension("part").exists());
     }
 }

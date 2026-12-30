@@ -16,6 +16,7 @@ use windows::Win32::UI::Shell::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{GUID, HSTRING, Owned, PWSTR, w};
 
+mod dev;
 mod gpu;
 mod limits;
 mod persona;
@@ -59,7 +60,7 @@ fn user() -> String {
 
 /// One command of a section.
 fn core(op: &str, m: Value) -> Res<Value> {
-    [removal::call, startup::call, tweaks::call, look::call, winget::call, processes::call, programs::call, launcher::call, pcinfo::call, monitor::call].iter().find_map(|call| call(op, &m))
+    [removal::call, startup::call, tweaks::call, look::call, winget::call, crate::dev::call, processes::call, programs::call, launcher::call, pcinfo::call, monitor::call].iter().find_map(|call| call(op, &m))
         .unwrap_or(Err("Неизвестная команда.".into()))
 }
 

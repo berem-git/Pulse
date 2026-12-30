@@ -386,17 +386,21 @@ pub(crate) fn download(url: &str, stopped: impl Fn() -> bool) -> Result<Vec<u8>,
     Ok(body)
 }
 
+/// The server of Thermalright has no https: the only one that is asked without it.
+pub(crate) const PLAIN: &str = "http://www.czhorde.cc/";
+
 /// GET over https. `take` gets every part of the answer with the length the server has named (0: none) and ends it with false.
 /// The error is the status of the server, 0 for any other.
 pub(crate) fn get(url: &str, referrer: &str, timeout: Duration, mut take: impl FnMut(&[u8], u64) -> bool) -> Result<(), u32> {
-    let (host, path) = url.strip_prefix("https://").and_then(|rest| rest.split_at_checked(rest.find('/')?)).ok_or(0u32)?;
+    let secure = !url.starts_with(PLAIN);
+    let (host, path) = url.strip_prefix(if secure { "https://" } else { "http://" }).and_then(|rest| rest.split_at_checked(rest.find('/')?)).ok_or(0u32)?;
     let mut request = || unsafe {
         let session = Internet::new(WinHttpOpen(w!("Pulse"), WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, PCWSTR::null(), PCWSTR::null(), 0))?;
         let ms = timeout.as_millis() as i32;
         WinHttpSetTimeouts(session.0, ms, ms, ms, ms)?;
-        let connection = Internet::new(WinHttpConnect(session.0, &HSTRING::from(host), INTERNET_DEFAULT_HTTPS_PORT, 0))?;
+        let connection = Internet::new(WinHttpConnect(session.0, &HSTRING::from(host), if secure { INTERNET_DEFAULT_HTTPS_PORT } else { INTERNET_DEFAULT_HTTP_PORT }, 0))?;
         let request = Internet::new(WinHttpOpenRequest(connection.0, w!("GET"), &HSTRING::from(path), PCWSTR::null(), &HSTRING::from(referrer),
-            std::ptr::null(), WINHTTP_FLAG_SECURE))?;
+            std::ptr::null(), if secure { WINHTTP_FLAG_SECURE } else { Default::default() }))?;
         WinHttpSendRequest(request.0, None, None, 0, 0, 0)?;
         WinHttpReceiveResponse(request.0, std::ptr::null_mut())?;
         let (mut status, mut size) = (0u32, 4);

@@ -265,7 +265,14 @@ fn keep(folder: &str, kind: &str, copy: &str) -> Res<()> {
     let now = SystemTime::now().duration_since(UNIX_EPOCH).map_err(text)?.as_nanos();
     let bytes: Vec<u8> = [0xFEFF].into_iter().chain(copy.encode_utf16()).flat_map(u16::to_le_bytes).collect();
     fs::File::create_new(format!(r"{folder}\{now}.{kind}")).and_then(|mut file| file.write_all(&bytes))
-        .map_err(|e| format!("Копия не сохранилась, поэтому запись не удалена: {e}"))
+        .map_err(|e| format!("Копия не сохранилась, поэтому ничего не изменено: {e}"))
+}
+
+/// A copy of a value of the registry, as a file its editor reads back.
+pub(crate) fn keep_value(folder: &str, hive: &str, path: &str, name: &str, value: &RegValue) -> Res<()> {
+    let name = name.replace('\\', r"\\").replace('"', "\\\"");
+    let bytes = value.bytes.iter().map(|b| format!("{b:02x}")).collect::<Vec<_>>().join(",");
+    keep(folder, "reg", &format!("Windows Registry Editor Version 5.00\r\n\r\n[{hive}\\{path}]\r\n\"{name}\"=hex({:x}):{bytes}\r\n", value.vtype.clone() as u32))
 }
 
 /// Deletes the entry, the program stays. An app of the Store has none of its own: it goes with the app.
@@ -281,9 +288,7 @@ fn remove(hives: &[RegKey; 2], folders: &Value, item: &Entry, backups: &str, own
     let key = hives[whose].open_subkey_with_flags(path, KEY_READ | KEY_WRITE).map_err(text)?;
     let value = key.get_raw_value(&item.name).map_err(text)?;
     let hive = ["HKEY_CURRENT_USER", "HKEY_LOCAL_MACHINE"][whose];
-    let name = item.name.replace('\\', r"\\").replace('"', "\\\"");
-    let bytes = value.bytes.iter().map(|b| format!("{b:02x}")).collect::<Vec<_>>().join(",");
-    keep(backups, "reg", &format!("Windows Registry Editor Version 5.00\r\n\r\n[{hive}\\{path}]\r\n\"{name}\"=hex({:x}):{bytes}\r\n", value.vtype.clone() as u32))?;
+    keep_value(backups, hive, path, &item.name, &value)?;
     key.delete_value(&item.name).map_err(text)?;
     if let Ok(states) = hives[whose].open_subkey_with_flags(format!(r"{APPROVED}\{}", item.group), KEY_WRITE) {
         let _ = states.delete_value(&item.name); // the switch of what is no more

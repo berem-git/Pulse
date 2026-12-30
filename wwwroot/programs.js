@@ -20,7 +20,7 @@
     for (const button of document.querySelectorAll("#coreMap button, #cpuPresets button")) button.disabled = busy || !path;
     list.disabled = busy || (!paths.length && !catalog.length);
     $("#removeProgram").disabled = !path || busy;
-    $("#runUser").textContent = busy ? "Запускаем…" : "Запустить";
+    wait($("#runUser"), busy, busy ? "Запускаем…" : "Запустить");
     $("#pickProgram").disabled = busy;
   }
 

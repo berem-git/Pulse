@@ -241,7 +241,8 @@
   .bounce span { display: flex; flex-direction: column; gap: 3px; }
   .bounce span small { font-weight: 500; font-size: 12px; }
   .lcd-speed { display: flex; align-items: center; gap: 12px; margin-top: 16px; font-weight: 600; }
-  .lcd-speed .seg button { padding: 6px 10px; }
+  .lcd-speed input { flex: 1; min-width: 60px; max-width: 260px; }
+  .lcd-speed output { width: 48px; text-align: right; }
   .crop-ov { position: fixed; inset: 0; z-index: 50; display: grid; place-items: center; background: rgba(0, 0, 0, .6); backdrop-filter: blur(4px); }
   .crop { padding: 22px; display: grid; gap: 12px; }
   .crop > b { font-size: 16px; }
@@ -401,6 +402,7 @@
       <button data-page="tweaks"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M3 6h4m5 0h9M3 12h10m5 0h3M3 18h3m5 0h10"/><circle cx="9.5" cy="6" r="2.5"/><circle cx="15.5" cy="12" r="2.5"/><circle cx="8.5" cy="18" r="2.5"/></svg>Настройки Windows</button>
       <button data-page="look"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3a9 9 0 1 0 0 18c1.7 0 2-1.200 1.400-2.300-.8-1.500.1-2.700 1.700-2.700H18a3 3 0 0 0 3-3c0-5.500-4-10-9-10z"/><path d="M7.500 12h.01M9.500 7.800h.01M14.500 7.800h.01"/></svg>Персонализация</button>
       <button data-page="updates"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v11m-4-4 4 4 4-4M4 16v3a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-3"/></svg>Драйверы и BIOS</button>
+      <button data-page="dev"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m8 7-5 5 5 5m8-10 5 5-5 5M13.500 5l-3 14"/></svg>Для разработчиков</button>
     </div>
     <div class="navGroup" role="group" aria-label="Диски">
       <button data-page="disks"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><rect x="2" y="12" width="20" height="8" rx="2"/><path d="M2 14 5 5h14l3 9M6 16h2m2 0h1"/></svg>Диски</button>
@@ -466,7 +468,7 @@
   <section id="gpu" class="utility">
     <header class="page"><div><h1>Видеокарта</h1><p>Выберите профиль и нажмите «Применить».</p></div></header>
     <div class="card" id="gpuTop">
-      <h3 id="gpuCard">Видеокарта</h3><p id="gpuWho" role="status">Читаю карту…</p>
+      <h3 id="gpuCard">Видеокарта</h3><p id="gpuWho" role="status"><span class="waiting">Читаю карту…</span></p>
       <div id="gpuLive"></div>
     </div>
     <div id="gpuMenu" class="popMenu" popover><strong></strong><button class="danger">Удалить</button></div>
@@ -495,7 +497,7 @@
   <section id="processor" class="utility">
     <header class="page"><div><h1>Процессор</h1><p>Меньше мощность, частота и напряжение — холоднее и тише. Больше — быстрее и горячее.</p></div></header>
     <div class="card" id="cpuTop">
-      <h3 id="cpuName">Процессор</h3><p id="cpuWho" role="status">Читаю процессор…</p>
+      <h3 id="cpuName">Процессор</h3><p id="cpuWho" role="status"><span class="waiting">Читаю процессор…</span></p>
       <div id="cpuLive"></div>
     </div>
     <div id="cpuRest" hidden>
@@ -511,7 +513,7 @@
     <div class="card" id="ramTop"><h3 id="ramName">Память</h3><div id="ramLive"></div></div>
     <div class="card entries">
       <div class="toolRow"><div><b>Напряжение</b><small>Плюс помогает удержать частоту и низкие тайминги, но сильнее греет. Минус холоднее, но память может ошибаться, а её ошибки незаметно портят файлы: меняйте по одному шагу и проверяйте тестом памяти. Когда Pulse закрыт или компьютер перезагружен, действует напряжение BIOS. <button class="lookLink" id="ramBack" hidden>Вернуть как в BIOS</button></small></div></div>
-      <div id="ramRails"><p class="diskNote" role="status">Читаю напряжения…</p></div>
+      <div id="ramRails"><p class="diskNote" role="status"><span class="waiting">Читаю напряжения…</span></p></div>
       <div id="ramFixed"></div>
     </div>
     <div class="card entries applyBar" id="ramChanged" hidden><p role="status">Напряжение изменено, но ещё не применено.</p><button class="ghost" id="ramReset">Сбросить</button><button class="primary" id="ramApply">Применить</button></div>
@@ -537,7 +539,7 @@
     <div class="lcd-top">
       <div class="card lcd-now"><div class="screen"><div id="lcdNowImg">логотип</div></div><div class="lcd-info"><b id="lcdNowName">—</b><small id="lcdNowHint">сейчас на экране</small>
         <label class="bounce" id="bounceRow" title="Анимация идёт вперёд, потом назад — без рывка, когда она начинается заново"><button class="switch" id="bounce"></button><span>Туда-обратно<small>0 → 100 → 0, без рывка на стыке</small></span></label>
-        <div class="lcd-speed" id="lcdSpeedRow"><span>Скорость</span><div class="seg" id="lcdSpeed"><button data-v="0.5">0.5×</button><button data-v="0.75">0.75×</button><button data-v="1">1×</button><button data-v="1.5">1.5×</button><button data-v="2">2×</button></div></div></div></div>
+        <label class="lcd-speed" id="lcdSpeedRow"><span>Скорость</span><input type="range" id="lcdSpeed" min="25" max="200" step="5"><output id="lcdSpeedText"></output></label></div></div>
       <div class="card lcd-actions" id="lcdActions">
         <label class="primary">Добавить фото, GIF или видео<input type="file" id="lcdFile" accept="image/*,video/*" hidden></label>
         <div class="lcd-rot"><span>Поворот экрана</span><div class="seg" id="lcdRot"><button data-v="0">0°</button><button data-v="90">90°</button><button data-v="180">180°</button><button data-v="270">270°</button></div></div>
@@ -617,7 +619,7 @@
       <p class="diskNote">Записи Run, ярлыки в папках автозагрузки, приложения из Магазина и задачи Планировщика, кроме задач самой Windows. Изменения вступят в силу при следующем входе. Запуск самой Pulse включается в разделе «Настройки Pulse».</p>
     </div>
     <div id="processes" class="utility" hidden>
-      <div class="diskTools"><input class="inp" type="search" id="processFilter" placeholder="Поиск по названию" aria-label="Поиск процесса"><span id="processCount" role="status">Загрузка…</span><div class="seg" id="processOrder" role="group" aria-label="Порядок"><button class="on" data-order="memory" aria-pressed="true">Память</button><button data-order="cpu" aria-pressed="false">Процессор</button><button data-order="name" aria-pressed="false">Название</button></div></div>
+      <div class="diskTools"><input class="inp" type="search" id="processFilter" placeholder="Поиск по названию" aria-label="Поиск процесса"><span id="processCount" role="status"><span class="waiting">Загрузка…</span></span><div class="seg" id="processOrder" role="group" aria-label="Порядок"><button class="on" data-order="memory" aria-pressed="true">Память</button><button data-order="cpu" aria-pressed="false">Процессор</button><button data-order="name" aria-pressed="false">Название</button></div></div>
       <div class="card entries" id="processData"></div>
       <details class="card entries" id="processWindows"><summary>Процессы Windows</summary><div id="processSystem"></div></details>
       <p class="diskNote">«Завершить» закрывает программу сразу, несохранённое пропадёт. Чтобы она не запускалась сама, выключите её в «Автозагрузке». Процессы Windows и сама Pulse только показаны: без них компьютер может зависнуть.</p>
@@ -640,7 +642,7 @@
       <button class="ghost" id="monitorReset">Сбросить мин / макс</button>
     </div>
     <details class="card" id="monitorCharts" open hidden><summary><b>Графики</b><small>Нажмите на плитку процессора или видеокарты, чтобы показать или убрать её график. Пунктир — Pulse был в трее и эти датчики не читал.</small></summary><label class="gpuLine railLine">Показывать<input type="range" id="monitorSpan" min="1" max="10" step="1"><b></b></label><div class="chartGrid"></div></details>
-    <div id="monitorData">Чтение датчиков…</div>
+    <div id="monitorData"><span class="waiting">Чтение датчиков…</span></div>
     <div id="gameOverlay" hidden>
       <div class="card entries">
         <div class="toolRow"><div><b id="overlayTitle">Показывать мониторинг поверх игры</b><small>Рисует сам Pulse: RivaTuner, Afterburner и HWiNFO не нужны. В игру Pulse не вмешивается, поэтому в старом исключительном полноэкранном режиме показания не видны: выберите в игре «окно без рамки».</small></div><button class="switch" role="switch" id="overlayOn" aria-labelledby="overlayTitle"></button></div>
@@ -659,7 +661,7 @@
           <div id="overlayRows"></div>
           <div class="overlayAdd" id="overlayAdd"><span>Добавить:</span><button class="ghost" data-kind="values">Показания</button><button class="ghost" data-kind="threads">Загрузка потоков</button><button class="ghost" data-kind="graph">График кадров</button><button class="ghost" data-kind="gap">Пустая строка</button></div>
         </div>
-        <div class="card" id="overlayPreview"><b>Так будет в игре</b><div><img id="overlayPicture" alt="Показания, как они выглядят в игре" hidden><span>Читаю датчики…</span></div><small>Датчики настоящие, FPS и график кадров — пример.</small></div>
+        <div class="card" id="overlayPreview"><b>Так будет в игре</b><div><img id="overlayPicture" alt="Показания, как они выглядят в игре" hidden><span class="waiting">Читаю датчики…</span></div><small>Датчики настоящие, FPS и график кадров — пример.</small></div>
       </div>
     </div>
   </section>
@@ -689,7 +691,22 @@
     <header class="page"><div><h1>Драйверы и BIOS</h1><p>BIOS платы и драйверы видеокарты с сайтов производителей.</p></div><button class="ghost" id="updateCheck">Проверить</button></header>
     <div class="diskTools"><span>Папка для загрузок: <b id="updateFolder">не выбрана</b></span><button class="ghost" id="updatePick">Выбрать папку…</button><button class="ghost" id="updateOpen" hidden>Открыть</button></div>
     <div class="seg" id="updateTabs"><button class="on" data-view="bios" aria-pressed="true">Плата</button><button data-view="card" aria-pressed="false">Видеокарта</button></div>
-    <div id="updateParts" role="status">Проверяю…</div>
+    <div id="updateParts" role="status"><span class="waiting">Проверяю…</span></div>
+  </section>
+  <section id="dev" class="utility">
+    <header class="page"><div><h1>Для разработчиков</h1><p>Языки и среды на этом компьютере, их версии и переменные окружения.</p></div><button class="ghost" id="devReload">Обновить</button></header>
+    <div class="seg pageTabs" id="devTabs"><button class="on" data-view="devTools" aria-pressed="true">Языки и среды</button><button data-view="devVariables" aria-pressed="false">Переменные окружения</button></div>
+    <p id="devStatus" role="status"></p>
+    <div id="devTools">
+      <div class="card entries" id="devList"></div>
+      <p class="diskNote">Выбранная версия запускается в терминалах и программах, открытых после смены. Pulse меняет PATH, для Java ещё и JAVA_HOME; прежние значения остаются в папке %LOCALAPPDATA%\Pulse\RegistryBackups. Лишнюю версию можно удалить в «Программах».</p>
+    </div>
+    <div id="devVariables" hidden>
+      <div class="diskTools"><input class="inp" type="search" id="devFilter" placeholder="Поиск по имени и значению" aria-label="Поиск переменной"><button class="ghost" id="devEdit">Изменить в Windows ↗</button></div>
+      <h2>Мои</h2><div class="card entries" id="devMine"></div>
+      <h2>Для всего компьютера</h2><div class="card entries" id="devWindows"></div>
+      <p class="diskNote">Среди значений бывают пароли и ключи: проверьте это, прежде чем отправлять снимок экрана.</p>
+    </div>
   </section>
   <section id="cleanup" class="utility">
     <header class="page"><div><h1>Очистка</h1><p>Временные файлы, кеш программ, логи и старые компоненты Windows.</p></div><button class="primary" id="cleanScan">Анализировать</button></header>
@@ -765,7 +782,24 @@
 <script>
 "use strict";
 const $ = s => document.querySelector(s);
-const post = m => window.chrome?.webview?.postMessage(m);
+// One sign of waiting for every section. A text with a ring: it goes when something else is shown in its place.
+const loading = text => { const n = document.createElement("span"); n.className = "waiting"; n.textContent = text; return n; };
+// A ring on what stays: a button, a tile, a line of status.
+const wait = (n, on, text) => { n.classList.toggle("waiting", on); n.setAttribute("aria-busy", String(on)); if (text) n.textContent = text; };
+// The button or tile that was pressed waits for the answer. Only requests that always get one, also after «Нет» in a question.
+const ANSWERS = { tweaks: "tweaks", changeTweak: "tweaks", startups: "startups", updateSelfCheck: "release",
+  ...Object.fromEntries(["appList", "appWindows", "appUninstall", "appInspect", "appRemoveItem"].map(type => [type, "appRemoval"])),
+  ...Object.fromEntries(["lookApply", "lookOff", "lookSet", "lookReset", "lookWindhawk", "lookCursor", "lookCursorSize", "lookCursorBack"].map(type => [type, "look"])) };
+let pressed, waits = [];
+document.addEventListener("click", e => { pressed = e.target.closest?.("button.ghost,button.primary,button.lookTile"); setTimeout(() => pressed = null); }, true);
+const post = m => {
+  const answer = ANSWERS[m.type];
+  if (answer && pressed && window.chrome?.webview) { wait(pressed, true); waits.push([answer, pressed]); }
+  window.chrome?.webview?.postMessage(m);
+};
+window.chrome?.webview?.addEventListener("message", ({ data: m }) => {
+  waits = waits.filter(([answer, button]) => { const over = answer === m.type || m.type === "toast" && m.error; if (over) wait(button, false); return !over; });
+});
 
 // Side menu: full or icons only, remembered between starts.
 function miniMenu(on) {
@@ -1306,12 +1340,12 @@ function renderFanCheck(progress) {
   $("#fcStart").disabled = S.checking || !!progress;
   if (progress?.trial) {
     $("#fanTrial").innerHTML = "";
-    box.innerHTML = `<div class="card fc"><div class="fc-head"><b>Проверяю разъёмы…</b><small>разъём ${Math.ceil(progress.step / 2)} из ${progress.of / 2} · ${progress.duty} %</small></div>
+    box.innerHTML = `<div class="card fc"><div class="fc-head"><b class="waiting">Проверяю разъёмы…</b><small>разъём ${Math.ceil(progress.step / 2)} из ${progress.of / 2} · ${progress.duty} %</small></div>
       <div class="progress"><i style="width:${progress.step / progress.of * 100}%"></i><span>осталось до ${(progress.of - progress.step + 1) * 6} с</span></div></div>`;
     return;
   }
   if (progress) {
-    box.innerHTML = `<div class="card fc"><div class="fc-head"><b>Проверяю кулеры…</b><small>шаг ${progress.step} из ${progress.of} · все на ${progress.duty} %</small></div>
+    box.innerHTML = `<div class="card fc"><div class="fc-head"><b class="waiting">Проверяю кулеры…</b><small>шаг ${progress.step} из ${progress.of} · все на ${progress.duty} %</small></div>
       <div class="progress"><i style="width:${progress.step / progress.of * 100}%"></i><span>не трогай компьютер под нагрузкой ~${(progress.of - progress.step + 1) * 6} с</span></div></div>`;
     return;
   }
@@ -1414,7 +1448,10 @@ function renderLcd() {
   $("#bounce").classList.toggle("on", !!cur?.bounce);
   $("#bounce").onclick = () => cur && post({ type: "lcdBounce", id: cur.id, on: !cur.bounce });
   $("#lcdSpeedRow").style.display = cur ? "" : "none";
-  document.querySelectorAll("#lcdSpeed button").forEach(b => { b.classList.toggle("on", +b.dataset.v === (cur?.speed ?? 1)); b.onclick = () => cur && post({ type: "lcdSpeed", id: cur.id, speed: +b.dataset.v }); });
+  const speed = $("#lcdSpeed"), show = () => { speed.style.setProperty("--p", (speed.value - speed.min) / (speed.max - speed.min) * 100 + "%"); $("#lcdSpeedText").textContent = speed.value + " %"; };
+  speed.value = (cur?.speed ?? 1) * 100; show();
+  speed.oninput = () => { show(); anim.speed = speed.value / 100; }; // the picture beside it follows at once, the screen when the slider is let go
+  speed.onchange = () => cur && post({ type: "lcdSpeed", id: cur.id, speed: speed.value / 100 });
   const grid = $("#lcdGrid"); grid.innerHTML = "";
   if (!L.items.length) grid.append(el("div", "card empty", "<b>Пока пусто</b>Добавь фото, GIF или видео."));
   for (const it of L.items) {
@@ -1475,7 +1512,8 @@ function cropPick(src, sw, sh, W, H) {
 }
 
 // Photo / GIF / video -> JPEG frames at the screen size (the part picked in cropPick), sent to the app one by one.
-async function lcdAddFile(file) {
+// `film`: the progress of a film from the catalogue. It is asked nothing: the middle of the picture is taken.
+async function lcdAddFile(file, film) {
   const L = S.lcd;
   if (!L?.connected) return toast("Экран AIO не найден", true);
   const W = L.width, H = L.height, cv = el("canvas"), ctx = cv.getContext("2d");
@@ -1484,7 +1522,7 @@ async function lcdAddFile(file) {
   const draw = src => { ctx.fillStyle = "#000"; ctx.fillRect(0, 0, W, H); ctx.drawImage(src, crop.x, crop.y, crop.w, crop.h, 0, 0, W, H); };
   const jpeg = () => new Promise(r => cv.toBlob(r, "image/jpeg", .9));
   const box = $("#lcdActions"), bar = $("#lcdProgBar"), txt = $("#lcdProgText");
-  const progress = (p, s) => { bar.style.width = p * 100 + "%"; txt.textContent = s; };
+  const progress = (p, s) => { bar.style.width = p * 100 + "%"; txt.textContent = s; film?.(p); };
   let thumb = null, count = 0, video = null;
   const frame = async delay => { if (!thumb) thumb = await b64(await new Promise(r => cv.toBlob(r, "image/png"))); post({ type: "lcdFrame", jpeg: await b64(await jpeg()), delay: Math.round(delay) }); count++; };
   box.classList.add("busy"); progress(0, "Готовлю…");
@@ -1494,7 +1532,8 @@ async function lcdAddFile(file) {
     if (file.type.startsWith("video/")) {
       const v = video = el("video"); v.muted = true; v.preload = "auto"; v.src = URL.createObjectURL(file);
       await new Promise((ok, bad) => { v.onloadeddata = ok; v.onerror = () => bad(new Error("видео не открывается (кодек?)")); });
-      crop = await cropPick(v, v.videoWidth, v.videoHeight, W, H);
+      const k = Math.min(v.videoWidth / W, v.videoHeight / H);
+      crop = film ? { x: (v.videoWidth - W * k) / 2, y: (v.videoHeight - H * k) / 2, w: W * k, h: H * k } : await cropPick(v, v.videoWidth, v.videoHeight, W, H);
       run = async () => {
         const fps = 24, dur = Math.min(v.duration || 0, 60); // shortcut: first 60 s at 24 fps (<= 1440 frames), enough for a loop
         for (let t = 0; t < dur; t += 1 / fps) {
@@ -1535,7 +1574,10 @@ async function lcdAddFile(file) {
     if (video) URL.revokeObjectURL(video.src);
   }
 }
-$("#lcdFile").onchange = e => { const f = e.target.files[0]; e.target.value = ""; if (f) lcdAddFile(f); };
+// One after another: the app collects the frames of one file at a time.
+let lcdLast = Promise.resolve();
+const lcdAdd = (file, film) => lcdLast = lcdLast.then(() => lcdAddFile(file, film));
+$("#lcdFile").onchange = e => { const f = e.target.files[0]; e.target.value = ""; if (f) lcdAdd(f); };
 
 /* ---------- messages from the app ---------- */
 function hardwareMenu(m) {
@@ -1658,7 +1700,9 @@ if (!window.chrome?.webview) {
 <script src="processes.js"></script>
 <script src="tweaks.js"></script>
 <script src="look.js"></script>
+<script src="films.js"></script>
 <script src="wallpaper.js"></script>
+<script src="dev.js"></script>
 <script src="gpu.js"></script>
 <script src="limits.js"></script>
 <script src="ram.js"></script>

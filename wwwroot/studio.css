@@ -359,13 +359,40 @@ body.mini {grid-template-columns:72px 1fr}
 .wallRemove:hover{background:#c0304a}
 .wallRemove:focus-visible{outline:2px solid #c497ff;outline-offset:2px}
 .wallSign{position:absolute;inset:0;display:grid;place-items:center;color:rgba(255,255,255,.55);font-size:15px;font-style:normal;font-weight:600}
-#wall .lookTile img{object-fit:cover}
-#wall .lookTile:disabled{opacity:.55}#wall .lookTile.wallBusy{opacity:1;border-color:#c497ff}
-#wall .lookTile:disabled{pointer-events:none}
-.wallBusy.ghost::before,.lookTile.wallBusy i::after{content:"";display:inline-block;width:14px;height:14px;box-sizing:border-box;border:2px solid #ffffff30;border-top-color:#c497ff;border-radius:50%;animation:spin .8s linear infinite}
-.wallBusy.ghost::before{margin-right:9px;vertical-align:-2px}
-.lookTile.wallBusy i::after{position:absolute;inset:0;margin:auto;width:44px;height:44px;border:4px solid #ffffff59;border-top-color:#c497ff;background:#0a0b12cc}
-#wall [hidden]{display:none}
+#wall .lookTile img,.films .lookTile img{object-fit:cover}
+.films .lookTile:disabled{opacity:.55}.lookTile.waiting{border-color:#c497ff}.films .lookTile.waiting,.utility button.waiting:disabled{opacity:1}
+.films .lookTile:disabled{pointer-events:none}
+#library .films{margin-top:24px}
+#library .films .lookTile i{aspect-ratio:var(--ar,4/3)}
+.films .lookTile video{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}
+.filmKinds{display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin-bottom:12px;padding-left:82px}
+.filmKinds>span{width:76px;margin-left:-82px;font-size:13px;color:var(--muted)}
+.filmKinds button{padding:7px 12px;border-radius:99px;border:1px solid var(--line);background:none;font-size:13px;color:#b5b2cb}
+.filmKinds button:hover{color:#fff;border-color:#a64dff}
+.filmKinds button:focus-visible{outline:2px solid #c497ff;outline-offset:2px}
+.filmKinds button.on{background:#a64dff33;border-color:#c497ff;color:#fff}
+.filmHide button.on{background:#ff4d6d1f;border-color:#ff879b;color:#ffb3bf;text-decoration:line-through}
+.filmLook{margin:auto;padding:0;width:min(860px,calc(100vw - 60px));border:1px solid var(--line);border-radius:18px;background:#12131c;color:var(--text);overflow:hidden}
+.filmLook.aio{width:min(600px,calc(100vw - 60px))}
+.filmLook::backdrop{background:#000a;backdrop-filter:blur(4px)}
+.filmStage{position:relative;background:#000}
+.filmStage video{display:block;width:100%;aspect-ratio:16/9;max-height:calc(100vh - 170px);object-fit:cover}
+.filmLook.aio video{aspect-ratio:var(--ar,4/3)}
+.filmStage p{position:absolute;left:14px;bottom:14px;margin:0;padding:8px 14px;border-radius:10px;background:#0a0b12cc;font-size:13px}
+.filmStage p[hidden]{display:none}
+.filmLook .studioLine{padding:16px 20px;gap:12px}
+.filmLook .studioLine>div{flex:1;min-width:0}
+.filmLook .studioLine button{flex:none;font-size:14px;padding:12px 20px}
+.filmLook b{display:block;font-size:16px}
+.filmLook small{color:var(--muted);font-size:13px}
+.filmLook button:disabled{opacity:.45}
+.filmTold{display:block;margin:4px 0 8px;color:var(--muted);font-size:13px}
+/* The sign of waiting of the whole page: a ring before a text or in a button, a big one over a tile. */
+.waiting:not(.lookTile)::before,.lookTile.waiting i::after{content:"";display:inline-block;width:14px;height:14px;box-sizing:border-box;border:2px solid #ffffff30;border-top-color:#c497ff;border-radius:50%;animation:spin .8s linear infinite}
+.waiting:not(.lookTile)::before{margin-right:9px;vertical-align:-2px}
+.primary.waiting::before{border-color:#ffffff59;border-top-color:#fff}
+.lookTile.waiting i::after{position:absolute;inset:0;margin:auto;width:44px;height:44px;border:4px solid #ffffff59;border-top-color:#c497ff;background:#0a0b12cc}
+#wall [hidden],.films [hidden]{display:none}
 #wall .wallError{color:var(--warn)}
 .wallAdd{gap:10px;justify-content:flex-start;margin-bottom:16px}
 .wallAdd input{flex:0 1 360px;min-width:0}.wallAdd button{flex:none;white-space:nowrap}
@@ -519,3 +546,21 @@ body.mini {grid-template-columns:72px 1fr}
 #overlayPreview [hidden]{display:none}
 #overlayPreview small{color:var(--muted);font-size:12px}
 @media(max-width:1000px){.overlayMaker{grid-template-columns:minmax(0,1fr)}#overlayPreview{position:static;order:-1}#overlayPreview img{max-width:380px}}
+
+/* «Для разработчиков» */
+#devStatus{color:var(--muted);font-size:14px;margin-bottom:12px;white-space:pre-line}
+#devStatus:empty{display:none}
+#dev .toolRow>button{flex:none;text-align:center;padding:9px 15px;font-size:13px;white-space:nowrap}
+#dev .toolRow>.primary{color:#fff}
+#dev .toolRow select{min-width:0;width:190px;flex:none;font-size:13px}
+#dev .toolRow b{font-size:15px;font-weight:650}
+#dev .toolRow small{user-select:text}
+.devVersion{margin-left:9px;color:#d5b4ff;font-variant-numeric:tabular-nums}
+#devVariables h2{margin:22px 0 10px;font-size:16px;color:#d5b4ff}
+#devFilter{flex:1;min-width:195px}
+.devVariable{padding:11px 0}
+.devVariable+.devVariable{border-top:1px solid var(--line)}
+.devVariable b{font-size:14px}
+.devVariable code{display:block;margin-top:4px;font-size:13px;color:var(--muted);overflow-wrap:anywhere;user-select:text}
+.devVariable .tag{margin-left:10px;padding:1px 7px;border-radius:6px;font-family:inherit;font-size:12px;color:#ffb27a;background:#ff8a3d1f}
+@media(max-width:1120px){#dev .toolRow{flex-wrap:wrap}#dev .toolRow>div{flex-basis:100%}}

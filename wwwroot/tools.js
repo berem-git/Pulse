@@ -22,7 +22,7 @@
   document.querySelectorAll("nav button").forEach(b=>b.addEventListener("click",watchRemoval));
   function requestApps(type,index){
     removal.inert=true;
-    $("#appNotice").textContent="Проверка…";
+    $("#appNotice").replaceChildren(loading("Проверка…"));
     post({type,index});
   }
   function showApps(){
@@ -75,7 +75,7 @@
   const size=b=>b<1024?b+" Б":b<1048576?Math.ceil(b/1024)+" КБ":b<1073741824?(b/1048576).toLocaleString("ru-RU",{maximumFractionDigits:1})+" МБ":(b/1073741824).toLocaleString("ru-RU",{maximumFractionDigits:2})+" ГБ";
   let startups=[], analyzing=false, categories=[];
   function read(type){
-    outputs[type].textContent="Загрузка…";
+    outputs[type].replaceChildren(loading("Загрузка…"));
     const refresh=$('[data-reload="'+type+'"]');
     if(refresh)refresh.disabled=true;
     post(type==="cleanup"?{type,days:+$("#tempAge").value,oldCacheOnly:$("#cacheAge").value==="old"}:{type});
@@ -391,12 +391,12 @@
   function renderMonitor(m){
     lastMonitor=m;
     if(monitorView==="В играх"){if(m.overlay)showOverlay(m.overlay);return}
-    if(!m.groups.length){monitorHost.textContent="Чтение датчиков…";return}
+    if(!m.groups.length){monitorHost.replaceChildren(loading("Чтение датчиков…"));return}
     const devices=devicesOf(m.groups);
     const shown=devices.filter(d=>d.view===monitorView),fresh=node("div");
     if(monitorView==="Обзор")fresh.append(overview(devices));
     else fresh.append(...shown.map(devicePage));
-    if(!fresh.querySelector(".card"))fresh.textContent="Чтение датчиков…";
+    if(!fresh.querySelector(".card"))fresh.replaceChildren(loading("Чтение датчиков…"));
     const pickable=[...fresh.querySelectorAll("[data-key]")],keys=picked();
     for(const tile of pickable){tile.role="button";tile.tabIndex=0;tile.ariaPressed=String(keys.includes(tile.dataset.key))}
     drawCharts(m,new Set(pickable.map(tile=>tile.dataset.key)));
@@ -524,7 +524,7 @@
   $("#cleanRemove").onclick=()=>{
     $("#cleanRemove").disabled=$("#cleanScan").disabled=true;
     $("#cleanOptions").inert=outputs.cleanup.inert=true;
-    $("#cleanResult").textContent="Очистка…"+slow();
+    wait($("#cleanResult"),true,"Очистка…"+slow());
     post({type:"cleanRemove",ids:selected().map(x=>x.id)});
   };
   window.chrome?.webview?.addEventListener("message",({data:m})=>{
@@ -552,7 +552,7 @@
     const host=outputs[m.type],refresh=$('[data-reload="'+m.type+'"]');
     if(refresh)refresh.disabled=false;
     if(m.type==="cleanup"){
-      analyzing=false;$("#cleanScan").disabled=host.inert=$("#cleanOptions").inert=false;$("#cleanScan").textContent="Анализировать";
+      wait($("#cleanResult"),false);analyzing=false;$("#cleanScan").disabled=host.inert=$("#cleanOptions").inert=false;$("#cleanScan").textContent="Анализировать";
     }
     if(m.error){host.textContent=m.error;return}
     if(m.type==="startups"){startups=m.data;renderStartup()}

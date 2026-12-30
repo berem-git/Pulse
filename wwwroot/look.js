@@ -11,7 +11,7 @@
     const b=node("button",label,cls);b.onclick=action;return b;
   }
   function send(type,more){
-    panel.inert=true;$("#lookStatus").textContent="Применяю…";
+    panel.inert=true;$("#lookStatus").replaceChildren(loading("Применяю…"));
     post({type,...more});
   }
   // A picture of the authors: a path in the repositories of Windhawk or a whole address. Without the network the text stays.
@@ -126,7 +126,7 @@
     return [node("p","Снимите галочку с того, что трогать не нужно. Перед обновлением сохраните работу и закройте эти программы.","diskNote"),line,box];
   }
   function renderApps(){
-    $("#appUpdatesStatus").textContent=busy||programs?.error||programs?.report||"";
+    $("#appUpdatesStatus").replaceChildren(busy?loading(busy):programs?.error||programs?.report||"");
     $("#appUpdatesBody").replaceChildren(...updates());
   }
   $('#appTabs [data-tab="appUpdates"]').addEventListener("click",()=>{if(!programs&&!busy)winget("lookPrograms",{},"Ищу обновления…");else renderApps()});
