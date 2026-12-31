@@ -4,7 +4,7 @@
   };
   const removal=$("#appRemoval"),rows=$("#appRows"),filter=$("#appFilter");
   let catalog, activeApp, leftovers=[], watchTimer, watching=false, deadline=0;
-  // The tab «Удаление» of «Программы» is on the screen.
+  // The tab «Удаление» of «Приложения» is on the screen.
   const shown=()=>!removal.hidden && !!$("#programs.on");
   function watchRemoval(){
     clearTimeout(watchTimer);

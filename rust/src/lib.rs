@@ -24,6 +24,7 @@ mod look;
 mod mft;
 mod monitor;
 mod motionbgs;
+mod net;
 mod number;
 mod overlay;
 mod panel;

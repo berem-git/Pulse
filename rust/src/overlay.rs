@@ -12,6 +12,7 @@ use crate::shared::process_path;
 use crate::panel::{Bitmap, Brush, Family, Font, Format, Graphics, Pen, argb, check, made};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use std::collections::BTreeMap;
 use std::path::Path;
 use std::ptr::null_mut;
 use std::result::Result::Ok; // not the status of GDI+
@@ -29,6 +30,8 @@ use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::Input::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{PCWSTR, w};
+use winreg::RegKey;
+use winreg::enums::HKEY_CURRENT_USER;
 
 /// Behind the settings on the page: «Мониторинг», «В играх».
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -41,12 +44,13 @@ pub struct Settings {
     pub shade: i32,  // how dark the background is, %
     pub every: i32,  // ms between two changes of the numbers
     pub rows: Vec<Row>,
+    pub games: BTreeMap<String, bool>, // what the owner said of a program: a game or not
 }
 
 const CTRL_Z: u32 = 0x0002_005A;
 
 impl Default for Settings {
-    fn default() -> Self { Self { on: false, key: CTRL_Z, corner: 0, size: 100, shade: 50, every: 500, rows: standard() } }
+    fn default() -> Self { Self { on: false, key: CTRL_Z, corner: 0, size: 100, shade: 50, every: 500, rows: standard(), games: BTreeMap::new() } }
 }
 
 impl Settings {
@@ -564,10 +568,12 @@ static NEEDS: AtomicU64 = AtomicU64::new(0);
 static SETTINGS: Mutex<Option<Settings>> = Mutex::new(None);
 static EVERY: AtomicU64 = AtomicU64::new(500);
 static THREAD: Mutex<Option<JoinHandle<()>>> = Mutex::new(None);
-static STATUS: Mutex<Status> = Mutex::new(Status { game: String::new(), hidden: false, error: String::new() });
+static STATUS: Mutex<Status> = Mutex::new(Status { game: String::new(), last: String::new(), is_game: false, hidden: false, error: String::new() });
 
 struct Status {
     game: String, // the last one and its frame rate
+    last: String, // the last program that filled the screen, not one of Windows
+    is_game: bool, // and what it was taken for
     hidden: bool, // by the key
     error: String,
 }
@@ -588,7 +594,7 @@ pub fn every() -> i64 {
 
 fn status() -> Value {
     let status = lock(&STATUS);
-    json!({ "game": status.game, "hidden": status.hidden, "error": status.error })
+    json!({ "game": status.game, "last": status.last, "isGame": status.is_game, "hidden": status.hidden, "error": status.error })
 }
 
 pub fn set(settings: &Settings) {
@@ -688,13 +694,22 @@ fn program(process: u32) -> Option<String> {
     Some(Path::new(&process_path(process)?).file_name()?.to_string_lossy().into_owned())
 }
 
-/// Programs that fill the screen and draw all the time as a game does: those of Windows, for screenshots and for films.
-fn may_be_game(path: &str, windows: &str) -> bool {
+/// Many programs fill the screen and draw all the time, a photo in a messenger too. So a game has to be known as one: by its folder,
+/// by what its engine puts beside it or by the list Windows keeps for its game mode.
+fn is_game(path: &str) -> bool {
     const OTHERS: [&str; 16] = ["snippingtool", "sharex", "lightshot", "greenshot", "flameshot", "picpick", "snipaste", "microsoft.media.player", "vlc", "mpv",
         "mpc-hc", "mpc-hc64", "mpc-be", "mpc-be64", "potplayermini", "potplayermini64"];
-    let path = path.to_lowercase();
-    let path = Path::new(&path);
-    !path.starts_with(windows.to_lowercase()) && path.file_stem().is_none_or(|name| !OTHERS.iter().any(|other| name == *other))
+    const BESIDE: [&str; 4] = ["UnityPlayer.dll", "steam_api64.dll", "steam_api.dll", "MicrosoftGame.config"];
+    let lower = path.to_lowercase();
+    let (Some(folder), Some(name)) = (Path::new(&lower).parent(), Path::new(&lower).file_stem().and_then(|name| name.to_str())) else { return false };
+    !OTHERS.contains(&name) && (lower.contains(r"\steamapps\common\") || name.ends_with("-shipping")
+        || folder.iter().filter_map(|part| part.to_str()).any(|part| part.ends_with("games") || part == "игры")
+        || BESIDE.iter().any(|file| folder.join(file).exists()) || known_to_windows(path))
+}
+
+fn known_to_windows(path: &str) -> bool {
+    RegKey::predef(HKEY_CURRENT_USER).open_subkey(r"System\GameConfigStore\Children").is_ok_and(|games| games.enum_keys().flatten()
+        .any(|game| games.open_subkey(game).and_then(|game| game.get_value::<String, _>("MatchedExeFullPath")).is_ok_and(|known| known.eq_ignore_ascii_case(path))))
 }
 
 /// MOD_ALT, MOD_CONTROL and MOD_SHIFT that are held down.
@@ -706,7 +721,7 @@ struct Overlay {
     window: HWND,
     settings: Settings,
     process: u32,  // the program that fills the screen
-    other: bool,   // and is no game, see may_be_game
+    other: bool,   // and is no game, see is_game
     playing: bool, // and draws frames all the time
     hidden: bool,  // by the key, until Pulse starts anew
     frames: Option<Frames>,
@@ -767,7 +782,12 @@ impl Overlay {
         if process != self.process {
             self.rest();
             self.process = process;
-            self.other = process_path(process).is_some_and(|path| !may_be_game(&path, &expand("%SystemRoot%")));
+            let path = process_path(process).filter(|path| !Path::new(&path.to_lowercase()).starts_with(expand("%SystemRoot%").to_lowercase()));
+            self.other = path.as_ref().is_none_or(|path| !self.settings.games.get(path).copied().unwrap_or_else(|| is_game(path)));
+            if let Some(path) = path {
+                let mut status = lock(&STATUS);
+                (status.last, status.is_game) = (path, !self.other);
+            }
         }
         if self.other || self.playing && self.hidden {
             self.every(SLOW);
@@ -1008,23 +1028,45 @@ mod tests {
     }
 
     #[test]
-    fn a_screenshot_and_a_film_are_no_games() {
-        let windows = r"C:\Windows";
-        for path in [r"C:\Program Files\WindowsApps\Microsoft.ScreenSketch_11.2610.26.0_x64__8wekyb3d8bbwe\SnippingTool\SnippingTool.exe", r"c:\windows\SystemApps\Client.Core\ScreenClippingHost.exe",
-            r"D:\Tools\ShareX.exe", r"C:\Program Files\VideoLAN\VLC\vlc.exe", r"C:\Program Files\DAUM\PotPlayer\PotPlayerMini64.exe"] {
-            assert!(!may_be_game(path, windows), "{path}");
+    fn only_a_known_game_is_one() {
+        for path in [r"C:\Users\a\AppData\Roaming\Telegram Desktop\Telegram.exe", r"C:\Program Files\Google\Chrome\Application\chrome.exe", r"C:\Program Files\VideoLAN\VLC\vlc.exe",
+            r"D:\SteamLibrary\steamapps\common\ShareX\ShareX.exe", r"E:\Client.exe", r"D:\Apps\Games.exe", ""] {
+            assert!(!is_game(path), "{path}");
         }
-        for path in [r"D:\SteamLibrary\steamapps\common\Counter-Strike\cs2.exe", r"E:\Client.exe", r"C:\Windows Games\game.exe", r"C:\Program Files\WindowsApps\Studio.Game_1.0\Game.exe"] {
-            assert!(may_be_game(path, windows), "{path}");
+        for path in [r"D:\SteamLibrary\steamapps\common\Counter-Strike\cs2.exe", r"E:\Игры\Game\game.exe", r"C:\Program Files\Epic Games\Game\game.exe", r"C:\XboxGames\Game\Content\Game.exe",
+            r"F:\Own folder\Binaries\Win64\Game-Win64-Shipping.exe"] {
+            assert!(is_game(path), "{path}");
         }
+        let folder = std::env::temp_dir().join(format!("pulse-game-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let program = folder.join("Own.exe").to_string_lossy().into_owned();
+        assert!(!is_game(&program));
+        std::fs::write(folder.join("UnityPlayer.dll"), "").unwrap();
+        let found = is_game(&program);
+        std::fs::remove_dir_all(&folder).unwrap();
+        assert!(found);
+    }
+
+    /// What Windows knows as a game and what runs here: `cargo test --lib the_real_games -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn the_real_games() {
+        let known = RegKey::predef(HKEY_CURRENT_USER).open_subkey(r"System\GameConfigStore\Children").unwrap();
+        for path in known.enum_keys().flatten().filter_map(|key| known.open_subkey(key).ok()?.get_value::<String, _>("MatchedExeFullPath").ok()) {
+            println!("{}: {path}", if is_game(&path) { "game" } else { "MISSED" });
+        }
+        let mut running: Vec<_> = (4..60_000).step_by(4).filter_map(process_path).filter(|path| !path.to_lowercase().starts_with(r"c:\windows")).collect();
+        running.sort();
+        running.dedup();
+        running.iter().for_each(|path| println!("runs, {}: {path}", if is_game(path) { "GAME" } else { "no game" }));
     }
 
     #[test]
     fn settings_are_brought_into_their_limits() {
-        assert_eq!(Settings { on: true, key: 0x0009_005A, corner: 9, size: 5, shade: 900, every: 0, rows: vec![Row::new(Kind::Values, &"я".repeat(99), ["fps", "неизвестно", ""])] }.sane(),
-            Settings { on: true, key: CTRL_Z, corner: 3, size: 50, shade: 100, every: 500, rows: vec![Row::new(Kind::Values, &"я".repeat(24), ["fps", "", ""])] });
+        assert_eq!(Settings { on: true, key: 0x0009_005A, corner: 9, size: 5, shade: 900, every: 0, rows: vec![Row::new(Kind::Values, &"я".repeat(99), ["fps", "неизвестно", ""])], ..Default::default() }.sane(),
+            Settings { on: true, key: CTRL_Z, corner: 3, size: 50, shade: 100, every: 500, rows: vec![Row::new(Kind::Values, &"я".repeat(24), ["fps", "", ""])], ..Default::default() });
         assert_eq!(serde_json::from_str::<Settings>("{}").unwrap(), Settings::default());
-        let own = Settings { on: true, key: 0x79, corner: 1, size: 120, shade: 0, every: 2500, rows: vec![] }; // F10 alone
+        let own = Settings { on: true, key: 0x79, corner: 1, size: 120, shade: 0, every: 2500, rows: vec![], games: BTreeMap::from([(r"C:\Own.exe".into(), true)]) }; // F10 alone
         assert_eq!(own.clone().sane(), own);
     }
 

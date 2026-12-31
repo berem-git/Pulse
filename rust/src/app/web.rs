@@ -1,6 +1,7 @@
 //! The page of wwwroot in WebView2. Loaded only while the window is open: in the tray it is unloaded (~400 MB of browser processes).
 use super::folder;
 use super::window::{WEB, app, attempt, handle, lock, message, post, visible};
+use crate::processes::page_window;
 use crate::shared::{Res, ticks};
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -13,7 +14,7 @@ use webview2_com::{CreateCoreWebView2ControllerCompletedHandler, CreateCoreWebVi
     WebMessageReceivedEventHandler, take_pwstr};
 use windows::Win32::Foundation::{LPARAM, RECT, WPARAM};
 use windows::Win32::System::Threading::{OpenProcess, PROCESS_TERMINATE, TerminateProcess};
-use windows::Win32::UI::WindowsAndMessaging::{FindWindowExW, GetClientRect, GetForegroundWindow, GetWindowThreadProcessId, HWND_MESSAGE, KillTimer, MB_OK, SMTO_NORMAL,
+use windows::Win32::UI::WindowsAndMessaging::{GetClientRect, GetForegroundWindow, GetWindowThreadProcessId, KillTimer, MB_OK, SMTO_NORMAL,
     SendMessageTimeoutW, SetTimer, WM_NULL};
 use windows::core::{HSTRING, Interface, Owned, PCWSTR, PWSTR, w};
 
@@ -104,11 +105,10 @@ pub fn started() {
 /// A stuck browser holds up the thread of the window inside almost any call to it, and the fans with it. The one of this folder, also when it is
 /// left from an earlier run, is ended when it is silent twice in a row (once may be the PC waking up). WebView2 reports that and the page starts again.
 fn watch() {
-    let title = HSTRING::from(folder().join(r"WebView2Data\EBWebView").as_path());
     let mut silent = 0;
     loop {
         unsafe {
-            let browser = FindWindowExW(HWND_MESSAGE, None, w!("Chrome_MessageWindow"), &title).unwrap_or_default();
+            let browser = page_window().unwrap_or_default();
             let answers = browser.is_invalid() || SendMessageTimeoutW(browser, WM_NULL, WPARAM(0), LPARAM(0), SMTO_NORMAL, 5000, None).0 != 0;
             silent = if answers { 0 } else { silent + 1 };
             if silent == 2 {

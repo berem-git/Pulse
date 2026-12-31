@@ -101,7 +101,7 @@
     }
     box.append(head,range({title:"Размер курсора",min:1,max:15,normal:1},size,next=>send("lookCursorSize",{size:next})),grid);return box;
   }
-  // «Программы» → «Обновление».
+  // «Приложения» → «Обновление».
   function winget(type,more,text){
     busy=text;post({type,...more});renderApps();
   }

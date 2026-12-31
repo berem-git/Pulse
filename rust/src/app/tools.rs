@@ -2,14 +2,13 @@
 //! a thread of its own, step by step, and goes to the thread of the window for the state, the dialogs and the page.
 use super::page::{App, flag, int, text};
 use super::window::{self, Pick, app, ask, attempt, confirm, guard, lock, post, visible, with};
-use super::{core, dev, exe, folder, folders, gpu, known, limits, persona, rails, startup_folders, updates, user, wallpaper, web};
+use super::{core, dev, exe, folder, folders, gpu, known, limits, net, persona, rails, startup_folders, updates, user, wallpaper, web};
 use crate::cards::Cards;
 use crate::cleanup;
 use crate::disk::DiskIndex;
 use crate::monitor::{self, BOARD, CPU, GPU, MEMORY};
 use crate::number::grouped;
 use crate::overlay;
-use crate::programs::base64;
 use crate::shared::{Hardware, Moment, Res, ticks};
 use crate::tweaks;
 use rayon::prelude::*;
@@ -42,10 +41,6 @@ pub struct Tools {
     disk_query: u32, // number of the latest query: answers to older ones are dropped
     disk_roots: Vec<String>,
     picked_folder: Option<String>,
-    programs: Programs,
-    launching: bool,
-    discovering: bool,
-    catalog: Value,
     icons: HashSet<String>, // asked for by this page already
     removal: Removal,
     pub updates: updates::Updates,
@@ -64,14 +59,6 @@ struct Reading {
     hardware: Vec<Hardware>,
     parts: u64,
     dimms: bool,
-}
-
-/// «Программы»: as launcher.rs keeps them.
-#[derive(Default)]
-struct Programs {
-    cpus: Value,
-    items: Vec<Value>,
-    selected: Option<usize>,
 }
 
 #[derive(Default)]
@@ -102,15 +89,6 @@ pub fn ordered(cards: Value) -> Vec<impl Serialize> {
     }).collect()
 }
 
-/// The names of launcher.rs are those of programs.json, the page knows them with a small first letter.
-fn camel(value: &Value) -> Value {
-    match value {
-        Value::Array(list) => list.iter().map(camel).collect(),
-        Value::Object(fields) => fields.iter().map(|(name, value)| (name[..1].to_lowercase() + &name[1..], camel(value))).collect::<serde_json::Map<_, _>>().into(),
-        other => other.clone(),
-    }
-}
-
 fn is_current(shown: &Option<Arc<impl ?Sized>>, own: &Arc<impl ?Sized>) -> bool {
     shown.as_ref().is_some_and(|shown| std::ptr::addr_eq(Arc::as_ptr(shown), Arc::as_ptr(own)))
 }
@@ -124,12 +102,6 @@ fn stop(work: &mut Option<Stop>) {
 pub const CANCELLED: &str = "cancelled"; // the error of disk.rs, cleanup.rs and removal.rs after a stop
 
 impl Tools {
-    pub fn load() -> Res<Self> {
-        let cpus = core("programTopology", json!({}))?;
-        let items = core("programLoad", json!({ "file": profiles_file() }))?.as_array().cloned().unwrap_or_default();
-        Ok(Self { programs: Programs { cpus, selected: (!items.is_empty()).then_some(0), items }, ..Default::default() })
-    }
-
     pub fn forget_page(&mut self) {
         match &self.cleaning {
             Some(work) => work.store(true, SeqCst),
@@ -137,7 +109,6 @@ impl Tools {
             None => {}
         }
         (self.cleaned, self.clean_list) = (false, Value::Null);
-        self.catalog = Value::Null;
         self.icons.clear();
         self.release_disk();
     }
@@ -259,31 +230,6 @@ impl App {
         });
     }
 
-    // Programs.
-
-    fn send_programs(&self) {
-        let p = &self.tools.programs;
-        web::send(json!({
-            "type": "programInfo",
-            "hybrid": core("programHybrid", json!({ "cpus": p.cpus })) == Ok(true.into()),
-            "cpus": if p.cpus.is_null() { json!([]) } else { camel(&p.cpus) },
-            "paths": p.items.iter().map(|item| &item["Path"]).collect::<Vec<_>>(),
-            "profile": p.selected.map(|i| camel(&p.items[i])),
-            "launching": self.tools.launching,
-        }));
-    }
-
-    fn edit_programs(&mut self, op: &str, mut change: Value) -> Res<()> {
-        let p = &mut self.tools.programs;
-        change["file"] = profiles_file().into();
-        change["items"] = json!(p.items);
-        change["selected"] = json!(p.selected);
-        let state = core(op, change)?;
-        p.items = state["items"].as_array().cloned().unwrap_or_default();
-        p.selected = state["selected"].as_u64().map(|i| i as usize).filter(|&i| i < p.items.len());
-        Ok(())
-    }
-
     fn send_icons(&mut self, paths: Vec<String>) {
         let page = web::number();
         let pending: Vec<String> = paths.into_iter().filter(|path| self.tools.icons.insert(path.to_lowercase())).collect();
@@ -300,53 +246,6 @@ impl App {
             if shown != Some(true) {
                 return;
             }
-        });
-    }
-
-    fn discover_programs(&mut self) {
-        if std::mem::replace(&mut self.tools.discovering, true) {
-            return;
-        }
-        let page = web::number();
-        thread::spawn(move || {
-            let found = attempt(|| core("programFind", json!({ "menus": [known(&FOLDERID_Programs), known(&FOLDERID_CommonPrograms)],
-                "desktops": [known(&FOLDERID_Desktop), known(&FOLDERID_PublicDesktop)] })));
-            with(move |a| {
-                a.tools.discovering = false;
-                match found {
-                    Err(e) => web::toast(&format!("Список приложений. {e}"), true),
-                    Ok(catalog) if page != 0 && page == web::number() => {
-                        web::send(json!({ "type": "programCatalog", "catalog": catalog }));
-                        let paths = catalog.as_array().into_iter().flatten().filter_map(|entry| Some(entry["path"].as_str()?.to_string())).collect();
-                        a.tools.catalog = catalog;
-                        a.send_icons(paths);
-                    }
-                    Ok(_) => {}
-                }
-            });
-        });
-    }
-
-    fn launch_program(&mut self) {
-        if std::mem::replace(&mut self.tools.launching, true) {
-            return;
-        }
-        let profile = self.tools.programs.selected.map(|i| self.tools.programs.items[i].clone());
-        thread::spawn(move || {
-            let done = attempt(|| {
-                let profile = profile.ok_or("Выберите программу.")?;
-                schedule(&format!("--user-launch {}", base64(profile.to_string().as_bytes())))?;
-                let name = Path::new(profile["Path"].as_str().unwrap_or_default()).file_name().unwrap_or_default().to_string_lossy();
-                Ok(format!("{name} запущен"))
-            });
-            with(move |a| {
-                match done {
-                    Ok(text) => web::toast(&text, false),
-                    Err(e) => web::toast(&e, true),
-                }
-                a.tools.launching = false;
-                web::send(json!({ "type": "launchDone" }));
-            });
         });
     }
 
@@ -512,10 +411,6 @@ fn clean_question(chosen: &[&Value]) -> String {
     format!("Удалить выбранное?\n\n{}\n\nФайлы удаляются сразу, минуя корзину. Вернуть их нельзя.", lines.join("\n"))
 }
 
-fn profiles_file() -> String {
-    format!(r"{}\Pulse\programs.json", known(&FOLDERID_LocalAppData))
-}
-
 /// Runs a worker of Pulse with the rights of the normal user.
 fn schedule(arguments: &str) -> Res<()> {
     core("programSchedule", json!({ "program": exe(), "folder": folder(), "arguments": arguments, "user": user() })).map(drop)
@@ -523,7 +418,6 @@ fn schedule(arguments: &str) -> Res<()> {
 
 /// What the page asked for, unless it is done at once in page.rs.
 pub fn on_message(a: &mut App, kind: &str, m: &Value) -> Res<()> {
-    let busy = a.tools.launching; // the profile is in use
     match kind {
         "monitorReset" => { thread::spawn(|| core("monitorReset", json!({}))); }
         "monitor" | "health" | "startups" | "processes" => a.read_tools(kind, m),
@@ -578,6 +472,11 @@ pub fn on_message(a: &mut App, kind: &str, m: &Value) -> Res<()> {
         "tweaks" | "changeTweak" => {
             let (id, undo) = (m["id"].as_str().map(String::from), m["undo"] == true);
             thread::spawn(move || change_tweak(id, undo));
+        }
+        // «Оптимизация»: settings and programs of the background, all with one press.
+        "tune" => {
+            let (settings, programs, undo) = (m["settings"].clone(), m["programs"].clone(), m["undo"] == true);
+            thread::spawn(move || send_tweaks(attempt(|| tune(settings, programs, undo)).unwrap_or_else(|e| e)));
         }
         // Where Windows itself shows the setting.
         "windowsPage" => {
@@ -649,56 +548,13 @@ pub fn on_message(a: &mut App, kind: &str, m: &Value) -> Res<()> {
                 Ok(())
             });
         },
-        "programInfo" => {
-            a.tools.icons.clear();
-            a.send_programs();
-            let paths = a.tools.programs.items.iter().filter_map(|item| Some(item["Path"].as_str()?.to_string())).collect();
-            a.send_icons(paths);
-        }
-        "discoverPrograms" => a.discover_programs(),
-        "addFromCatalog" if !busy => {
-            let path = text(m, "path")?;
-            if !a.tools.catalog.as_array().into_iter().flatten().any(|entry| entry["path"] == path) {
-                return Err("Обновите список приложений.".into());
-            }
-            a.edit_programs("programAdd", json!({ "path": path }))?;
-            a.send_programs();
-        }
-        "selectProgram" if !busy => {
-            let index = int(m, "index")? as usize;
-            if index >= a.tools.programs.items.len() {
-                return Err("Обновите список приложений.".into());
-            }
-            a.tools.programs.selected = Some(index);
-            a.send_programs();
-        }
-        "saveProgram" => {
-            let saved = text(m, "priority").and_then(|priority| a.edit_programs("programChange", json!({ "priority": priority, "threads": m["threads"] })));
-            if saved.is_err() {
-                a.send_programs();
-            }
-            saved?;
-        }
-        "removeProgram" if !busy => {
-            a.edit_programs("programRemove", json!({}))?;
-            a.send_programs();
-        }
-        "pickProgram" if !busy => background(|| {
-            let Some(path) = ask(|| window::pick(Pick::Open(w!("Выберите программу"), w!("Программы (*.exe)"), w!("*.exe")))).unwrap_or(Ok(None))? else { return Ok(()) };
-            with(|a| {
-                a.edit_programs("programAdd", json!({ "path": path }))?;
-                a.send_programs();
-                a.send_icons(vec![path]);
-                Ok(())
-            }).unwrap_or(Ok(()))
-        }),
-        "launchProgram" => a.launch_program(),
         "restartToBios" => background(restart_to_bios),
         "ramVolts" | "ramApply" => rails::on_message(kind, m)?,
         _ if kind.starts_with("update") => updates::on_message(a, kind, m)?,
         _ if kind.starts_with("gpu") => gpu::on_message(a, kind, m)?,
         _ if kind.starts_with("limits") => limits::on_message(a, kind, m)?,
         _ if kind.starts_with("dev") => dev::on_message(kind, m),
+        _ if kind.starts_with("net") => net::on_message(kind, m),
         _ if kind.starts_with("look") => persona::on_message(kind, m),
         _ if kind.starts_with("wall") => wallpaper::on_message(a, kind, m)?,
         _ => {}
@@ -808,7 +664,7 @@ fn change_tweak(id: Option<String>, undo: bool) {
     let change = |id: String| -> Res<&str> {
         let rows = rows()?;
         let row = rows.as_array().into_iter().flatten().find(|row| row["id"] == id.as_str()).ok_or("Неизвестный раздел")?;
-        let question = if undo { "Восстановить исходное значение?" } else { "Применить для текущего пользователя?" };
+        let question = if undo { "Восстановить исходное значение?" } else { "Применить?" };
         let word = |name: &str| row[name].as_str().unwrap_or_default();
         if !confirm(format!("{}\n\n{}\n\n{question}", word("title"), word("hint")), "Pulse · Настройки Windows", MB_ICONQUESTION) {
             return Ok("");
@@ -816,9 +672,32 @@ fn change_tweak(id: Option<String>, undo: bool) {
         core("tweakChange", json!({ "id": id, "undo": undo }))?;
         Ok(if undo { "Исходное значение восстановлено." } else { "Настройка сохранена. Для некоторых изменений нужен повторный вход в Windows." })
     };
-    let status = id.map_or(Ok(""), |id| attempt(|| change(id))).map_or_else(|e| e, String::from);
-    let rows = attempt(rows).unwrap_or(json!([]));
-    ask(move || web::send(json!({ "type": "tweaks", "rows": rows, "status": status })));
+    send_tweaks(id.map_or(Ok(""), |id| attempt(|| change(id))).map_or_else(|e| e, String::from));
+}
+
+fn send_tweaks(status: String) {
+    let list = |op| attempt(|| core(op, json!({}))).unwrap_or(json!([]));
+    let (rows, idle) = (list("tweakRows"), list("processIdle"));
+    ask(move || web::send(json!({ "type": "tweaks", "rows": rows, "programs": idle, "status": status })));
+}
+
+/// The settings first: with them the ended programs do not come back.
+fn tune(settings: Value, programs: Value, undo: bool) -> Res<String> {
+    let changed = core("tweakMany", json!({ "ids": settings, "undo": undo }))?;
+    let ended = if undo { Value::Null } else { core("processEndMany", json!({ "ids": programs }))? };
+    let mut status = if undo { format!("Возвращено настроек: {}.", changed["done"]) } else { format!("Готово. Настроек изменено: {}, программ закрыто: {}", changed["done"], ended["ended"]) };
+    if !undo {
+        let megabytes = ended["memory"].as_u64().unwrap_or(0) >> 20;
+        status += &if megabytes > 0 { format!(", освобождено около {megabytes} МБ памяти.") } else { ".".into() };
+    }
+    if changed["done"] != 0 {
+        status += " Перезагрузите ПК, чтобы всё вступило в силу.";
+    }
+    let failed: Vec<_> = [&changed, &ended].iter().flat_map(|part| part["failed"].as_array().into_iter().flatten().filter_map(Value::as_str)).collect();
+    if !failed.is_empty() {
+        status += &format!("\nНе удалось: {}", failed.join("; "));
+    }
+    Ok(status)
 }
 
 /// «Удаление программ». The page gets the new state after every step.

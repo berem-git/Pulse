@@ -1,21 +1,69 @@
-//! «Процессы»: what runs at this moment, together for every program, and the end of a program.
+//! «Процессы»: what runs at this moment, together for every program, and the end of a program. «Оптимизация» takes from here what runs in the background.
 use crate::board::NtQuerySystemInformation;
 use crate::disk::Res;
+use crate::programs::windowed;
 use crate::removal::wide;
 use crate::shared::process_path;
 use serde::Serialize;
 use serde_json::{Value, json};
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::path::Path;
 use std::sync::{Mutex, PoisonError};
 use std::time::Instant;
-use windows::Win32::Foundation::BOOL;
+use windows::Win32::Foundation::{BOOL, HWND};
 use windows::Win32::Storage::FileSystem::{GetFileVersionInfoSizeW, GetFileVersionInfoW, VerQueryValueW};
 use windows::Win32::System::Threading::{
     IsProcessCritical, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE, PROCESS_TERMINATE, TerminateProcess, WaitForSingleObject,
 };
 use windows::Win32::System::WindowsProgramming::SYSTEM_PROCESS_INFORMATION;
-use windows::core::{Owned, PCWSTR, w};
+use windows::Win32::UI::WindowsAndMessaging::{FindWindowExW, GetWindowThreadProcessId, HWND_MESSAGE};
+use windows::core::{HSTRING, Owned, PCWSTR, w};
+
+/// «Оптимизация»: the file, a part of its path, "junk" or the setting it goes with, and what it is.
+const KNOWN: &[(&str, &str, &str, &str)] = &[
+    ("widgetservice.exe", r"\windowsapps\", "widgets", "Виджеты Windows"),
+    ("widgetboard.exe", r"\windowsapps\", "widgets", "Виджеты Windows"),
+    ("widgets.exe", r"\windowsapps\", "widgets", "Виджеты Windows"),
+    ("microsoftstartfeedprovider.exe", r"\windowsapps\", "widgets", "Лента новостей для виджетов"),
+    ("phoneexperiencehost.exe", r"\windowsapps\", "phoneLink", "Связь с телефоном"),
+    ("crossdeviceservice.exe", r"\windowsapps\", "phoneLink", "Связь с телефоном"),
+    ("msedge.exe", r"\microsoft\edge", "edgeBackground", "Microsoft Edge без открытого окна"),
+    ("microsoftedgeupdate.exe", r"\microsoft\edgeupdate\", "junk", "Проверяет обновления Edge, запустится сама по расписанию"),
+    ("googleupdate.exe", r"\google\", "junk", "Проверяет обновления Google, запустится сама по расписанию"),
+    ("updater.exe", r"\google\", "junk", "Проверяет обновления Google, запустится сама по расписанию"),
+    ("googlecrashhandler.exe", r"\google\", "junk", "Отчёты об ошибках Google"),
+    ("googlecrashhandler64.exe", r"\google\", "junk", "Отчёты об ошибках Google"),
+    ("adobearm.exe", r"\adobe\", "junk", "Проверяет обновления Adobe Acrobat"),
+    ("armsvc.exe", r"\adobe\", "junk", "Проверяет обновления Adobe Acrobat"),
+    ("jusched.exe", r"\java\", "junk", "Проверяет обновления Java"),
+    ("jucheck.exe", r"\java\", "junk", "Проверяет обновления Java"),
+    ("auepmaster.exe", r"\amd\", "junk", "Статистика для AMD"),
+    ("esrv.exe", r"\intel\", "junk", "Статистика для Intel"),
+    ("esrv_svc.exe", r"\intel\", "junk", "Статистика для Intel"),
+    ("touchpointanalyticsclientservice.exe", r"\hp", "junk", "Статистика для HP"),
+    ("nvtelemetrycontainer.exe", r"\nvidia corporation\", "junk", "Статистика для NVIDIA"),
+    ("mailruupdater.exe", r"\mail.ru\", "junk", "Проверяет обновления Mail.ru"),
+    ("browser_assistant.exe", r"\opera", "junk", "Помощник браузера Opera"),
+];
+/// What is lost with a program the user is asked about.
+const LOST: &[(&str, &str)] = &[
+    ("onedrive.exe", "Файлы перестанут синхронизироваться, пока OneDrive не запустится снова."),
+    ("nvidia overlay.exe", "Перестанут работать Alt + Z, запись игр и фильтры NVIDIA."),
+    ("nvsphelper64.exe", "Перестанут работать Alt + Z, запись игр и фильтры NVIDIA."),
+    ("ms-teams.exe", "Не придут сообщения и звонки."),
+    ("olk.exe", "Не придут письма и напоминания."),
+    ("telegram.exe", "Не придут сообщения и звонки."),
+    ("discord.exe", "Не придут сообщения и звонки."),
+    ("whatsapp.exe", "Не придут сообщения и звонки."),
+    ("steam.exe", "Прервутся загрузки. Если игра из Steam запущена, она может закрыться."),
+    ("epicgameslauncher.exe", "Прервутся загрузки. Если игра из Epic Games запущена, она может закрыться."),
+];
+/// Never offered: a game closes without its anti-cheat, the settings of the card go with its containers, the look of Windows with Windhawk, and WebView2 is
+/// the page of several programs at once, the search of Windows among them.
+const KEPT: &[&str] = &["vgtray.exe", "vgc.exe", "easyanticheat.exe", "easyanticheat_eos.exe", "beservice.exe", "faceitservice.exe", "nvcontainer.exe", "gamingservices.exe",
+    "gamingservicesnet.exe", "xboxservice.exe", "gameinputredistservice.exe", "tabtip.exe", "windhawk.exe", "windhawk-mod.exe", "pulse.exe", "msedgewebview2.exe"];
+/// Bytes: an unknown program below that is not worth a question.
+const LITTLE: u64 = 10 << 20;
 
 struct Process {
     id: u32,
@@ -41,7 +89,19 @@ struct Program {
     service: bool, // works without a window, Windows may start it again
     ends: bool,
     #[serde(skip)]
+    helper: bool, // started by another program outside Windows
+    #[serde(skip)]
     processes: Vec<u32>,
+}
+
+/// A program in the background, for «Оптимизация».
+#[derive(Serialize)]
+struct Idle<'a> {
+    id: &'a str,
+    name: &'a str,
+    hint: &'a str,
+    mark: &'a str, // "junk", "ask" or the setting it goes with
+    memory: u64,
 }
 
 type Key = (u32, i64); // Windows gives the number of a process that has ended to a new one
@@ -98,19 +158,27 @@ fn about(id: u32) -> (String, bool) {
     (process_path(id).filter(|path| path.get(1..2) == Some(":")).unwrap_or_default(), ends)
 }
 
-/// `about` for every process, `own`: the number of this one, `windows`: the folder of Windows.
-fn grouped(list: &mut [Process], own: u32, windows: &str, mut about: impl FnMut(&Process) -> (String, bool)) -> Vec<Program> {
+/// The browser that draws the page of Pulse; it names its window after its folder.
+pub(crate) fn page_window() -> Option<HWND> {
+    let folder = std::env::current_exe().ok()?.with_file_name(r"WebView2Data\EBWebView");
+    unsafe { FindWindowExW(HWND_MESSAGE, None, w!("Chrome_MessageWindow"), &HSTRING::from(folder.as_path())) }.ok().filter(|window| !window.is_invalid())
+}
+
+/// `about` for every process, `own`: the number of this one, `page`: of the browser with its page, 0 without one, `windows`: the folder of Windows.
+fn grouped(list: &mut [Process], own: u32, page: u32, windows: &str, mut about: impl FnMut(&Process) -> (String, bool)) -> Vec<Program> {
     list.sort_by_key(|p| p.created); // parents first
     let windows = format!(r"{}\", windows.to_lowercase());
     let mut family: HashMap<u32, i64> = HashMap::new();
     let mut found: HashMap<String, usize> = HashMap::new();
     let mut programs: Vec<Program> = vec![];
+    let mut places: HashMap<u32, (i64, usize)> = HashMap::new();
     let mut home = String::new(); // the file of Pulse
     for p in list.iter() {
         let (path, ends) = about(p);
         let lower = path.to_lowercase();
         // The page of Pulse runs in WebView2, as that of many programs: its processes are not to be ended together with theirs. Nor is the other process of Pulse, which draws the wallpaper.
-        let mine = p.id == own || !path.is_empty() && lower == home || p.name.eq_ignore_ascii_case("msedgewebview2.exe") && family.get(&p.parent).is_some_and(|&born| born <= p.created);
+        // The parent says it only without administrator rights: with them Explorer starts the browser.
+        let mine = p.id == own || p.id == page || !path.is_empty() && lower == home || p.name.eq_ignore_ascii_case("msedgewebview2.exe") && family.get(&p.parent).is_some_and(|&born| born <= p.created);
         if p.id == own {
             home = lower.clone();
         }
@@ -121,11 +189,14 @@ fn grouped(list: &mut [Process], own: u32, windows: &str, mut about: impl FnMut(
         let at = *found.entry(id.clone()).or_insert_with(|| {
             programs.push(Program {
                 id, name: String::new(), file: if mine { "Pulse.exe".into() } else { p.name.clone() }, windows: !mine && (path.is_empty() || lower.starts_with(&windows)), path,
-                count: 0, cpu: None, memory: 0, own: mine, service: true, ends: true, processes: vec![],
+                count: 0, cpu: None, memory: 0, own: mine, service: true, ends: true, helper: false, processes: vec![],
             });
             programs.len() - 1
         });
+        places.insert(p.id, (p.created, at));
+        let helper = places.get(&p.parent).is_some_and(|&(born, parent)| parent != at && born <= p.created && !programs[parent].windows);
         let program = &mut programs[at];
+        program.helper |= helper;
         program.count += 1;
         program.memory += p.memory;
         program.service &= p.session == 0;
@@ -140,7 +211,11 @@ fn read(seen: &mut Seen) -> Res<Vec<Program>> {
     let (mut list, now) = (snapshot()?, Instant::now());
     let mut known = HashMap::new();
     let windows = crate::removal::expand("%SystemRoot%");
-    let mut programs = grouped(&mut list, std::process::id(), &windows, |p| {
+    let mut page = 0;
+    if let Some(window) = page_window() {
+        unsafe { GetWindowThreadProcessId(window, Some(&mut page)) };
+    }
+    let mut programs = grouped(&mut list, std::process::id(), page, &windows, |p| {
         let key = (p.id, p.created);
         let about = seen.about.remove(&key).unwrap_or_else(|| about(p.id));
         known.insert(key, about.clone());
@@ -211,9 +286,51 @@ fn end(programs: &[Program], id: &str) -> Res<usize> {
     left.map_or(Ok(program.count), |e| Err(format!("«{}» завершилась не вся: {e}", program.name)))
 }
 
+/// The processes that show something: also an app of the Store, which lies inside a frame that belongs to Windows.
+fn with_windows() -> BTreeSet<u32> {
+    let mut pids = windowed();
+    let mut frame = Default::default();
+    unsafe {
+        while let Ok(next) = FindWindowExW(None, frame, w!("ApplicationFrameWindow"), None) && !next.is_invalid() {
+            frame = next;
+            let mut pid = 0;
+            if let Ok(app) = FindWindowExW(frame, None, w!("Windows.UI.Core.CoreWindow"), None) {
+                GetWindowThreadProcessId(app, Some(&mut pid));
+            }
+            pids.insert(pid);
+        }
+    }
+    pids
+}
+
+/// What may be closed without a trace on the screen. Only what `end` agrees to.
+fn idle<'a>(programs: &'a [Program], shown: &BTreeSet<u32>) -> Vec<Idle<'a>> {
+    programs.iter().filter(|p| p.ends && !p.processes.iter().any(|id| shown.contains(id))).filter_map(|p| {
+        let file = p.file.to_lowercase();
+        let (mark, hint) = match KNOWN.iter().find(|(name, part, ..)| *name == file && p.id.contains(part)) {
+            Some(&(_, _, mark, hint)) => (mark, hint),
+            None if p.service || p.helper || p.memory < LITTLE || KEPT.contains(&file.as_str()) => return None,
+            None => ("ask", LOST.iter().find(|(name, _)| *name == file).map_or("Закроется вместе со всем, что делает в фоне. Несохранённое пропадёт.", |(_, hint)| hint)),
+        };
+        Some(Idle { id: &p.id, name: &p.name, hint, mark, memory: p.memory })
+    }).collect()
+}
+
+/// {ended, memory, failed}. A program that has opened a window since then is left alone: the user is at work there.
+fn end_many(programs: &[Program], shown: &BTreeSet<u32>, ids: &[&str]) -> Value {
+    let (mut ended, mut memory, mut failed) = (0, 0, vec![]);
+    for program in idle(programs, shown).iter().filter(|p| ids.contains(&p.id)) {
+        match end(programs, program.id) {
+            Ok(_) => (ended, memory) = (ended + 1, memory + program.memory),
+            Err(e) => failed.push(e),
+        }
+    }
+    json!({ "ended": ended, "memory": memory, "failed": failed })
+}
+
 /// The commands of the page for this part; None when `op` is not one of them.
 pub fn call(op: &str, m: &Value) -> Option<Res<Value>> {
-    if !matches!(op, "processList" | "processEnd") {
+    if !matches!(op, "processList" | "processEnd" | "processIdle" | "processEndMany") {
         return None;
     }
     let mut seen = SEEN.lock().unwrap_or_else(PoisonError::into_inner);
@@ -221,7 +338,12 @@ pub fn call(op: &str, m: &Value) -> Option<Res<Value>> {
         Ok(programs) => programs,
         Err(e) => return Some(Err(e)),
     };
-    Some(if op == "processList" { Ok(json!(programs)) } else { end(&programs, m["id"].as_str().unwrap_or_default()).map(Value::from) })
+    Some(match op {
+        "processList" => Ok(json!(programs)),
+        "processIdle" => Ok(json!(idle(&programs, &with_windows()))),
+        "processEndMany" => Ok(end_many(&programs, &with_windows(), &m["ids"].as_array().into_iter().flatten().filter_map(Value::as_str).collect::<Vec<_>>())),
+        _ => end(&programs, m["id"].as_str().unwrap_or_default()).map(Value::from),
+    })
 }
 
 #[cfg(test)]
@@ -237,20 +359,46 @@ mod tests {
     fn processes_are_put_together_by_their_program() {
         let mut list = vec![process(7, 5, 3, "msedgewebview2.exe"), process(5, 1, 2, "Pulse.exe"), process(8, 1, 4, "msedgewebview2.exe"), process(9, 5, 1, "msedgewebview2.exe"),
             process(10, 1, 5, "svchost.exe"), process(11, 1, 6, "a.exe"), process(12, 11, 7, "A.exe"), process(13, 5, 8, "a.exe"), process(4, 0, 0, "System"), process(14, 1, 9, "guard.exe"),
-            process(15, 1, 10, "Pulse.exe"), process(16, 15, 11, "msedgewebview2.exe")]; // the wallpaper
+            process(15, 1, 10, "Pulse.exe"), process(16, 15, 11, "msedgewebview2.exe"), // the wallpaper
+            process(17, 1, 12, "msedgewebview2.exe"), process(18, 17, 13, "msedgewebview2.exe")]; // the page, started by Explorer
         let about = |p: &Process| match p.name.as_str() {
             "System" => (String::new(), false),
             "svchost.exe" => (r"C:\WINDOWS\System32\svchost.exe".into(), true),
             "guard.exe" => (r"D:\Guard\guard.exe".into(), false),
             name => (format!(r"D:\Apps\{name}"), true),
         };
-        let programs = grouped(&mut list, 5, r"C:\Windows", about);
+        let programs = grouped(&mut list, 5, 17, r"C:\Windows", about);
         let shown: Vec<_> = programs.iter().map(|p| (p.id.as_str(), p.count, p.memory, p.windows, p.own, p.ends)).collect();
-        assert_eq!(shown, [("?System", 1, 10, true, false, false), (r"d:\apps\msedgewebview2.exe", 2, 20, false, false, true), ("pulse", 4, 40, false, true, false),
+        assert_eq!(shown, [("?System", 1, 10, true, false, false), (r"d:\apps\msedgewebview2.exe", 2, 20, false, false, true), ("pulse", 6, 60, false, true, false),
             (r"c:\windows\system32\svchost.exe", 1, 10, true, false, false), (r"d:\apps\a.exe", 3, 30, false, false, true), (r"d:\guard\guard.exe", 1, 10, false, false, false)]);
         for id in ["?System", "pulse", r"c:\windows\system32\svchost.exe", r"d:\guard\guard.exe", "no such"] {
             assert!(end(&programs, id).is_err(), "{id}");
         }
+    }
+
+    #[test]
+    fn only_what_shows_nothing_and_is_not_needed_is_offered() {
+        let mut list = vec![process(4, 0, 0, "explorer.exe"), process(5, 4, 1, "Pulse.exe"), process(6, 5, 2, "child.exe"), process(10, 4, 3, "WidgetService.exe"), process(11, 4, 4, "updater.exe"),
+            process(12, 4, 5, "updater.exe"), process(13, 4, 6, "chat.exe"), process(14, 13, 7, "chathelper.exe"), process(15, 4, 8, "editor.exe"), process(16, 4, 9, "vgtray.exe"),
+            process(21, 4, 10, "guard.exe"), process(17, 4, 10, "msedgewebview2.exe"), process(22, 4, 14, "msedgewebview2.exe"), process(18, 1, 11, "database.exe"), process(19, 1, 12, "armsvc.exe"), process(20, 4, 13, "small.exe")];
+        for p in &mut list {
+            p.session = u32::from(!matches!(p.id, 18 | 19));
+            p.memory = if p.id == 20 { 1 } else { LITTLE };
+        }
+        let about = |p: &Process| (match p.id {
+            4 => r"C:\Windows\explorer.exe".into(),
+            10 => r"C:\Program Files\WindowsApps\Web\WidgetService.exe".into(),
+            11 => r"C:\Program Files (x86)\Google\GoogleUpdater\updater.exe".into(),
+            19 => r"C:\Program Files (x86)\Common Files\Adobe\ARM\armsvc.exe".into(),
+            _ => format!(r"D:\Apps\{}", p.name),
+        }, p.id != 21);
+        let programs = grouped(&mut list, 5, 17, r"C:\Windows", about);
+        let offered = |shown: &[u32]| idle(&programs, &shown.iter().copied().collect()).iter().map(|p| (p.id.rsplit('\\').next().unwrap().to_string(), p.mark.to_string())).collect::<Vec<_>>();
+        let found = [("widgetservice.exe", "widgets"), ("updater.exe", "junk"), ("updater.exe", "ask"), ("chat.exe", "ask"), ("armsvc.exe", "junk")].map(|(file, mark)| (file.to_string(), mark.to_string()));
+        assert_eq!(offered(&[15]), found, "not Windows, Pulse, the helper of another program, a window, an anti-cheat, a guarded one, a service or a small one");
+        assert!(!offered(&[13, 15]).iter().any(|(file, _)| file == "chat.exe"));
+        let nothing = end_many(&programs, &BTreeSet::from([13]), &["pulse", r"c:\windows\explorer.exe", r"d:\apps\chat.exe", r"d:\apps\chathelper.exe", r"d:\apps\vgtray.exe", r"d:\apps\guard.exe", r"d:\apps\msedgewebview2.exe"]);
+        assert_eq!(nothing, json!({ "ended": 0, "memory": 0, "failed": [] }));
     }
 
     /// Starts two copies of a program of its own and ends only them.
@@ -292,6 +440,10 @@ mod tests {
         for p in &programs {
             println!("{} | {} | {} | {:.1} % | {} MB | {}{}{}{}", p.name, p.file, p.count, p.cpu.unwrap_or(-1.0), p.memory >> 20, if p.windows { "windows " } else { "" }, if p.own { "own " } else { "" },
                 if p.service { "service " } else { "" }, if p.ends { "ends" } else { "" });
+        }
+        println!("\n«Оптимизация»");
+        for p in idle(&programs, &with_windows()) {
+            println!("{} | {} | {} MB | {} | {}", p.mark, p.name, p.memory >> 20, p.id, p.hint);
         }
     }
 }

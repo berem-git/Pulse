@@ -147,7 +147,6 @@ pub fn new_id(letter: char) -> String {
 impl App {
     pub fn start(admin: bool) {
         let folder = folder();
-        let mut notice = None;
         let board = Board::open(Some(&folder.join("board-chips.txt")));
         let _ = fs::create_dir_all(media());
         let _ = fs::remove_dir_all(super::wallpaper::looked()); // left from the last time
@@ -155,14 +154,10 @@ impl App {
         let player = Arc::new(Player::new(screen_folders(), Box::new(|| {
             post(|| { app(|a| { a.sync_design(); a.send_init(); }); });
         })));
-        let tools = Tools::load().unwrap_or_else(|e| {
-            notice = Some(format!("Профили программ. {e}"));
-            Tools::default()
-        });
         let mut new = App {
             config: Config::parse("{}").expect("the defaults"),
             fans: Fans::new(Box::new(board), folder.into()),
-            tools, notice, admin, player,
+            tools: Tools::default(), notice: None, admin, player,
             unread: false,
             rgb_boot: lighting::read().ok(), // no lighting controller: temperature colour just won't work
             rgb_dark: false, lcd_dark: false, before_dark: None, locked: false, asleep: false, pace: 0, passed: 0,

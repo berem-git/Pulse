@@ -1,4 +1,4 @@
-// «Программы», «Процессы»: Pulse is asked every two seconds while the tab is open. Nobody looks — nothing is read.
+// «Приложения», «Процессы»: Pulse is asked every two seconds while the tab is open. Nobody looks — nothing is read.
 (()=>{
   const node=(tag,text,cls)=>{const n=document.createElement(tag);n.textContent=text||"";if(cls)n.className=cls;return n};
   const page=$("#processes"),filter=$("#processFilter"),count=$("#processCount"),order=$("#processOrder"),windows=$("#processWindows");

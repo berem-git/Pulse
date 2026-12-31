@@ -1,6 +1,6 @@
 [package]
 name = "pulse_core"
-version = "2.15.0"
+version = "2.16.0"
 edition = "2024"
 
 [[bin]]
@@ -31,7 +31,10 @@ features = [
     "Win32_Graphics_Gdi",
     "Win32_Graphics_GdiPlus",
     "Win32_Graphics_Imaging",
+    "Win32_NetworkManagement_IpHelper",
+    "Win32_NetworkManagement_Ndis",
     "Win32_Networking_WinHttp",
+    "Win32_Networking_WinSock",
     "Win32_Security",
     "Win32_Security_Authentication_Identity",
     "Win32_Security_Authorization",
@@ -63,6 +66,7 @@ features = [
     "Win32_System_RemoteDesktop",
     "Win32_System_RestartManager",
     "Win32_System_Rpc",
+    "Win32_System_Services",
     "Win32_System_SystemInformation",
     "Win32_System_TaskScheduler",
     "Win32_System_Threading",
@@ -71,6 +75,7 @@ features = [
     "Win32_System_WinRT",
     "Win32_System_WindowsProgramming",
     "Win32_System_Wmi",
+    "Win32_UI_Accessibility",
     "Win32_UI_Controls",
     "Win32_UI_Controls_Dialogs",
     "Win32_UI_HiDpi",

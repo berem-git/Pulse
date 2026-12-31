@@ -133,11 +133,16 @@
       if(image)picture.src=image;
       picture.nextElementSibling.textContent=image?"":"Показывать нечего: все строки выключены";
     }
+    const verdict=$("#overlayVerdict"),last=status.last,isGame=own.games?.[last]??status.isGame;
     $("#overlayStatus").textContent=!own.on?"":status.error?"Не получается: "+status.error:
-      (status.hidden?"Сейчас спрятано, вернуть — "+nameOf(own.key)+" в игре. ":"")+(status.game?"Последняя игра: "+status.game+".":"Запустите игру: показания появятся через две-три секунды.");
+      (status.hidden?"Сейчас спрятано, вернуть — "+nameOf(own.key)+" в игре. ":"")+(last&&!isGame?"На весь экран была открыта программа "+last.split("\\").pop()+". Pulse не считает её игрой, поэтому показаний поверх неё нет.":
+        status.game?"Последняя игра: "+status.game+".":"Запустите игру: показания появятся через две-три секунды.");
+    verdict.hidden=!own.on||!last;
+    verdict.textContent=isGame?"Это не игра":"Это игра";verdict.title=last||"";
+    verdict.onclick=()=>change({games:{...own.games,[last]:!isGame}});
   };
   // A plain browser shows an example.
   const example=[rowOf("values","{cpu}",["cpuClock","","cpuHeat"]),rowOf("threads"),rowOf("values","AVG/1%",["fpsAverage","fpsLow1",""]),rowOf("graph")];
   if(!window.chrome?.webview)showOverlay({standard:example,items:[["fpsAverage","Кадры","FPS средний"],["fpsLow1","Кадры","FPS: худший 1 %"],["cpuClock","Процессор","Частота P- и E-ядер"],["cpuHeat","Процессор","Температура процессора"]],names:{"{cpu}":"13700KF"},picture:null,
-    settings:{on:true,key:0x2005A,corner:0,size:100,shade:50,every:500,rows:structuredClone(example)},status:{game:"Game.exe · 131 FPS",hidden:false,error:""}});
+    settings:{on:true,key:0x2005A,corner:0,size:100,shade:50,every:500,rows:structuredClone(example)},status:{game:"Game.exe · 131 FPS",last:"C:\\Apps\\Chat.exe",isGame:false,hidden:false,error:""}});
 })();

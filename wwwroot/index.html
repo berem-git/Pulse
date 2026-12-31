@@ -370,7 +370,6 @@
   @keyframes working { from { background-position: -67% 0; } to { background-position: 167% 0; } }
   .banner { padding: 14px 18px; border-radius: 14px; margin-bottom: 18px; background: rgba(255, 84, 112, .08); border: 1px solid rgba(255, 84, 112, .3); }
 </style>
-<link rel="stylesheet" href="programs.css">
 <link rel="stylesheet" href="studio.css">
 </head>
 <body>
@@ -398,10 +397,11 @@
     <div class="navGroup" role="group" aria-label="Система">
       <button data-page="programs">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><rect x="2" y="4" width="20" height="16" rx="3"/><path d="M2 8h20M10 11v6l5-3z"/></svg>
-      Программы</button>
+      Приложения</button>
       <button data-page="tweaks"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M3 6h4m5 0h9M3 12h10m5 0h3M3 18h3m5 0h10"/><circle cx="9.5" cy="6" r="2.5"/><circle cx="15.5" cy="12" r="2.5"/><circle cx="8.5" cy="18" r="2.5"/></svg>Настройки Windows</button>
       <button data-page="look"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3a9 9 0 1 0 0 18c1.7 0 2-1.200 1.400-2.300-.8-1.500.1-2.700 1.700-2.700H18a3 3 0 0 0 3-3c0-5.500-4-10-9-10z"/><path d="M7.500 12h.01M9.500 7.800h.01M14.500 7.800h.01"/></svg>Персонализация</button>
       <button data-page="updates"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v11m-4-4 4 4 4-4M4 16v3a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-3"/></svg>Драйверы и BIOS</button>
+      <button data-page="net"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c2.500 2.700 3.800 5.700 3.800 9s-1.300 6.300-3.800 9c-2.500-2.700-3.800-5.700-3.800-9S9.500 5.700 12 3z"/></svg>Сеть</button>
       <button data-page="dev"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m8 7-5 5 5 5m8-10 5 5-5 5M13.500 5l-3 14"/></svg>Для разработчиков</button>
     </div>
     <div class="navGroup" role="group" aria-label="Диски">
@@ -476,11 +476,8 @@
       <div id="gpuProfiles"></div>
       <details class="card" id="gpuEditor">
         <summary><b>Настроить вручную</b><small id="gpuEditorOf"></small></summary>
-        <div id="gpuGraphBox"><svg id="gpuGraph" class="curve" tabindex="0" role="application" aria-label="График: напряжение в мВ и частота в МГц. Стрелки влево и вправо выбирают точку, вверх и вниз меняют её частоту"></svg>
-          <div class="gpuLegend"><span class="stock">заводская</span><span class="now">сейчас на карте</span><span class="wish">этот профиль</span><small id="gpuGraphHint"></small></div>
-          <div id="gpuPoint"><b id="gpuPointName" role="status"></b><input class="inp" id="gpuPointClock" type="number" min="0" step="1" aria-label="Частота точки, МГц"><span>МГц</span><small id="gpuPointOver"></small>
-            <button class="ghost" id="gpuPointLevel" title="Все точки правее встанут на частоту этой: карта не поднимется выше этого напряжения">Дальше ровно</button><button class="ghost" id="gpuPointReset" title="Ctrl + D">Сбросить кривую</button>
-            <p><b>Андервольт:</b> поднимите точку нужного напряжения и нажмите «Дальше ровно». Или как в Afterburner: с <kbd>Shift</kbd> опустите всю кривую, потом поднимите одну точку.<br>Тяните точку вверх или вниз. Проведите мышью по пустому месту — выделите часть точек, потом тяните любую из них: сдвинутся все. <kbd>Shift</kbd> и точка — двигается вся кривая. Стрелки <kbd>←</kbd> <kbd>→</kbd> выбирают точку, <kbd>↑</kbd> <kbd>↓</kbd> меняют на 1 МГц, с <kbd>Ctrl</kbd> на 10, с <kbd>Shift</kbd> всю кривую. Карта округлит частоту до своего шага. Ползунки «Напряжение» и «Частота ядра» строят кривую заново.</p></div></div>
+        <div id="gpuGraphBox"><svg id="gpuGraph" class="curve" role="img" aria-label="График: напряжение в мВ и частота в МГц"></svg>
+          <div class="gpuLegend"><span class="stock">заводская</span><span class="now">сейчас на карте</span><span class="wish">этот профиль</span><small id="gpuGraphHint"></small></div></div>
         <div id="gpuLines"></div>
         <div id="gpuFans"><div class="toolRow"><div><b>Кулеры видеокарты</b><small id="gpuFanHint"></small></div>
           <div class="seg" id="gpuFanMode"><button data-v="driver">Авто</button><button data-v="curve">Своя кривая</button></div></div>
@@ -578,42 +575,9 @@
     </div>
   </section>
   <section id="programs">
-    <header class="page"><div><h1>Программы</h1><p id="appsHint"></p></div></header>
-    <div class="seg pageTabs" id="appTabs"><button class="on" data-tab="launch" aria-pressed="true" data-hint="Запуск с нужным приоритетом и на выбранных ядрах. Профили сохраняются автоматически и действуют только при запуске через Pulse.">Профили запуска</button><button data-tab="startups" aria-pressed="false" data-hint="Программы, которые запускаются сами: вместе с Windows и по расписанию.">Автозагрузка</button><button data-tab="processes" aria-pressed="false" data-hint="Что работает прямо сейчас и сколько занимает.">Процессы</button><button data-tab="appUpdates" aria-pressed="false" data-hint="Новые версии установленных программ из каталога winget.">Обновление</button><button data-tab="appRemoval" aria-pressed="false" data-hint="Удаление программ и того, что от них осталось.">Удаление</button></div>
-    <div id="launch">
-    <div class="card">
-      <div class="row programPicker">
-        <div class="appPicker">
-          <button id="exeName" aria-haspopup="listbox" aria-expanded="false" aria-controls="appOptions" disabled>Выберите программу</button>
-          <div id="appMenu" hidden>
-            <input type="search" id="appSearch" role="combobox" aria-label="Поиск игр и приложений" aria-controls="appOptions" aria-expanded="true" aria-autocomplete="list" placeholder="Поиск игр и приложений по названию или пути…" autocomplete="off" spellcheck="false">
-            <div id="appOptions" role="listbox" aria-label="Программы"></div>
-          </div>
-        </div>
-        <button id="pickProgram" class="ghost">+ Добавить</button>
-        <button id="removeProgram" class="ghost" title="Убрать из списка и удалить настройки" aria-label="Удалить профиль" disabled>×</button>
-        <small id="exePath">Исполняемый файл Windows (.exe)</small>
-      </div>
-      <div class="row"><label for="priority">Приоритет процесса</label>
-        <select id="priority">
-          <option value="default">По умолчанию</option>
-          <option value="idle">Низкий</option><option value="below">Ниже обычного</option>
-          <option value="normal">Обычный</option><option value="above">Выше обычного</option>
-          <option value="high">Высокий</option>
-        </select>
-      </div>
-    </div>
-    <div class="row"><h2>Ядра и потоки</h2><span id="threadCount" aria-live="polite"></span></div>
-    <div class="card">
-      <div id="cpuPresets"></div>
-      <div id="coreMap"></div>
-      <small id="cpuHint">Определяем ядра…</small>
-    </div>
-    <div class="launchActions">
-      <button class="primary" id="runUser" disabled>Запустить</button>
-    </div>
-    </div>
-    <div id="startups" class="utility" hidden>
+    <header class="page"><div><h1>Приложения</h1><p id="appsHint"></p></div></header>
+    <div class="seg pageTabs" id="appTabs"><button class="on" data-tab="startups" aria-pressed="true" data-hint="Программы, которые запускаются сами: вместе с Windows и по расписанию.">Автозагрузка</button><button data-tab="processes" aria-pressed="false" data-hint="Что работает прямо сейчас и сколько занимает.">Процессы</button><button data-tab="appUpdates" aria-pressed="false" data-hint="Новые версии установленных программ из каталога winget.">Обновление</button><button data-tab="appRemoval" aria-pressed="false" data-hint="Удаление программ и того, что от них осталось.">Удаление</button></div>
+    <div id="startups" class="utility">
       <div class="diskTools"><input class="inp" type="search" id="startFilter" placeholder="Поиск по названию"><span id="startCount"></span><button class="ghost" data-reload="startups">Обновить</button></div>
       <div class="card entries" id="startData"></div>
       <p class="diskNote">Записи Run, ярлыки в папках автозагрузки, приложения из Магазина и задачи Планировщика, кроме задач самой Windows. Изменения вступят в силу при следующем входе. Запуск самой Pulse включается в разделе «Настройки Pulse».</p>
@@ -654,7 +618,7 @@
         <div class="toolRow"><div><b>Время обновления</b><small>Как часто меняются числа. График кадров при любом значении идёт плавно.</small>
           <label class="gpuLine railLine">Обновлять каждые<input type="range" id="overlayEvery" min="500" max="5000" step="500"><b></b></label></div></div>
       </div>
-      <p class="diskNote" id="overlayStatus" role="status"></p>
+      <div class="overlayState"><p class="diskNote" id="overlayStatus" role="status"></p><button class="ghost" id="overlayVerdict" hidden></button></div>
       <div class="overlayMaker">
         <div class="card entries">
           <div class="toolRow"><div><b>Что показывать</b><small>Одна строка здесь — одна строка в игре: название и до трёх показаний. Порядок меняется за точки слева, выключатель прячет строку.</small></div><button class="ghost" id="overlayStandard"></button></div>
@@ -666,14 +630,15 @@
     </div>
   </section>
   <section id="tweaks" class="utility">
-    <header class="page"><div><h1>Настройки Windows</h1><p>Реклама, конфиденциальность, Проводник, «Пуск» и скорость. Pulse запоминает исходные значения.</p></div>
+    <header class="page"><div><h1>Настройки Windows</h1><p>Оптимизация одной кнопкой, реклама, конфиденциальность, Проводник и «Пуск». Pulse запоминает исходные значения.</p></div>
       <button id="tweakReload" class="ghost">Обновить</button></header>
     <div class="diskTools">
       <input id="tweakFilter" type="search" class="inp" placeholder="Поиск по настройкам" aria-label="Поиск по настройкам">
       <select id="tweakGroup" class="inp" aria-label="Группа настроек"><option value="">Все разделы</option></select>
-      <div class="seg" id="tweakModes"><button class="on">Все</button><button>Изменено в Pulse</button><button>Средства Windows</button></div>
+      <div class="seg" id="tweakModes"><button class="on">Оптимизация</button><button>Все</button><button>Изменено в Pulse</button><button>Средства Windows</button></div>
     </div>
     <p id="tweakStatus" role="status"></p>
+    <div id="tune"><p class="diskNote"><span class="waiting">Проверяю настройки…</span></p></div>
     <div id="tweakList"></div>
     <div id="windowsPages" class="card entries" hidden>
       <p class="diskNote">Открывает системные настройки. Изменения в этих окнах Pulse не сохраняет и не отменяет.</p>
@@ -692,6 +657,23 @@
     <div class="diskTools"><span>Папка для загрузок: <b id="updateFolder">не выбрана</b></span><button class="ghost" id="updatePick">Выбрать папку…</button><button class="ghost" id="updateOpen" hidden>Открыть</button></div>
     <div class="seg" id="updateTabs"><button class="on" data-view="bios" aria-pressed="true">Плата</button><button data-view="card" aria-pressed="false">Видеокарта</button></div>
     <div id="updateParts" role="status"><span class="waiting">Проверяю…</span></div>
+  </section>
+  <section id="net" class="utility">
+    <header class="page"><div><h1>Сеть</h1><p>Где теряются пакеты, какой DNS быстрее и как подключён компьютер.</p></div><button class="ghost" id="netReload">Обновить</button></header>
+    <p id="netStatus" role="status"></p>
+    <h2>Проверка связи</h2>
+    <div class="card entries">
+      <div class="toolRow"><div><b>Пинг и потери пакетов</b><small>Около 20 секунд. Pulse проверит дорогу до роутера и до интернета и скажет, кто виноват: Wi‑Fi, провайдер или забитый канал. На время проверки закройте игры и загрузки.</small></div><button class="primary" id="netCheck">Проверить</button></div>
+      <label class="toolRow"><input type="checkbox" id="netLoad" checked><div>Проверить и под загрузкой<small>Скачает до 500 МБ с сервера Cloudflare и сразу забудет. Снимите галочку, если интернет платный по трафику.</small></div></label>
+      <div id="netResult" role="status"></div>
+    </div>
+    <h2>DNS</h2>
+    <div class="card entries" id="netDns"><p><span class="waiting">Смотрю подключения…</span></p></div>
+    <div class="card entries netBar" id="netDnsBar" hidden><p id="netDnsText" role="status"></p><button class="ghost" id="netUndo" hidden>Вернуть как было</button><button class="primary" id="netApply">Применить</button></div>
+    <p class="diskNote">DNS находит адрес сайта по имени. С быстрым DNS сайты открываются живее, но пинг в игре не меняется. Время — середина из 16 запросов с этого компьютера.</p>
+    <h2>Сетевая карта</h2>
+    <div class="card entries" id="netCards"></div>
+    <p class="diskNote">Энергосбережение (Energy Efficient Ethernet) усыпляет кабельную карту в паузах. Если связь по кабелю иногда обрывается, выключите его.</p>
   </section>
   <section id="dev" class="utility">
     <header class="page"><div><h1>Для разработчиков</h1><p>Языки и среды на этом компьютере, их версии и переменные окружения.</p></div><button class="ghost" id="devReload">Обновить</button></header>
@@ -787,7 +769,7 @@ const loading = text => { const n = document.createElement("span"); n.className 
 // A ring on what stays: a button, a tile, a line of status.
 const wait = (n, on, text) => { n.classList.toggle("waiting", on); n.setAttribute("aria-busy", String(on)); if (text) n.textContent = text; };
 // The button or tile that was pressed waits for the answer. Only requests that always get one, also after «Нет» in a question.
-const ANSWERS = { tweaks: "tweaks", changeTweak: "tweaks", startups: "startups", updateSelfCheck: "release",
+const ANSWERS = { tweaks: "tweaks", changeTweak: "tweaks", tune: "tweaks", startups: "startups", updateSelfCheck: "release",
   ...Object.fromEntries(["appList", "appWindows", "appUninstall", "appInspect", "appRemoveItem"].map(type => [type, "appRemoval"])),
   ...Object.fromEntries(["lookApply", "lookOff", "lookSet", "lookReset", "lookWindhawk", "lookCursor", "lookCursorSize", "lookCursorBack"].map(type => [type, "look"])) };
 let pressed, waits = [];
@@ -831,7 +813,7 @@ document.querySelectorAll("nav button").forEach(b => b.onclick = () => {
   localStorage.setItem("page", b.dataset.page);
   if (b.dataset.page === "programs") $("#appTabs .on").click(); // its tab reads its list again
 });
-// «Программы»: five tabs in one section. The scripts of the tabs listen to the clicks.
+// «Приложения»: four tabs in one section. The scripts of the tabs listen to the clicks.
 for (const b of $("#appTabs").children) b.onclick = () => {
   for (const x of $("#appTabs").children) {
     x.classList.toggle("on", x === b); x.setAttribute("aria-pressed", String(x === b));
@@ -1693,7 +1675,6 @@ if (!window.chrome?.webview) {
     fans: names.map((n, i) => ({ id: "/lpc/control/" + i, rpm: [980, 2100, 760, 640][i], duty: [41, 63, 47, 50][i], temp: 54 })) });
 }
 </script>
-<script src="programs.js"></script>
 <script src="studio.js"></script>
 <script src="disks.js"></script>
 <script src="tools.js"></script>
@@ -1703,6 +1684,7 @@ if (!window.chrome?.webview) {
 <script src="films.js"></script>
 <script src="wallpaper.js"></script>
 <script src="dev.js"></script>
+<script src="net.js"></script>
 <script src="gpu.js"></script>
 <script src="limits.js"></script>
 <script src="ram.js"></script>

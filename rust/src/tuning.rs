@@ -20,7 +20,7 @@ const FLAT_AFTER: f32 = 460.0; // mV: its slope falls evenly to nothing
 pub const CAPS: [i32; 2] = [700, 1200]; // mV
 
 /// `cap` in mV (0: none), `core` and `memory` in MHz on top of the factory clocks, `power` in % of the factory limit,
-/// `fan` a curve ("": the driver). A Radeon has `volts` instead of `cap`: mV on top of the factory voltage, never above it. `points`: offsets in kHz, one for every point of the curve, drawn by hand or left by another program, used instead of `cap` and `core`.
+/// `fan` a curve ("": the driver). A Radeon has `volts` instead of `cap`: mV on top of the factory voltage, never above it. `points`: offsets in kHz, one for every point of the curve, left by another program, used instead of `cap` and `core`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Profile {

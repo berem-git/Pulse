@@ -1,5 +1,5 @@
 //! The program itself: command line, start and end. The window is in window.rs, its page in web.rs and page.rs, the settings in settings.rs,
-//! what the sections «Мониторинг», «Диски», «Программы» and the like do for the page in tools.rs.
+//! what the sections «Мониторинг», «Диски», «Приложения» and the like do for the page in tools.rs.
 use crate::disk::Res;
 use crate::{board, cards, cleanup, launcher, look, monitor, pcinfo, processes, programs, removal, screen, startup, tweaks, winget};
 use page::App;
@@ -19,6 +19,7 @@ use windows::core::{GUID, HSTRING, Owned, PWSTR, w};
 mod dev;
 mod gpu;
 mod limits;
+mod net;
 mod persona;
 mod page;
 mod rails;
@@ -84,10 +85,6 @@ pub fn run() -> i32 {
         ["--check-tools"] => return report(check_tools()),
         // The workers run with the rights of a normal user.
         ["--user-uninstall", identity] => return if admin { 5 } else { exit_code(core("appStart", json!({ "identity": identity }))) },
-        ["--user-launch", payload] => {
-            let request = || serde_json::from_slice::<Value>(&settings::unbase64(payload)?).map_err(|e| e.to_string());
-            return if admin { 5 } else { exit_code(request().and_then(|request| core("programWorker", json!({ "request": request })))) };
-        }
         ["--wallpaper"] => return if admin && !testing() { 5 } else { wallpaper::run() },
         _ => {}
     }
@@ -123,13 +120,13 @@ fn exit_code(result: Res<Value>) -> i32 {
 
 /// Parts of the program answer and its files are in place. The logic is checked by `cargo test`.
 fn selftest() -> Res<String> {
-    for file in ["index.html", "programs.css", "studio.css", "programs.js", "studio.js", "disks.js", "tools.js", "tweaks.js", "look.js", "wallpaper.js", "wallpaper.html", "gpu.js", "limits.js", "ram.js", "overlay.js", "processes.js", "icon.png", "scenes/0.png", "weather/landscapes.png", "weather/banks.png",
+    for file in ["index.html", "studio.css", "studio.js", "disks.js", "tools.js", "tweaks.js", "look.js", "wallpaper.js", "wallpaper.html", "gpu.js", "limits.js", "ram.js", "overlay.js", "processes.js", "net.js", "icon.png", "scenes/0.png", "weather/landscapes.png", "weather/banks.png",
         "weather/winter.png"] {
         if !folder().join("wwwroot").join(file).is_file() {
             return Err(format!("selftest: нет файла wwwroot/{file}"));
         }
     }
-    for (op, m) in [("appList", json!({})), ("startupList", json!({ "folders": startup_folders() })), ("tweakRows", json!({})), ("programTopology", json!({}))] {
+    for (op, m) in [("appList", json!({})), ("startupList", json!({ "folders": startup_folders() })), ("tweakRows", json!({}))] {
         if core(op, m).map_err(|e| format!("selftest: {op}: {e}"))?.as_array().is_none() {
             return Err(format!("selftest: {op}: нет ответа"));
         }
