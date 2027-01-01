@@ -8,11 +8,14 @@ use std::path::Path;
 const GROUPS: [(&str, &str, usize); 5] = [("a", "Технологии", 82), ("b", "Прибор", 25), ("c", "Неон", 72), ("d", "Космос и природа", 55), ("e", "Светлая", 54)];
 const AT_ONCE: usize = 12;
 
-/// The films of a group, or of all, from the number `from`. They are on this PC only after `save`.
-pub fn list(group: &str, from: usize, (width, height): (u64, u64)) -> (Vec<Film>, Option<String>) {
-    let all: Vec<_> = GROUPS.iter().filter(|(letter, ..)| group.is_empty() || group == *letter)
-        .flat_map(|(letter, name, count)| (1..=*count).map(move |i| (format!("{letter}{i:03}"), format!("{name} {i}")))).collect();
-    let films = all.iter().skip(from).take(AT_ONCE).map(|(id, title)| Film {
+/// The films of the groups (their letters: "ac"), or of all, from the number `from`. Several groups take turns. They are on this PC only after `save`.
+pub fn list(groups: &str, from: usize, (width, height): (u64, u64)) -> (Vec<Film>, Option<String>) {
+    let mut all: Vec<_> = GROUPS.iter().filter(|(letter, ..)| groups.is_empty() || groups.contains(letter))
+        .flat_map(|(letter, name, count)| (1..=*count).map(move |i| (i, format!("{letter}{i:03}"), format!("{name} {i}")))).collect();
+    if groups.len() > 1 {
+        all.sort_by_key(|(i, ..)| *i);
+    }
+    let films = all.iter().skip(from).take(AT_ONCE).map(|(_, id, title)| Film {
         page: format!("theme-{id}"), title: title.clone(), picture: String::new(), preview: format!("https://lcd.local/themes/{width}x{height}/{id}.mp4"),
     }).collect();
     let next = from + AT_ONCE;
@@ -48,6 +51,8 @@ mod tests {
         let (last, next) = list("b", 24, (480, 480));
         assert_eq!((last.len(), last[0].title.as_str(), last[0].preview.as_str(), next), (1, "Прибор 25", "https://lcd.local/themes/480x480/b025.mp4", None));
         assert_eq!(list("zz", 0, (320, 240)), (vec![], None));
+        let (both, next) = list("cb", 48, (320, 240));
+        assert_eq!((both[0].page.as_str(), both[1].page.as_str(), both[2].page.as_str(), both[3].page.as_str(), next.as_deref()), ("theme-b025", "theme-c025", "theme-c026", "theme-c027", Some("60")));
     }
 
     /// cargo test --lib themes -- --ignored

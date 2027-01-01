@@ -51,26 +51,31 @@ window.films=(()=>{
   function catalog({note:words1,rights,look,free=()=>true,hint,screen,press}){
     const box=node("div","","card entries lookMod films");
     // What was found so far, the page after it and the request that is waited for.
-    let films=[],next=null,mine=0,searching=false,adding=false,problem="",asked=false,kind="",source="motion";
+    let films=[],next=null,mine=0,searching=false,adding=false,problem="",asked=false,source="motion";
+    const chosen=new Set(); // the sections that are shown, none: all of them
     function find(more){
       searching=true;adding=!!more;problem="";mine=++request;if(!more)failed.clear();
-      const first=source!=="motion"?{}:kind?{path:"/tag:"+kind+"/"}:{words:words.value};
-      post({type:"wallFind",request:mine,source,kind,width:S.lcd?.width,height:S.lcd?.height,...more??first});render();
+      const first=source!=="motion"?{}:chosen.size?{path:[...chosen].map(id=>"/tag:"+id+"/").join(" ")}:{words:words.value};
+      post({type:"wallFind",request:mine,source,kind:[...chosen].join(""),width:S.lcd?.width,height:S.lcd?.height,...more??first});render();
     }
-    // One section, or all of them. What is shown is not hidden, and the other way round.
-    function show(id){kind=id;words.value="";if(hidden.has(id))hide(id,false);find()}
+    // A press adds a section or takes it away, "" takes all away. What is shown is not hidden, and the other way round.
+    function show(id){
+      if(!id)chosen.clear();
+      else if(!chosen.delete(id)){chosen.add(id);if(hidden.has(id))hide(id,false)}
+      words.value="";find();
+    }
     function from(id){source=id;films=[];next=null;tiles.clear();found.replaceChildren();credit();show("")}
     const row=cls=>node("div","","filmKinds"+cls),origin=row(""),kinds=row(""),hiding=row(" filmHide"),groups=row(""),told=node("small","","filmTold");
     for(const [box,title,rows] of [[origin,"Источник",SOURCES],[kinds,"Показать",[["","Всё"],...KINDS]],[hiding,"Скрыть",KINDS],[groups,"Показать",THEMES]]){
       box.setAttribute("role","group");box.setAttribute("aria-label",title);box.append(node("span",title));
       for(const [id,text] of rows){
-        const b=button(text,box===origin?()=>from(id):box!==hiding?()=>show(id):()=>{const on=!hidden.has(id);hide(id,on);if(on&&kind===id)show("")},"");
+        const b=button(text,box===origin?()=>from(id):box!==hiding?()=>show(id):()=>{const on=!hidden.has(id);hide(id,on);if(on&&chosen.has(id))show(id)},"");
         b.type="button";b.dataset.kind=id;box.append(b);
       }
     }
     // Built once: the search field keeps its text and the cursor.
     const words=node("input","","inp"),search=node("form","","studioLine wallAdd"),go=button("",null),found=node("div","","lookGrid"),empty=node("p","","diskNote"),further=node("div","","studioLine"),more=button("",()=>find({path:next})),note=node("small");
-    const site=(name,url)=>button(name+" ↗",()=>window.open(url,"_blank","noopener,popup,width=1200,height=850"),"lookLink");
+    const site=(name,url)=>button(name+" ↗",()=>window.open(url,"_blank","noopener"),"lookLink");
     function credit(){
       note.replaceChildren(...source==="motion"?[words1,site("motionbgs.com","https://motionbgs.com/"),node("span",rights)]:
         ["Анимации Thermalright, уже в размере вашего экрана. Приходят с сервера производителя без шифрования: по-другому он не умеет."]);
@@ -80,15 +85,17 @@ window.films=(()=>{
       credit();
       text.append(node("b","Каталог"),note);head.append(text);
       words.type="search";words.placeholder="Что искать: rain, space, cat";words.setAttribute("aria-label","Поиск по каталогу, на английском");
-      search.onsubmit=event=>{event.preventDefault();kind="";find()};search.append(words,go);
+      search.onsubmit=event=>{event.preventDefault();chosen.clear();find()};search.append(words,go);
       further.append(more);told.setAttribute("role","status");box.append(head,origin,search,kinds,hiding,groups,told,found,empty,further);
     }
     // A tile stays the same element for as long as its film is in view: rebuilt ones made the page jump.
     const tiles=new Map();
     function render(){
       const motion=source==="motion",sift=motion&&!!hidden.size;search.hidden=kinds.hidden=hiding.hidden=!motion;groups.hidden=motion;origin.hidden=!screen;
-      const unknown=sift?films.filter(film=>!tags.has(film.page)):[],ask=unknown.map(film=>film.page).filter(page=>!asking.has(page)&&!failed.has(page));
-      if(ask.length&&asked){for(const page of ask)asking.add(page);post({type:"wallTags",pages:ask})}
+      const unknown=sift?films.filter(film=>!tags.has(film.page)):[],ask=unknown.map(film=>film.page).filter(page=>!failed.has(page)).slice(0,60);
+      if(ask.length&&asked&&!asking.size){ // the rest after the answer: several sections are hundreds of films
+        for(const page of ask)asking.add(page);post({type:"wallTags",pages:ask});
+      }
       let out=0;
       for(const film of films){
         let b=tiles.get(film.page);
@@ -101,11 +108,11 @@ window.films=(()=>{
       }
       go.disabled=more.disabled=searching;
       for(const b of origin.querySelectorAll("button")){const on=b.dataset.kind===source;b.classList.toggle("on",on);b.setAttribute("aria-pressed",String(on))}
-      for(const b of [...kinds.querySelectorAll("button"),...groups.querySelectorAll("button")]){const on=b.dataset.kind===kind&&!words.value;b.classList.toggle("on",on);b.setAttribute("aria-pressed",String(on));wait(b,on&&searching&&!adding)}
+      for(const b of [...kinds.querySelectorAll("button"),...groups.querySelectorAll("button")]){const id=b.dataset.kind,on=id?chosen.has(id):!chosen.size&&!words.value;b.classList.toggle("on",on);b.setAttribute("aria-pressed",String(on));wait(b,on&&searching&&!adding)}
       for(const b of hiding.querySelectorAll("button")){const on=hidden.has(b.dataset.kind);b.classList.toggle("on",on);b.setAttribute("aria-pressed",String(on))}
-      const checked=unknown.filter(film=>asking.has(film.page)).length,lost=unknown.length-checked;
+      const lost=unknown.filter(film=>failed.has(film.page)).length,checked=unknown.length-lost;
       told.hidden=!out;wait(told,!!checked,checked?"Проверяю, что на роликах: "+checked+"…":"Скрыто: "+(out-lost)+(lost?", не удалось проверить: "+lost:""));
-      wait(go,searching&&!adding&&!kind,searching&&!adding&&!kind?"Ищу…":"Найти");
+      wait(go,searching&&!adding&&!chosen.size,searching&&!adding&&!chosen.size?"Ищу…":"Найти");
       wait(more,searching&&adding,searching&&adding?"Загружаю…":"Показать ещё");
       further.hidden=!next;
       empty.textContent=problem||(films.length?out===films.length&&!checked?"Всё найденное скрыто."+(next?" Нажмите «Показать ещё» или уберите часть фильтров.":" Уберите часть фильтров."):"":searching?"Загружаю каталог…":"Ничего не нашлось. Сайт понимает запросы на английском.");

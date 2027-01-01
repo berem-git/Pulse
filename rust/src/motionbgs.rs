@@ -29,6 +29,20 @@ pub fn list(path: &str) -> Res<(Vec<Film>, Option<String>)> {
     Ok(parse(&page(path)?))
 }
 
+/// One list of several pages: a film of each in turn, every film once. The pages after them have a space between their paths.
+pub fn mix(pages: Vec<(Vec<Film>, Option<String>)>) -> (Vec<Film>, Option<String>) {
+    let mut films: Vec<Film> = vec![];
+    for i in 0..pages.iter().map(|(films, _)| films.len()).max().unwrap_or(0) {
+        for film in pages.iter().filter_map(|(films, _)| films.get(i)) {
+            if !films.iter().any(|known| known.page == film.page) {
+                films.push(film.clone());
+            }
+        }
+    }
+    let next: Vec<_> = pages.into_iter().filter_map(|(_, next)| next).collect();
+    (films, (!next.is_empty()).then(|| next.join(" ")))
+}
+
 /// The page comes from the window of Pulse: nothing but a path on this site.
 fn address(path: &str) -> Res<String> {
     if path.starts_with('/') && path.bytes().all(|c| c.is_ascii_graphic()) { Ok(format!("{SITE}{path}")) } else { Err("Неизвестный адрес каталога.".into()) }
@@ -164,6 +178,15 @@ mod tests {
         assert_eq!(parse(&format!("{PAGE}<a href=/tag:rain/1/>1</a><a href=/tag:rain/2/ rel=next>2</a>")).1.as_deref(), Some("/tag:rain/2/"));
         assert_eq!(parse("<p>nothing").0, []);
         assert_eq!((first(" "), first("ночь & rain")), ("/".into(), "/search?q=%D0%BD%D0%BE%D1%87%D1%8C%20%26%20rain".into()));
+    }
+
+    #[test]
+    fn several_sections_in_one_list() {
+        let page = |names: &str, next: Option<&str>| (names.chars().map(|name| Film { page: name.into(), title: String::new(), picture: String::new(), preview: String::new() }).collect(), next.map(String::from));
+        let mixed = |pages| { let (films, next) = mix(pages); (films.into_iter().map(|film| film.page).collect::<String>(), next) };
+        assert_eq!(mixed(vec![page("abcd", Some("/tag:cat/2/")), page("xb", None), page("y", Some("/tag:dog/2/"))]), ("axybcd".into(), Some("/tag:cat/2/ /tag:dog/2/".into())));
+        assert_eq!(mixed(vec![page("ab", None)]), ("ab".into(), None));
+        assert_eq!(mixed(vec![]), (String::new(), None));
     }
 
     #[test]

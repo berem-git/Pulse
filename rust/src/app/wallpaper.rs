@@ -9,8 +9,10 @@ use crate::programs::on_com_thread;
 use crate::removal::{recycle, same};
 use crate::shared::{Moment, Res, loading_text};
 use crate::themes;
-use crate::wallpaper::{self, AGAIN, CHANGED, CLASS, FAILED, FILES, Item, PAUSED, STATUS, Settings, is_address, kind};
+use crate::wallpaper::{self, AGAIN, CHANGED, CLASS, Change, FAILED, FILES, Item, Look, PAUSED, STATUS, Settings, kind};
+use serde::{Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -198,6 +200,16 @@ pub fn on_message(a: &mut App, kind: &str, m: &Value) -> Res<()> {
     match kind {
         "wall" => {}
         "wallSet" => change(a, |settings| merge(settings, &m["values"]))?,
+        "wallLook" => {
+            let id = text(m, "id")?.to_string();
+            change(a, |settings| {
+                merge(&mut settings.items.iter_mut().find(|item| item.id == id).ok_or("Этих обоев уже нет в списке.")?.look, &m["values"])?;
+                if settings.change == Change::Round { // what is changed is seen at once, not when its turn comes
+                    settings.current = id;
+                }
+                Ok(())
+            })?;
+        }
         "wallOrder" => change(a, |settings| { arrange(settings, &m["ids"]); Ok(()) })?,
         "wallAdd" => background(|| {
             let picked = ask(|| window::pick(Pick::Open(w!("Обои для рабочего стола"), w!("Видео, картинки и страницы"), FILES))).unwrap_or(Ok(None))?;
@@ -205,15 +217,6 @@ pub fn on_message(a: &mut App, kind: &str, m: &Value) -> Res<()> {
             let name = Path::new(&path).file_stem().unwrap_or_default().to_string_lossy().into_owned();
             add(name, path)
         }),
-        "wallAddress" => {
-            let address = text(m, "address")?.trim();
-            let address = if address.contains("://") { address.to_string() } else { format!("https://{address}") };
-            if !is_address(&address) {
-                return Err("Введите адрес сайта, например https://example.com.".into());
-            }
-            let name = address.split('/').nth(2).unwrap_or(&address).to_string();
-            background(move || add(name, address));
-        }
         "wallRemove" => {
             let id = text(m, "id")?.to_string();
             let source = a.config.wallpaper.items.iter().find(|item| item.id == id).map(|item| item.source.clone());
@@ -237,7 +240,15 @@ pub fn on_message(a: &mut App, kind: &str, m: &Value) -> Res<()> {
                     _ if ours && size.0 == 0 => Err("Экран AIO не найден. Темы подбираются под его размер.".into()),
                     from if ours => Ok(themes::list(&kind, from.parse().unwrap_or(0), size)),
                     "" => motionbgs::list(&motionbgs::first(&words)),
-                    path => motionbgs::list(path),
+                    paths => { // several sections at once: a space between their paths
+                        let (paths, pages) = (paths.split(' ').enumerate().collect::<Vec<_>>(), Mutex::new(BTreeMap::new()));
+                        each(&paths, |(i, path)| {
+                            let page = attempt(|| motionbgs::list(path));
+                            lock(&pages).insert(*i, page);
+                        });
+                        let pages = std::mem::take(&mut *lock(&pages));
+                        pages.into_values().collect::<Res<Vec<_>>>().map(motionbgs::mix)
+                    }
                 });
                 let films = if ours { found.as_ref().map(|(films, _)| films.clone()).unwrap_or_default() } else { vec![] };
                 let answer = match found {
@@ -315,8 +326,9 @@ fn show() {
     };
     thread::spawn(move || {
         let screens: Vec<_> = wallpaper::monitors().into_iter().map(|monitor| monitor.name).collect();
-        let shown: Vec<_> = screens.iter().filter_map(|screen| settings.choice(screen, Moment::now())).map(|item| item.id.clone()).collect();
-        let mut answer = json!({ "type": "wall", "settings": settings, "screens": screens, "shown": shown, "loading": *lock(&LOADING), "status": status() });
+        let now = Moment::now();
+        let shown: Vec<_> = screens.iter().filter_map(|screen| settings.choice(screen, now)).map(|item| item.id.clone()).collect();
+        let mut answer = json!({ "type": "wall", "settings": settings, "screens": screens, "shown": shown, "left": settings.left(now), "loading": *lock(&LOADING), "status": status() });
         // The page tells films, pictures and sites apart by this.
         for item in answer["settings"]["items"].as_array_mut().into_iter().flatten() {
             item["kind"] = json!(kind(item["source"].as_str().unwrap_or_default()));
@@ -343,7 +355,7 @@ fn change(a: &mut App, edit: impl FnOnce(&mut Settings) -> Res<()>) -> Res<()> {
 }
 
 /// The fields the page names take their new values. The list is changed only by the commands for it: `sources` are files of this PC.
-fn merge(settings: &mut Settings, values: &Value) -> Res<()> {
+fn merge<T: Serialize + DeserializeOwned>(settings: &mut T, values: &Value) -> Res<()> {
     let mut all = json!(settings);
     for (name, value) in values.as_object().into_iter().flatten().filter(|(name, _)| *name != "items" && *name != "since") {
         all[name.as_str()] = value.clone();
@@ -358,7 +370,7 @@ fn arrange(settings: &mut Settings, ids: &Value) {
     settings.items.sort_by_key(|item| ids.iter().position(|id| *id == item.id).unwrap_or(ids.len()));
 }
 
-/// Puts new wallpapers into the list and on the desktop. Known ones are only shown.
+/// Puts a file into the list and on the desktop. A known one is only shown.
 fn add(name: String, source: String) -> Res<()> {
     if kind(&source).is_none() {
         return Err("Такие файлы Pulse показывать не умеет.".into());
@@ -366,13 +378,13 @@ fn add(name: String, source: String) -> Res<()> {
     let known = { let source = source.clone(); with(move |a| a.config.wallpaper.items.iter().find(|item| same(&item.source, &source)).map(|item| item.id.clone())).flatten() };
     let id = known.unwrap_or_else(|| new_id('w'));
     let picture = library().join(format!("{id}.png"));
-    if !is_address(&source) && !picture.is_file() && let Ok(png) = thumbnail(&source) {
+    if !picture.is_file() && let Ok(png) = thumbnail(&source) {
         let _ = fs::write(picture, png); // without it the tile has no picture, that is all
     }
     with(move |a| {
         let added = change(a, |settings| {
             if !settings.items.iter().any(|item| item.id == id) {
-                settings.items.push(Item { id: id.clone(), name, source });
+                settings.items.push(Item { id: id.clone(), name, source, look: Look::default() });
             }
             (settings.current, settings.on) = (id, true);
             Ok(())
@@ -457,15 +469,18 @@ mod tests {
 
     #[test]
     fn the_page_changes_only_what_it_may() {
-        let mut settings = Settings { items: vec![Item { id: "a".into(), name: "a".into(), source: "a.mp4".into() }], since: 5, ..Default::default() };
-        merge(&mut settings, &json!({ "volume": 30, "fit": "contain", "items": [], "since": 9, "screens": { "1": "a" } })).unwrap();
-        assert_eq!((settings.volume, settings.items.len(), settings.since, settings.screens.len()), (30, 1, 5, 1));
-        assert!(merge(&mut settings, &json!({ "fit": "url(x)" })).is_err() && settings.volume == 30);
+        let mut settings = Settings { items: vec![Item { id: "a".into(), name: "a".into(), source: "a.mp4".into(), look: Look::default() }], since: 5, ..Default::default() };
+        merge(&mut settings, &json!({ "volume": 30, "items": [], "since": 9, "screens": { "1": "a" } })).unwrap();
+        assert_eq!((settings.volume, settings.items.len(), settings.since, settings.screens.len()), (Some(30), 1, 5, 1));
+        let look = &mut settings.items[0].look;
+        merge(look, &json!({ "speed": 140, "fit": "contain", "source": "b.mp4" })).unwrap();
+        assert_eq!(json!(look), json!({ "volume": 0, "speed": 140, "brightness": 100, "fit": "contain", "seconds": 60 }));
+        assert!(merge(look, &json!({ "fit": "url(x)" })).is_err() && look.speed == 140);
     }
 
     #[test]
     fn the_list_takes_the_order_of_the_page() {
-        let item = |id: &str| Item { id: id.into(), name: id.into(), source: format!("{id}.mp4") };
+        let item = |id: &str| Item { id: id.into(), name: id.into(), source: format!("{id}.mp4"), look: Look::default() };
         let mut settings = Settings { items: ["a", "b", "c", "d"].map(item).into(), ..Default::default() };
         let mut order = |ids: Value| {
             arrange(&mut settings, &ids);

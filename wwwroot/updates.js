@@ -59,7 +59,7 @@
     if(part.releases.length>SHORT)line.append(button(all.has(part.name)?"Свернуть":"Показать все версии ("+part.releases.length+")",()=>{
       all.has(part.name)?all.delete(part.name):all.add(part.name);render();
     }));
-    if(part.page)line.append(button("Открыть сайт производителя",()=>window.open(part.page,"_blank","noopener,popup,width=1200,height=850")));
+    if(part.page)line.append(button("Открыть сайт производителя",()=>window.open(part.page,"_blank","noopener")));
     if(line.childElementCount)box.append(line);
     return box;
   }
@@ -71,7 +71,7 @@
       const fresh=state.parts.some(part=>shown(part,b.dataset.view)&&outdated(part));
       b.classList.toggle("fresh",fresh);b.title=fresh?"Есть новая версия":"";
     }
-    $("#updateFolder").textContent=state.folder||"не выбрана, файлы с сайтов попадут в «Загрузки» Windows";
+    $("#updateFolder").textContent=state.folder||"не выбрана, Pulse спросит при первом скачивании";
     $("#updatePick").textContent=state.folder?"Изменить…":"Выбрать папку…";
     $("#updateOpen").hidden=!state.folder;
     $("#updateCheck").disabled=state.checking;wait($("#updateCheck"),!!state.checking);
@@ -88,7 +88,7 @@
   const offer=$("#releaseCard");
   $("#releaseCheck").onclick=()=>{asked=true;post({type:"updateSelfCheck"})};
   $("#releaseInstall").onclick=offer.querySelector(".primary").onclick=()=>post({type:"updateSelf"});
-  $("#releasePage").onclick=offer.querySelector(".link").onclick=()=>window.open(page,"_blank","noopener,popup,width=1200,height=850");
+  $("#releasePage").onclick=offer.querySelector(".link").onclick=()=>window.open(page,"_blank","noopener");
   // The notes of a release: a block for every heading in bold, with its paragraphs and lists. Text only, whatever GitHub sends.
   function news(text){
     const blocks=[];

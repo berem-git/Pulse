@@ -60,7 +60,7 @@
     const head=node("div","","toolRow"),text=node("div"),toggle=node("button","","switch");
     text.append(node("b",mod.title),node("small",mod.hint));
     const about=node("small","Мод Windhawk, автор "+mod.author+". ");
-    about.append(button("Подробнее ↗",()=>window.open("https://windhawk.net/mods/"+mod.id,"_blank","noopener,popup,width=1200,height=850"),"lookLink"));
+    about.append(button("Подробнее ↗",()=>window.open("https://windhawk.net/mods/"+mod.id,"_blank","noopener"),"lookLink"));
     text.append(about);
     toggle.setAttribute("role","switch");toggle.setAttribute("aria-checked",String(on));toggle.setAttribute("aria-label",mod.title);
     toggle.classList.toggle("on",on);

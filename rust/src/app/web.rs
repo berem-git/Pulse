@@ -1,7 +1,9 @@
 //! The page of wwwroot in WebView2. Loaded only while the window is open: in the tray it is unloaded (~400 MB of browser processes).
 use super::folder;
+use super::tools::background;
 use super::window::{WEB, app, attempt, handle, lock, message, post, visible};
 use crate::processes::page_window;
+use crate::programs::on_com_thread;
 use crate::shared::{Res, ticks};
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -10,13 +12,15 @@ use std::sync::{Mutex, Once};
 use std::thread::{self, ThreadId};
 use std::time::Duration;
 use webview2_com::Microsoft::Web::WebView2::Win32::*;
-use webview2_com::{CreateCoreWebView2ControllerCompletedHandler, CreateCoreWebView2EnvironmentCompletedHandler, ProcessFailedEventHandler,
+use webview2_com::{CreateCoreWebView2ControllerCompletedHandler, CreateCoreWebView2EnvironmentCompletedHandler, NewWindowRequestedEventHandler, ProcessFailedEventHandler,
     WebMessageReceivedEventHandler, take_pwstr};
 use windows::Win32::Foundation::{LPARAM, RECT, WPARAM};
+use windows::Win32::System::Com::{CLSCTX_LOCAL_SERVER, CoAllowSetForegroundWindow, CoCreateInstance, IDispatch, IServiceProvider};
 use windows::Win32::System::Threading::{OpenProcess, PROCESS_TERMINATE, TerminateProcess};
+use windows::Win32::UI::Shell::{IShellBrowser, IShellDispatch2, IShellFolderViewDual, IShellWindows, SID_STopLevelBrowser, SVGIO_BACKGROUND, SWC_DESKTOP, SWFO_NEEDDISPATCH, ShellWindows};
 use windows::Win32::UI::WindowsAndMessaging::{GetClientRect, GetForegroundWindow, GetWindowThreadProcessId, KillTimer, MB_OK, SMTO_NORMAL,
     SendMessageTimeoutW, SetTimer, WM_NULL};
-use windows::core::{HSTRING, Interface, Owned, PCWSTR, PWSTR, w};
+use windows::core::{BSTR, HSTRING, Interface, Owned, PCWSTR, PWSTR, VARIANT, w};
 
 const PAGE: &str = "https://app.local/index.html";
 
@@ -209,7 +213,18 @@ fn start(number: u32, controller: ICoreWebView2Controller) -> windows::core::Res
             }
             Ok(())
         })), &mut token)?;
-        app(|a| a.config.updates_folder.as_deref().map(download_folder));
+        view.add_NewWindowRequested(&NewWindowRequestedEventHandler::create(Box::new(|_, event| {
+            if let Some(event) = event {
+                let mut address = PWSTR::null();
+                event.SetHandled(true)?; // never a window of Pulse
+                event.Uri(&mut address)?;
+                let address = take_pwstr(address);
+                if address.starts_with("https://") {
+                    background(move || browse(&address));
+                }
+            }
+            Ok(())
+        })), &mut token)?;
         view.Navigate(&HSTRING::from(PAGE))?;
     }
     if unsafe { GetForegroundWindow() } == handle() {
@@ -218,12 +233,19 @@ fn start(number: u32, controller: ICoreWebView2Controller) -> windows::core::Res
     Ok(())
 }
 
-/// Where files go that the user downloads on the site of a maker, opened from the page.
-pub fn download_folder(path: &str) {
-    if let Some((_, view)) = parts() {
-        let set = || unsafe { view.cast::<ICoreWebView2_13>()?.Profile()?.SetDefaultDownloadFolderPath(&HSTRING::from(path)) };
-        let _: windows::core::Result<()> = set(); // the Downloads folder of Windows then
-    }
+/// A link in the default browser. Explorer opens it, through its desktop: a browser started from here would run as administrator.
+fn browse(address: &str) -> Res<()> {
+    let open = || unsafe {
+        let (desktop, none, mut window) = (VARIANT::from(0), VARIANT::default(), 0);
+        let windows: IShellWindows = CoCreateInstance(&ShellWindows, None, CLSCTX_LOCAL_SERVER)?;
+        let desktop = windows.FindWindowSW(&desktop, &none, SWC_DESKTOP, &mut window, SWFO_NEEDDISPATCH)?;
+        let browser: IShellBrowser = desktop.cast::<IServiceProvider>()?.QueryService(&SID_STopLevelBrowser)?;
+        let view: IDispatch = browser.QueryActiveShellView()?.GetItemObject(SVGIO_BACKGROUND)?;
+        let shell: IShellDispatch2 = view.cast::<IShellFolderViewDual>()?.Application()?.cast()?;
+        let _ = CoAllowSetForegroundWindow(&shell, None); // the browser comes to the front
+        shell.ShellExecute(&BSTR::from(address), &none, &none, &none, &none)
+    };
+    on_com_thread(|| open().map_err(|e: windows::core::Error| format!("Браузер не открылся: {}", e.message())))?
 }
 
 pub fn resize() {
@@ -284,5 +306,15 @@ pub fn revive() {
     } else if visible() {
         app(|a| { a.notice.get_or_insert("Интерфейс перезапущен после сбоя WebView2".into()); });
         load();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    /// cargo test --lib a_link_opens -- --ignored
+    #[test]
+    #[ignore = "opens a page in the default browser"]
+    fn a_link_opens() {
+        super::browse("https://motionbgs.com/search?q=rain&x=1").unwrap();
     }
 }

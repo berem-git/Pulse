@@ -1,9 +1,9 @@
 // «Персонализация» → «Живые обои». Its box is shown by look.js, whose helpers it uses.
 (()=>{
   const {node,button,range}=window.look,KINDS={Film:"Видео",Picture:"Картинка",Page:"Сайт"};
-  const box=node("div"),library=node("div","","card entries lookMod"),options=node("div","","card entries lookMod");
+  const box=node("div"),library=node("div","","card entries lookMod"),looks=node("div","","card entries lookMod"),options=node("div","","card entries lookMod");
   box.id="wall";
-  let state,again,turn;
+  let state,again,turn,picked; // `picked`: the item whose settings are shown
   const set=values=>{post({type:"wallSet",values});refresh()};
   // The process of the wallpapers needs a moment before it can tell how it does.
   function refresh(){clearTimeout(again);again=setTimeout(()=>post({type:"wall"}),2500)}
@@ -48,53 +48,67 @@
     };
     return grip;
   }
-  // What is on the desktop now. By the clock only this changes: the tiles stay, one may be held and an address half typed.
+  function pick(id){picked=id;renderLook();mark()}
+  // What is on the desktop now. By the clock only this changes: the tiles stay, one may be held.
   function mark(){
-    const s=state.settings,every=s.seconds*1000;
+    const s=state.settings;
     for(const cell of library.querySelectorAll(".wallItem")){
       const tile=cell.querySelector(".lookTile"),on=s.on&&state.shown.includes(cell.dataset.id);
       tile.classList.toggle("on",on);tile.setAttribute("aria-pressed",String(on));
+      const gear=cell.querySelector(".wallGear"),open=cell.dataset.id===picked;
+      gear?.classList.toggle("on",open);gear?.setAttribute("aria-pressed",String(open));
     }
     clearTimeout(turn);
-    if(s.on&&s.change==="round")turn=setTimeout(()=>box.offsetParent&&post({type:"wall"}),every-(Date.now()-s.since)%every+700); // the process looks at the clock twice a second
+    if(s.on&&state.left!=null)turn=setTimeout(()=>box.offsetParent&&post({type:"wall"}),state.left+700); // the process looks at the clock twice a second
   }
   function renderLibrary(){
-    const s=state.settings,head=node("div","","toolRow"),text=node("div"),toggle=node("button","","switch"),grid=node("div","","lookGrid"),add=node("form","","studioLine wallAdd"),address=node("input","","inp");
-    const status=state.status.error||(!s.on?"Видео, картинка или сайт вместо неподвижного фона. Обычные обои Windows остаются на месте и видны, когда живые выключены.":
+    const s=state.settings,head=node("div","","toolRow"),text=node("div"),toggle=node("button","","switch"),grid=node("div","","lookGrid"),file=button("Добавить свои…",()=>post({type:"wallAdd"}));
+    const status=state.status.error||(!s.on?"Видео или анимированная картинка вместо неподвижного фона. Обычные обои Windows остаются на месте и видны, когда живые выключены.":
       state.status.paused?"Сейчас на паузе: стол закрыт окном.":"Замирают, когда стол закрыт игрой или развёрнутым окном, при блокировке и экономии заряда.");
     text.append(node("b","Живые обои"),node("small",status,state.status.error?"wallError":""));
     toggle.type="button";toggle.classList.toggle("on",s.on);toggle.disabled=!s.items.length;
     toggle.setAttribute("role","switch");toggle.setAttribute("aria-checked",String(s.on));toggle.setAttribute("aria-label","Живые обои");
     toggle.onclick=()=>set({on:!s.on});
-    head.append(text,toggle);
+    file.type="button";head.append(text,file,toggle);
     for(const item of s.items){
       const cell=node("div","","wallItem"),remove=button("×",()=>{post({type:"wallRemove",id:item.id});refresh()},"wallRemove");
       remove.title="Убрать из списка"+(item.own?", видео — в корзину":item.kind==="Page"?"":", файл останется");remove.setAttribute("aria-label","Убрать «"+item.name+"»");
       cell.dataset.id=item.id;
-      cell.append(films.tile(item.name,item.picture&&"https://wall.local/"+item.id+".png",false,()=>set({current:item.id,on:true}),KINDS[item.kind]),remove);
-      if(s.items.length>1)cell.append(gripOf(item,cell,grid));
+      cell.append(films.tile(item.name,item.picture&&"https://wall.local/"+item.id+".png",false,()=>{pick(item.id);set({current:item.id,on:true})},KINDS[item.kind]),remove);
+      if(s.items.length>1){
+        const gear=button("⚙\uFE0E",()=>{pick(item.id);looks.scrollIntoView({block:"nearest"})},"wallGear");
+        gear.title="Настройки этих обоев";gear.setAttribute("aria-label","Настройки «"+item.name+"»");
+        cell.append(gear,gripOf(item,cell,grid));
+      }
       grid.append(cell);
     }
     const held=document.activeElement.matches(".wallItem .grip")&&document.activeElement.parentNode.dataset.id;
-    address.placeholder="Адрес сайта";address.setAttribute("aria-label","Адрес сайта");address.value=library.querySelector(".wallAdd input")?.value??"";
-    const site=button("Добавить сайт",null);site.type="submit";
-    const file=button("Добавить файл…",()=>post({type:"wallAdd"}),"primary");file.type="button";
-    add.onsubmit=event=>{event.preventDefault();if(address.value.trim()){post({type:"wallAddress",address:address.value});address.value="";refresh()}};
-    add.append(file,address,site);
-    library.replaceChildren(head,s.items.length?grid:node("p","Список пуст. Выберите обои в каталоге ниже или добавьте своё видео.","diskNote"),add);
+    library.replaceChildren(head,s.items.length?grid:node("p","Список пуст. Выберите обои в каталоге ниже или добавьте свои.","diskNote"));
     if(held)[...grid.children].find(cell=>cell.dataset.id===held)?.querySelector(".grip")?.focus();
     mark();
+  }
+  // What the picked item has of its own.
+  function renderLook(){
+    const s=state.settings,item=s.items.find(item=>item.id===picked);
+    looks.hidden=!item;looks.dataset.id=picked;
+    if(!item)return;
+    const look=item.look,tune=key=>value=>{look[key]=value;post({type:"wallLook",id:item.id,values:{[key]:value}});refresh()},rows={};
+    if(item.kind!=="Picture")rows.volume=range({title:"Громкость, %",min:0,max:100},look.volume,tune("volume"));
+    if(item.kind==="Film")rows.speed=range({title:"Скорость видео, %",min:25,max:200},look.speed,tune("speed"));
+    rows.brightness=range({title:"Яркость, %",min:20,max:100},look.brightness,tune("brightness"));
+    if(item.kind!=="Page")rows.fit=choose("Если форма экрана другая",[["cover","Заполнить экран, лишнее обрезать"],["contain","Показать целиком с чёрными полями"],["fill","Растянуть"]],look.fit,tune("fit"));
+    // More than ten minutes only where it was chosen in 2.16.0 or before.
+    if(s.change==="round")rows.seconds=range({title:"Сколько показывать",min:10,max:Math.max(600,look.seconds),step:10,text:period},look.seconds,tune("seconds"));
+    const head=node("div","","toolRow"),text=node("div"),many=s.items.length>1;
+    text.append(node("b","Настройки «"+item.name+"»"),node("small",many?"Только для этих обоев. Чтобы настроить другие, нажмите ⚙\uFE0E на их плитке.":"У каждых обоев они свои."));head.append(text);
+    // Only what is in view: a picture has no volume to give.
+    if(many)head.append(button("Так же для всех",()=>{set(Object.fromEntries(Object.keys(rows).map(key=>[key,look[key]])));toast("Эти настройки теперь у всех обоев")}));
+    looks.replaceChildren(head,...Object.values(rows));
   }
   function renderOptions(){
     const s=state.settings,items=s.items.map(item=>[item.id,item.name]),rows=[];
     options.hidden=!items.length;
-    rows.push(range({title:"Громкость, %",min:0,max:100},s.volume,volume=>set({volume})),
-      range({title:"Скорость видео, %",min:25,max:200},s.speed,speed=>set({speed})),
-      range({title:"Яркость, %",min:20,max:100},s.brightness,brightness=>set({brightness})),
-      choose("Если форма экрана другая",[["cover","Заполнить экран, лишнее обрезать"],["contain","Показать целиком с чёрными полями"],["fill","Растянуть"]],s.fit,fit=>set({fit})),
-      choose("Смена обоев",[["off","Не менять"],["round","По времени, весь список по кругу"],["night","Днём одни, ночью другие"]],s.change,change=>set({change})));
-    // More than ten minutes only where it was chosen in 2.16.0 or before.
-    if(s.change==="round")rows.push(range({title:"Менять каждые",min:10,max:Math.max(600,s.seconds),step:10,text:period},s.seconds,seconds=>set({seconds})));
+    rows.push(choose("Смена обоев",[["off","Не менять"],["round","По времени, весь список по кругу"],["night","Днём одни, ночью другие"]],s.change,change=>set({change})));
     if(s.change==="night")rows.push(choose("Днём",items,s.current,current=>set({current})),choose("Ночью",items,s.night,night=>set({night})),
       time("Ночь начинается",s.dusk,dusk=>set({dusk})),time("Ночь кончается",s.dawn,dawn=>set({dawn})));
     if(state.screens.length>1)state.screens.forEach((screen,i)=>rows.push(choose("Монитор "+(i+1),[["","Как у всех"],...items],s.screens[screen]??"",id=>{
@@ -109,26 +123,33 @@
     rights:". Права на видео принадлежат авторам, скачанное хранится в папке Pulse.",
     look(film){const item=own(film);return {on:!!item&&state.settings.on&&state.shown.includes(item.id),act:item?"Включить":"Установить",text:item?"Уже в списке":"Посмотреть"}},
     hint:"Для просмотра качество снижено, установится 4K.",
-    press(film){const item=own(film);item?set({current:item.id,on:true}):films.load(film,false)}
+    press(film){const item=own(film);if(!item)return films.load(film,false);pick(item.id);set({current:item.id,on:true})}
   });
-  box.append(library,options,catalog.box);
+  box.append(library,looks,options,catalog.box);
   window.wallpaper={box,open(){post({type:"wall"});catalog.open()}};
   window.chrome?.webview?.addEventListener("message",({data:m})=>{
     if(m.type==="wall"&&!library.querySelector(".moved")){ // a tile that is let go asks again
-      const facts=m=>JSON.stringify({...m,shown:0}),same=state&&facts(state)===facts(m);
+      const facts=m=>JSON.stringify({...m,shown:0,left:0}),same=state&&facts(state)===facts(m),items=m.settings.items;
+      const added=state&&items.find(item=>!state.settings.items.some(old=>old.id===item.id));
       state=m;
+      if(added||!items.some(item=>item.id===picked))picked=added?.id??m.shown[0]??items[0]?.id;
+      // A slider or a list in use would lose its place.
+      const used=box=>box.contains(document.activeElement)&&document.activeElement.tagName!=="SELECT";
       if(m.settings.on)$("#lookReset").disabled=false;
       if(same)mark();
-      // A slider or a list in use would lose its place.
-      else if(!options.contains(document.activeElement)||document.activeElement.tagName==="SELECT")renderOptions();
-      if(!same)renderLibrary();
+      else{
+        if(!used(options))renderOptions();
+        if(looks.dataset.id!==picked||!used(looks))renderLook();
+        renderLibrary();
+      }
       catalog.render();
     }
   });
   // A plain browser: an example.
   if(!window.chrome?.webview){
-    state={settings:{on:true,items:[{id:"a",name:"Rainy Forest",source:"D:\\Pulse\\wallpapers\\rainy-forest.mp4",kind:"Film"},{id:"b",name:"Котик",source:"D:\\cat.gif",kind:"Picture"},{id:"c",name:"example.com",source:"https://example.com",kind:"Page"}],
-      current:"a",screens:{},change:"round",seconds:90,since:Date.now(),night:"b",dusk:1260,dawn:420,volume:0,speed:100,brightness:80,fit:"cover"},screens:["1","2"],shown:["a"],status:{error:"",paused:false}};
-    renderLibrary();renderOptions();
+    const look=(speed,seconds)=>({volume:0,speed,brightness:80,fit:"cover",seconds});
+    state={settings:{on:true,items:[{id:"a",name:"Rainy Forest",source:"D:\\Pulse\\wallpapers\\rainy-forest.mp4",kind:"Film",look:look(140,90)},{id:"b",name:"Котик",source:"D:\\cat.gif",kind:"Picture",look:look(100,10)},{id:"c",name:"example.com",source:"https://example.com",kind:"Page",look:look(100,60)}],
+      current:"a",screens:{},change:"round",since:Date.now(),night:"b",dusk:1260,dawn:420},screens:["1","2"],shown:["a"],left:90000,status:{error:"",paused:false}};
+    picked="a";renderLibrary();renderLook();renderOptions();
   }
 })();

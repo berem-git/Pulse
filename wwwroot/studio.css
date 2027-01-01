@@ -369,12 +369,13 @@ body.mini {grid-template-columns:72px 1fr}
 #lookBody>.studioLine{margin-bottom:14px}
 .wallItem{position:relative;display:grid}
 .wallItem.moved{opacity:.6}
-.wallRemove,.wallItem .grip{position:absolute;top:8px;right:8px;width:28px;height:28px;border-radius:50%;background:rgba(10,11,18,.75);color:#fff;font-size:16px;line-height:1}
+.wallRemove,.wallGear,.wallItem .grip{position:absolute;top:8px;right:8px;width:28px;height:28px;border-radius:50%;background:rgba(10,11,18,.75);color:#fff;font-size:16px;line-height:1}
 .wallRemove:hover{background:#c0304a}
 .wallItem .grip{right:auto;left:8px;cursor:grab;touch-action:none}
-.wallItem .grip:hover{background:#a64dff}
+.wallGear{right:44px}
+.wallGear.on,.wallGear:hover,.wallItem .grip:hover{background:#a64dff}
 .wallItem.moved .grip{cursor:grabbing}
-.wallRemove:focus-visible,.wallItem .grip:focus-visible{outline:2px solid #c497ff;outline-offset:2px}
+.wallRemove:focus-visible,.wallGear:focus-visible,.wallItem .grip:focus-visible{outline:2px solid #c497ff;outline-offset:2px}
 .wallSign{position:absolute;inset:0;display:grid;place-items:center;color:rgba(255,255,255,.55);font-size:15px;font-style:normal;font-weight:600}
 #wall .lookTile img,.films .lookTile img{object-fit:cover}
 .films .lookTile:disabled{opacity:.55}.lookTile.waiting{border-color:#c497ff}.films .lookTile.waiting,.utility button.waiting:disabled{opacity:1}

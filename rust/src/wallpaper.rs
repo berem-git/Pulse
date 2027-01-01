@@ -9,17 +9,17 @@ use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::Relaxed};
 use webview2_com::Microsoft::Web::WebView2::Win32::*;
 use webview2_com::{CoreWebView2EnvironmentOptions, CreateCoreWebView2ControllerCompletedHandler, CreateCoreWebView2EnvironmentCompletedHandler, DownloadStartingEventHandler,
     NavigationCompletedEventHandler, NewWindowRequestedEventHandler, PermissionRequestedEventHandler, ProcessFailedEventHandler, WebMessageReceivedEventHandler, take_pwstr};
-use windows::Win32::Foundation::{BOOL, COLORREF, E_FAIL, HWND, LPARAM, LRESULT, POINT, RECT, TRUE, WPARAM};
+use windows::Win32::Foundation::{BOOL, COLORREF, E_FAIL, HANDLE, HWND, LPARAM, LRESULT, POINT, RECT, TRUE, WPARAM};
 use windows::Win32::Graphics::Dwm::{DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS, DwmGetWindowAttribute};
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
+use windows::Win32::System::Power::{GetSystemPowerStatus, POWERBROADCAST_SETTING, RegisterPowerSettingNotification, SYSTEM_POWER_STATUS};
 use windows::Win32::System::RemoteDesktop::{NOTIFY_FOR_THIS_SESSION, WTSRegisterSessionNotification};
 use windows::Win32::UI::HiDpi::{DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetThreadDpiAwarenessContext};
 use windows::Win32::UI::Shell::UrlCreateFromPathW;
 use windows::Win32::UI::WindowsAndMessaging::*;
-use windows::core::{Error, HSTRING, Interface, PCWSTR, PWSTR, Result, w};
+use windows::core::{Error, GUID, HSTRING, Interface, PCWSTR, PWSTR, Result, w};
 
 // ---------- what to show ----------
 
@@ -28,6 +28,25 @@ pub struct Item {
     pub id: String,
     pub name: String,
     pub source: String, // a file or the address of a page
+    #[serde(default)]
+    pub look: Look,
+}
+
+/// What every item has of its own.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Look {
+    pub volume: i64, // %, as the two below
+    pub speed: i64,
+    pub brightness: i64,
+    pub fit: Fit,
+    pub seconds: i64, // on the desktop before the next one of `Round`
+}
+
+impl Default for Look {
+    fn default() -> Self {
+        Self { volume: 0, speed: 100, brightness: 100, fit: Fit::Cover, seconds: 60 }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -55,22 +74,28 @@ pub struct Settings {
     pub since: i64, // when `current` was chosen, ms in UTC
     pub screens: BTreeMap<String, String>, // monitors with an item of their own
     pub change: Change,
-    pub seconds: i64, // between two items of `Round`
-    #[serde(skip_serializing)]
-    pub minutes: i64, // the same in the files of 2.16.0 and before, 0: none
     pub night: String,
     pub dusk: i64, // minutes after midnight
     pub dawn: i64,
-    pub volume: i64, // %, as the two below
-    pub speed: i64,
-    pub brightness: i64,
-    pub fit: Fit,
+    // For all the items at once: from the page or a file of 2.17.3 and before. `sane` hands them out.
+    #[serde(skip_serializing)]
+    pub volume: Option<i64>,
+    #[serde(skip_serializing)]
+    pub speed: Option<i64>,
+    #[serde(skip_serializing)]
+    pub brightness: Option<i64>,
+    #[serde(skip_serializing)]
+    pub fit: Option<Fit>,
+    #[serde(skip_serializing)]
+    pub seconds: Option<i64>,
+    #[serde(skip_serializing)]
+    pub minutes: i64, // `seconds` in the files of 2.16.0 and before, 0: none
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { on: false, items: vec![], current: String::new(), since: 0, screens: BTreeMap::new(), change: Change::Off, seconds: 60, minutes: 0, night: String::new(), dusk: 21 * 60, dawn: 7 * 60,
-            volume: 0, speed: 100, brightness: 100, fit: Fit::Cover }
+        Self { on: false, items: vec![], current: String::new(), since: 0, screens: BTreeMap::new(), change: Change::Off, night: String::new(), dusk: 21 * 60, dawn: 7 * 60,
+            volume: None, speed: None, brightness: None, fit: None, seconds: None, minutes: 0 }
     }
 }
 
@@ -84,6 +109,7 @@ pub enum Kind {
 /// The files Pulse offers to open.
 pub const FILES: PCWSTR = w!("*.mp4;*.m4v;*.mov;*.webm;*.mkv;*.gif;*.jpg;*.jpeg;*.png;*.webp;*.avif;*.bmp;*.html;*.htm");
 
+/// Addresses of sites are only in the lists of 2.17.3 and before.
 pub fn kind(source: &str) -> Option<Kind> {
     if is_address(source) {
         return Some(Kind::Page);
@@ -96,7 +122,7 @@ pub fn kind(source: &str) -> Option<Kind> {
     }
 }
 
-pub fn is_address(source: &str) -> bool {
+fn is_address(source: &str) -> bool {
     ["https://", "http://"].iter().any(|scheme| source.strip_prefix(scheme).is_some_and(|rest| !rest.is_empty() && !rest.starts_with('/') && !rest.contains(char::is_whitespace)))
 }
 
@@ -113,19 +139,37 @@ impl Settings {
         }
         self.on &= !self.items.is_empty();
         if self.change == Change::Round && self.minutes > 0 {
-            self.seconds = self.minutes.saturating_mul(60);
+            self.seconds = Some(self.minutes.saturating_mul(60));
         }
-        (self.minutes, self.seconds) = (0, self.seconds.clamp(10, 24 * 60 * 60));
+        self.minutes = 0;
+        let (volume, speed, brightness, fit, seconds) = (self.volume.take(), self.speed.take(), self.brightness.take(), self.fit.take(), self.seconds.take());
+        for Item { look, .. } in &mut self.items {
+            *look = Look {
+                volume: volume.unwrap_or(look.volume).clamp(0, 100),
+                speed: speed.unwrap_or(look.speed).clamp(25, 200),
+                brightness: brightness.unwrap_or(look.brightness).clamp(20, 100),
+                fit: fit.unwrap_or(look.fit),
+                seconds: seconds.unwrap_or(look.seconds).clamp(10, 24 * 60 * 60),
+            };
+        }
         (self.dusk, self.dawn) = (self.dusk.clamp(0, 24 * 60 - 1), self.dawn.clamp(0, 24 * 60 - 1));
-        (self.volume, self.speed, self.brightness) = (self.volume.clamp(0, 100), self.speed.clamp(25, 200), self.brightness.clamp(20, 100));
         self
     }
 
     /// The item `Round` has come to, and when it did.
     fn turn(&self, now: Moment) -> Option<(&Item, i64)> {
         let first = self.items.iter().position(|item| item.id == self.current)?;
-        let (every, passed) = (self.seconds * 1000, (now.utc - self.since).max(0));
-        Some((&self.items[(first + (passed / every) as usize) % self.items.len()], self.since + passed / every * every))
+        let round: i64 = self.items.iter().map(|item| item.look.seconds * 1000).sum();
+        let mut since = self.since + (now.utc - self.since).max(0) / round * round;
+        self.items.iter().cycle().skip(first).find_map(|item| {
+            let next = since + item.look.seconds * 1000;
+            if now.utc < next { Some((item, since)) } else { since = next; None }
+        })
+    }
+
+    /// Until `Round` goes on, ms.
+    pub fn left(&self, now: Moment) -> Option<i64> {
+        self.turn(now).filter(|_| self.change == Change::Round).map(|(item, since)| since + item.look.seconds * 1000 - now.utc)
     }
 
     /// Changes the settings. `Round` goes on from what is on the desktop, whatever happens to the list.
@@ -137,7 +181,8 @@ impl Settings {
         let mut new = old.clone();
         edit(&mut new)?;
         new = new.sane();
-        if (&new.current, new.change, new.seconds) != (&old.current, old.change, old.seconds) {
+        let time = |settings: &Self| settings.items.iter().find(|item| item.id == settings.current).map(|item| item.look.seconds);
+        if (&new.current, new.change, time(&new)) != (&old.current, old.change, time(&old)) {
             new.since = now.utc;
         }
         Ok(new)
@@ -180,6 +225,7 @@ static READY: AtomicU32 = AtomicU32::new(0); // the page has loaded and waits fo
 static BROKEN: AtomicU32 = AtomicU32::new(0);
 static STATE: AtomicU32 = AtomicU32::new(0); // PAUSED
 static LOCKED: AtomicBool = AtomicBool::new(false);
+static DARK: AtomicBool = AtomicBool::new(false); // Windows has switched the monitors off
 static NEWS: AtomicBool = AtomicBool::new(false);
 static LOST: AtomicBool = AtomicBool::new(false); // the browser has gone
 static OVER: AtomicBool = AtomicBool::new(false);
@@ -200,6 +246,7 @@ fn work(read: &dyn Fn() -> Res<Settings>, player: &Path, data: &Path) -> Result<
         }
         let window = CreateWindowExW(WS_EX_TOOLWINDOW, CLASS, w!("Pulse"), WS_POPUP, 0, 0, 0, 0, None, None, instance, None)?;
         WTSRegisterSessionNotification(window, NOTIFY_FOR_THIS_SESSION)?;
+        RegisterPowerSettingNotification(HANDLE(window.0), &DISPLAY, DEVICE_NOTIFY_WINDOW_HANDLE)?; // tells how it is now, too
         let Ok(mut settings) = read() else { return Ok(E_FAIL.0) };
         let (parent, environment, player) = (desktop()?, environment(data)?, file_address(player)?);
         let screens = monitors().into_iter().enumerate().map(|(i, monitor)| Screen::open(&environment, parent, monitor, &player, i)).collect::<Result<Vec<_>>>();
@@ -230,6 +277,8 @@ fn work(read: &dyn Fn() -> Res<Settings>, player: &Path, data: &Path) -> Result<
     }
 }
 
+const DISPLAY: GUID = GUID::from_u128(0x6fe69556_704a_47a0_8f24_c28d936fda47); // GUID_CONSOLE_DISPLAY_STATE: 0 off, 1 on, 2 dimmed
+
 type WindowProcedure = unsafe extern "system" fn(HWND, u32, WPARAM, LPARAM) -> LRESULT;
 
 unsafe extern "system" fn screen(window: HWND, message: u32, w: WPARAM, l: LPARAM) -> LRESULT {
@@ -245,6 +294,13 @@ unsafe extern "system" fn control(window: HWND, message: u32, w: WPARAM, l: LPAR
             WTS_SESSION_UNLOCK => LOCKED.store(false, Relaxed),
             _ => {}
         },
+        // Only `DISPLAY` is asked for, but what comes is looked at.
+        WM_POWERBROADCAST if w.0 as u32 == PBT_POWERSETTINGCHANGE => {
+            if let Some(news) = unsafe { (l.0 as *const POWERBROADCAST_SETTING).as_ref() } && news.PowerSetting == DISPLAY {
+                DARK.store(news.Data[0] == 0, Relaxed);
+            }
+            return LRESULT(1);
+        }
         STATUS => return LRESULT(STATE.load(Relaxed) as isize | if BROKEN.load(Relaxed) != 0 { FAILED } else { 0 }),
         _ => return unsafe { DefWindowProcW(window, message, w, l) },
     }
@@ -344,7 +400,7 @@ fn saving_battery() -> bool {
 
 /// False when the windows of the wallpapers have to be made anew. `news`: the settings have changed.
 fn look(screens: &mut [Screen], settings: &Settings, parent: HWND, news: bool) -> Result<bool> {
-    let (idle, windows, now) = (LOCKED.load(Relaxed) || saving_battery(), windows(), Moment::now());
+    let (idle, windows, now) = (LOCKED.load(Relaxed) || DARK.load(Relaxed) || saving_battery(), windows(), Moment::now());
     let ready = READY.swap(0, Relaxed);
     let mut covered = 0;
     for (i, screen) in screens.iter_mut().enumerate() {
@@ -358,8 +414,8 @@ fn look(screens: &mut [Screen], settings: &Settings, parent: HWND, news: bool) -
         }
         if let Some(item) = settings.choice(&screen.monitor.name, now) {
             // Behind a game nothing is loaded by the clock: the next one comes when the desktop is back.
-            let source = if paused && !news && !screen.source.is_empty() { screen.source.clone() } else { item.source.clone() };
-            screen.show(&source, settings, paused, i)?;
+            let held = settings.items.iter().find(|item| paused && !news && item.source == screen.source);
+            screen.show(held.unwrap_or(item), paused, i)?;
         }
         screen.keep_behind_icons(parent);
     }
@@ -428,10 +484,10 @@ impl Screen {
         }
     }
 
-    fn show(&mut self, source: &str, settings: &Settings, paused: bool, number: usize) -> Result<()> {
+    fn show(&mut self, Item { source, look, .. }: &Item, paused: bool, number: usize) -> Result<()> {
         let kind = kind(source).unwrap_or(Kind::Page);
-        if self.source != source {
-            self.source = source.into();
+        if self.source != *source {
+            self.source = source.clone();
             BROKEN.fetch_and(!(1 << number), Relaxed);
             let at = if kind == Kind::Page { self.page(source)? } else { self.player.clone() };
             if self.at != at {
@@ -444,17 +500,17 @@ impl Screen {
         }
         if kind == Kind::Page {
             // The picture of a page cannot be stopped from outside, only hidden.
-            let told = format!("document.documentElement.style.filter='brightness({}%)'", settings.brightness);
+            let told = format!("document.documentElement.style.filter='brightness({}%)'", look.brightness);
             if self.told != told {
                 unsafe {
                     self.view.ExecuteScript(&HSTRING::from(told.as_str()), None)?;
                 }
                 self.told = told;
             }
-            unsafe { self.view.cast::<ICoreWebView2_8>()?.SetIsMuted(settings.volume == 0)? };
+            unsafe { self.view.cast::<ICoreWebView2_8>()?.SetIsMuted(look.volume == 0)? };
         } else {
-            let told = json!({ "source": file_address(Path::new(source))?, "film": kind == Kind::Film, "paused": paused, "volume": settings.volume, "speed": settings.speed,
-                "brightness": settings.brightness, "fit": settings.fit }).to_string();
+            let told = json!({ "source": file_address(Path::new(source))?, "film": kind == Kind::Film, "paused": paused, "volume": look.volume, "speed": look.speed,
+                "brightness": look.brightness, "fit": look.fit }).to_string();
             if self.told != told {
                 unsafe {
                     self.view.cast::<ICoreWebView2_8>()?.SetIsMuted(false)?;
@@ -559,8 +615,8 @@ mod tests {
     use super::*;
 
     fn settings() -> Settings {
-        let item = |id: &str| Item { id: id.into(), name: id.into(), source: format!(r"C:\{id}.mp4") };
-        Settings { on: true, items: ["a", "b", "c"].map(item).into(), current: "b".into(), night: "c".into(), seconds: 600, ..Default::default() }
+        let item = |id: &str| Item { id: id.into(), name: id.into(), source: format!(r"C:\{id}.mp4"), look: Look { seconds: 600, ..Default::default() } };
+        Settings { on: true, items: ["a", "b", "c"].map(item).into(), current: "b".into(), night: "c".into(), ..Default::default() }
     }
 
     fn shown(settings: &Settings, screen: &str, minute: i64) -> String {
@@ -593,29 +649,42 @@ mod tests {
     fn the_round_goes_on_from_what_is_shown() {
         let at = |second: i64| Moment { utc: second * 1000, local: second * 1000 };
         let on = |s: &Settings, second| s.choice("1", at(second)).unwrap().id.clone();
-        let s = settings().edit(at(5000), |s| { (s.change, s.seconds) = (Change::Round, 10); Ok(()) }).unwrap();
+        let s = settings().edit(at(5000), |s| { (s.change, s.seconds) = (Change::Round, Some(10)); Ok(()) }).unwrap();
         assert_eq!([5000, 5009, 5010, 5020, 5030].map(|second| on(&s, second)), ["b", "b", "c", "a", "b"], "starts with what is chosen");
         // «c» since 5010: it stays and is followed by its new neighbour, and the time it has left is the same.
         let moved = s.edit(at(5014), |s| { s.items.rotate_left(2); s.items.swap(1, 2); Ok(()) }).unwrap();
         assert_eq!([5014, 5019, 5020, 5030, 5040].map(|second| on(&moved, second)), ["c", "c", "b", "a", "c"]);
-        let slower = s.edit(at(5014), |s| { s.seconds = 60; Ok(()) }).unwrap();
+        let slower = s.edit(at(5014), |s| { s.seconds = Some(60); Ok(()) }).unwrap();
         assert_eq!([5014, 5073, 5074].map(|second| on(&slower, second)), ["c", "c", "a"]);
+        // Only «c», the one in view, for 60 seconds: it starts them anew. The others keep their 10, and it its time when one of them gets another.
+        let long = s.edit(at(5014), |s| { s.items[2].look.seconds = 60; Ok(()) }).unwrap();
+        assert_eq!([5014, 5073, 5074, 5083, 5084, 5093, 5094, 5153, 5154].map(|second| on(&long, second)), ["c", "c", "a", "a", "b", "b", "c", "c", "a"]);
+        assert_eq!([5014, 5074, 5083].map(|second| long.left(at(second))), [Some(60_000), Some(10_000), Some(1000)]);
+        let other = s.edit(at(5014), |s| { s.items[0].look.seconds = 30; Ok(()) }).unwrap();
+        assert_eq!([5019, 5020, 5049, 5050].map(|second| on(&other, second)), ["c", "a", "a", "b"]);
         // The one the round began with, pressed while another is shown.
         let pressed = s.edit(at(5014), |s| { s.current = "b".into(); Ok(()) }).unwrap();
         assert_eq!([5014, 5023, 5024].map(|second| on(&pressed, second)), ["b", "b", "c"]);
         let without = s.edit(at(5014), |s| { s.items.retain(|item| item.id != "b"); Ok(()) }).unwrap();
         assert_eq!([5014, 5020].map(|second| on(&without, second)), ["c", "a"]);
         let off = s.edit(at(5014), |s| { s.change = Change::Off; Ok(()) }).unwrap();
-        assert_eq!(on(&off, 9000), "c");
+        assert_eq!((on(&off, 9000).as_str(), off.left(at(9000))), ("c", None));
     }
 
     #[test]
-    fn minutes_of_older_versions() {
-        let read = |text: &str| serde_json::from_str::<Settings>(text).unwrap().sane();
-        let old = read(r#"{"change":"round","minutes":180}"#);
-        assert_eq!((old.seconds, serde_json::to_string(&old).unwrap().contains("minutes")), (3 * 60 * 60, false));
-        assert_eq!(read(r#"{"change":"off","minutes":60}"#).seconds, 60, "nobody has chosen that hour");
-        assert_eq!(read(r#"{"change":"round","seconds":10}"#).seconds, 10);
+    fn settings_of_older_versions() {
+        let read = |rest: &str| serde_json::from_str::<Settings>(&format!(r#"{{"items":[{{"id":"a","name":"a","source":"a.mp4"}},{{"id":"b","name":"b","source":"b.mp4"}}],{rest}}}"#)).unwrap().sane();
+        let seconds = |rest: &str| read(rest).items[1].look.seconds;
+        assert_eq!(seconds(r#""change":"round","minutes":180"#), 3 * 60 * 60);
+        assert_eq!(seconds(r#""change":"off","minutes":60"#), 60, "nobody has chosen that hour");
+        // What was one for all becomes the own of each, and is written as such.
+        let old = read(r#""change":"round","seconds":10,"volume":30,"speed":140,"brightness":80,"fit":"contain""#);
+        let look = Look { volume: 30, speed: 140, brightness: 80, fit: Fit::Contain, seconds: 10 };
+        assert_eq!(old.items.iter().map(|item| &item.look).collect::<Vec<_>>(), [&look, &look]);
+        let mut new = old.clone();
+        new.items[0].look.speed = 50;
+        let again: Settings = serde_json::from_str(&serde_json::to_string(&new).unwrap()).unwrap();
+        assert_eq!((again.speed, again.sane()), (None, new));
     }
 
     #[test]
@@ -623,15 +692,26 @@ mod tests {
         let mut s = settings();
         s.items[1].source = r"C:\virus.exe".into();
         s.screens = [("1".to_string(), "b".to_string()), ("2".into(), "c".into())].into();
-        (s.seconds, s.volume, s.speed, s.brightness, s.dusk) = (0, 900, 1, 0, 5000);
+        s.items[0].look = Look { volume: 900, speed: 1, brightness: 0, seconds: 0, fit: Fit::Fill };
+        s.dusk = 5000;
         let s = s.sane();
         assert_eq!((s.items.len(), s.current.as_str(), s.screens.len(), s.on), (2, "a", 1, true));
-        assert_eq!((s.seconds, s.volume, s.speed, s.brightness, s.dusk), (10, 100, 25, 20, 1439));
+        assert_eq!((&s.items[0].look, s.dusk), (&Look { volume: 100, speed: 25, brightness: 20, seconds: 10, fit: Fit::Fill }, 1439));
         let empty = Settings { on: true, change: Change::Round, ..Default::default() }.sane();
         assert!(!empty.on && empty.choice("1", Moment::now()).is_none());
         assert_eq!(serde_json::from_str::<Settings>("{}").unwrap(), Settings::default());
         let text = serde_json::to_string(&settings()).unwrap();
         assert!(text.contains(r#""change":"off""#) && text.contains(r#""fit":"cover""#), "{text}");
+    }
+
+    #[test]
+    fn a_film_stops_when_the_monitors_go_dark() {
+        let tell = |state| {
+            let news = POWERBROADCAST_SETTING { PowerSetting: DISPLAY, DataLength: 4, Data: [state] };
+            unsafe { control(HWND::default(), WM_POWERBROADCAST, WPARAM(PBT_POWERSETTINGCHANGE as usize), LPARAM(&raw const news as isize)) };
+            DARK.load(Relaxed)
+        };
+        assert_eq!([0, 1, 0, 2].map(tell), [true, false, true, false]);
     }
 
     #[test]

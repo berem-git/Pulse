@@ -104,7 +104,6 @@ fn choose() -> Res<Option<PathBuf>> {
     let Some(path) = ask(|| window::pick(Pick::Folder(w!("Папка для BIOS и драйверов")))).unwrap_or(Ok(None))? else { return Ok(None) };
     let folder = path.clone();
     with(|a| {
-        web::download_folder(&path);
         a.config.updates_folder = Some(path);
         a.save()
     }).unwrap_or(Ok(()))?;
