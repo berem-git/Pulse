@@ -28,11 +28,15 @@
       if(!banks.src)banks.src="weather/banks.png";
       if(banks.naturalWidth)ctx.drawImage(banks,0,(index%4)*96,320,96,0,144,320,96);
     }
+    const herd=S.weatherSheet.animals?.[+ice][index] || [], sheet=animalSheet(row===3?4:index%4);
     if(row===3){
       const cycle=t%29, age=cycle-(cycle>=22?22:cycle>=13?13:cycle>=6?6:0);
       const glow=age<.12?age/.12:age>1.2?0:Math.exp(-4*(age-.12));
       canvas.previousElementSibling.style.opacity=1-glow;
     }
+    const showHerd=()=>{if(sheet.naturalWidth)for(const a of herd)drawAnimal(ctx,sheet,a,t)};
+    const falls=row>1 && row<5; // rain and snow fall before the animals
+    if(falls)showHerd();
     if(row===2 || row===3){
       for(let layer=0;layer<2;layer++){
         const travel=t*(layer?192:114), len=layer?14:8;
@@ -83,6 +87,29 @@
       }
     }
     ctx.globalAlpha=1;
+    if(!falls)showHerd();
+  }
+  // The same as Animal::place in animals.rs and Graphics::animals in panel.rs.
+  const sheets=[];
+  function animalSheet(light){
+    if(!sheets[light]){sheets[light]=new Image();sheets[light].src="weather/animals-"+light+".png"}
+    return sheets[light];
+  }
+  function drawAnimal(ctx,sheet,a,t){
+    t-=a.late;
+    const rest=(v,n)=>(v%n+n)%n;
+    let x,way,look;
+    if(a.span){
+      const sin=Math.sin(t*a.speed/a.span),cos=Math.cos(t*a.speed/a.span);
+      x=a.x+a.span*sin;way=a.span*sin*Math.sign(cos);look=Math.max(-1,Math.min(1,cos*5));
+    }else{
+      way=rest(t*a.speed,480);look=rest(Math.floor(t*a.speed/480),2)?-1:1;x=a.x+look*(way-240);
+    }
+    ctx.save();
+    ctx.translate(x,a.y-44*a.size);ctx.scale(look*a.size,a.size);
+    ctx.imageSmoothingQuality="high";
+    ctx.drawImage(sheet,Math.floor(rest(way/a.step,1)*12)%12*128,a.row*96,128,96,-32,0,64,48);
+    ctx.restore();
   }
   const banks=new Image();
   const mist=document.createElement("canvas");
@@ -96,15 +123,12 @@
     clearTimeout(galleryTimer);
     if(document.hidden || !visibleTiles.size || !$("#lcd.on"))return;
     const now=performance.now();
-    let interval=160;
     for(const tile of visibleTiles){
-      const fast=tile.dataset.sky>=8 && tile.dataset.sky<20;
-      if(fast)interval=80;
-      if(now-(tile.lastPaint??-Infinity)<(fast?75:155))continue;
+      if(now-(tile.lastPaint??-Infinity)<75)continue;
       paintWeather(tile,now/1000);
       tile.lastPaint=now;
     }
-    galleryTimer=setTimeout(animateGallery,interval);
+    galleryTimer=setTimeout(animateGallery,80);
   }
   const tileObserver=new IntersectionObserver(entries=>{
     for(const {target,isIntersecting} of entries){
@@ -405,7 +429,7 @@
     }
     if(m.type==="currentFrame" || m.type==="init" || m.type==="tick"){
       clearTimeout(motionTimer);
-      if(moving())motionTimer=setTimeout(()=>{if(moving())post({type:"currentFrame"})},S.weatherIndex>=8 && S.weatherIndex<20?85:205);
+      if(moving())motionTimer=setTimeout(()=>{if(moving())post({type:"currentFrame"})},85);
     }
     if(editing() && (m.type==="layoutPreview" || m.type==="currentFrame" && moving())){
       const image=$("#designImage");

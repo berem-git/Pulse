@@ -76,6 +76,11 @@ impl Settings {
     fn shown(&self) -> Vec<&Row> {
         self.rows.iter().filter(|row| row.on).collect()
     }
+
+    /// The word of the owner goes first.
+    fn is_game(&self, path: &str) -> bool {
+        self.games.get(path).copied().unwrap_or_else(|| is_game(path))
+    }
 }
 
 // ---------- what is shown ----------
@@ -726,6 +731,20 @@ fn program(process: u32) -> Option<String> {
     Some(Path::new(&process_path(process)?).file_name()?.to_string_lossy().into_owned())
 }
 
+/// The file of a program that is no part of Windows.
+fn foreign(process: u32) -> Option<String> {
+    process_path(process).filter(|path| !Path::new(&path.to_lowercase()).starts_with(expand("%SystemRoot%").to_lowercase()))
+}
+
+/// For the search line, whether the readings are switched on or not. A game that does not fill the screen is one too; the launcher of games is none.
+pub fn is_game_window(window: HWND) -> bool {
+    let process = owner(window);
+    process != 0 && foreign(process).is_some_and(|path| {
+        let launcher = Path::new(&path).file_stem().is_some_and(|name| name.to_string_lossy().to_lowercase().contains("launcher"));
+        !launcher && lock(&SETTINGS).clone().unwrap_or_default().is_game(&path)
+    })
+}
+
 /// Many programs fill the screen and draw all the time, a photo in a messenger too. So a game has to be known as one: by its folder,
 /// by what its engine puts beside it or by the list Windows keeps for its game mode.
 fn is_game(path: &str) -> bool {
@@ -818,8 +837,8 @@ impl Overlay {
         }
         if let Some(process) = program_over_screen(front) {
             if process != self.judged {
-                let path = process_path(process).filter(|path| !Path::new(&path.to_lowercase()).starts_with(expand("%SystemRoot%").to_lowercase()));
-                let game = path.as_ref().is_some_and(|path| self.settings.games.get(path).copied().unwrap_or_else(|| is_game(path)));
+                let path = foreign(process);
+                let game = path.as_ref().is_some_and(|path| self.settings.is_game(path));
                 if game && process != self.process {
                     self.rest();
                     self.process = process;

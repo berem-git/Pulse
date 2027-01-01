@@ -163,7 +163,7 @@ fn walk(path: &Path, name: Box<str>, depth: usize, progress: &Progress) -> Res<F
 
 /// Depth-first layout: every subtree is contiguous. A name is stored once, paths are rebuilt on demand.
 pub struct DiskIndex {
-    nodes: Vec<Node>,
+    pub(crate) nodes: Vec<Node>,
     names: String,
     removed: HashSet<usize>,
     copies: Vec<Vec<usize>>,
@@ -208,7 +208,7 @@ fn type_name(extension: &str) -> &str {
     if extension.is_empty() { "Без расширения" } else { extension }
 }
 
-fn contains(name: &str, lowered: &str) -> bool {
+pub(crate) fn contains(name: &str, lowered: &str) -> bool {
     if lowered.is_empty() || !name.is_ascii() {
         return name.to_lowercase().contains(lowered);
     }
@@ -353,7 +353,7 @@ impl DiskIndex {
         usize::try_from(id).ok().filter(|&i| i < self.nodes.len()).ok_or("Обновите результаты сканирования.".into())
     }
 
-    fn name(&self, id: usize) -> &str {
+    pub(crate) fn name(&self, id: usize) -> &str {
         let n = &self.nodes[id];
         &self.names[n.name as usize..][..n.length as usize]
     }

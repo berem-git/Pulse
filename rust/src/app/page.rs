@@ -4,6 +4,7 @@ use super::tools::{self, Tools};
 use super::window::{self, TICK, app, ask, attempt, guard, handle, post, tray, visible, with};
 use super::{core, exe, folder, folders, updates, user, web};
 use crate::alerts::Alerts;
+use crate::animals;
 use crate::board::Board;
 use crate::fans::{Check, FanRule, Fans, PRESETS, floor_curve};
 use crate::feeds::{self, Feed};
@@ -15,6 +16,7 @@ use crate::pawnio;
 use crate::programs::base64;
 use crate::removal::same;
 use crate::screen::{self, Folders, Layout, Player};
+use crate::searchbar;
 use crate::shared::{Moment, PanelData, Res, date, ticks};
 use crate::whea::Errors;
 use serde::Serialize;
@@ -253,6 +255,8 @@ impl App {
         super::gpu::set(&self.config.gpu);
         super::limits::set(&self.config.cpu, &self.config.ryzen);
         overlay::set(&self.config.overlay);
+        let search = self.config.search;
+        thread::spawn(move || searchbar::set(search));
         self.config.wallpaper = std::mem::take(&mut self.config.wallpaper).sane();
         super::wallpaper::set(&self.config.wallpaper);
         self.config.lcd_media.clone().filter(|id| self.config.lcd_items.iter().any(|item| item.id == *id))
@@ -431,9 +435,12 @@ impl App {
             "autostart": config.autostart,
             "darkLock": config.dark_when_locked,
             "alerts": config.alerts,
+            "search": config.search,
+            "searchTaken": searchbar::taken(),
             "tempRgb": config.temp_color,
             "weatherRgb": config.weather_rgb,
-            "weatherSheet": { "x": screen::WEATHER_X, "y": screen::WEATHER_Y },
+            "weatherSheet": { "x": screen::WEATHER_X, "y": screen::WEATHER_Y,
+                "animals": ([false, true].map(|ice| (0..24).map(|i| animals::animals(i, ice)).collect::<Vec<_>>())) },
             "fanCheck": self.fans.check_report(),
             "canSaveCheck": !self.fans.check_min().is_empty(),
             "checking": self.fans.checking(),
@@ -950,6 +957,22 @@ impl App {
                 } else {
                     web::toast("Предупреждения о железе выключены", false);
                 }
+            }
+            "search" => {
+                let on = flag(m, "on")?;
+                thread::spawn(move || {
+                    searchbar::set(on);
+                    finish(Ok(()), move |a| {
+                        a.config.search = on;
+                        a.save_and_show()?;
+                        if searchbar::taken() {
+                            web::toast("Ctrl+Space занято другой программой", true);
+                        } else {
+                            web::toast(if on { "Поиск по Ctrl+Space включён" } else { "Поиск по Ctrl+Space выключен" }, false);
+                        }
+                        Ok(())
+                    });
+                });
             }
             "autostart" => {
                 let on = flag(m, "on")?;

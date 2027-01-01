@@ -58,6 +58,8 @@ pub struct Config {
     pub ryzen: ryzen::Settings,
     #[serde(default, deserialize_with = "or_default")]
     pub overlay: overlay::Settings, // the readings over a game
+    #[serde(default = "yes")]
+    pub search: bool, // the search line with Ctrl+Space
     #[serde(default, deserialize_with = "or_default")]
     pub wallpaper: wallpaper::Settings,
 }

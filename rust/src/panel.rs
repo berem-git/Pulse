@@ -1,4 +1,5 @@
 //! Draws the 320x240 picture of the AIO screen: a landscape, a scene or a frame of a file, with the widgets over it.
+use crate::animals::{Animal, animals};
 use crate::gdi::gdi_start;
 use crate::screen::{Folders, Layout, Shot, Widget};
 use crate::shared::{Moment, PanelData, Res, Sky, clock, date, day_ms};
@@ -213,6 +214,22 @@ impl Graphics {
         })
     }
 
+    /// Each animal from its row of the sheet: cells of 128x96 for 64x48 pixels, the ground is 4 above the lower edge.
+    fn animals(&self, sheet: &Bitmap, all: &[Animal], t: f64) -> Res<()> {
+        check(unsafe { GdipSetInterpolationMode(self.0, InterpolationModeHighQualityBilinear) })?;
+        for a in all {
+            let (x, look, frame) = a.place(t);
+            if look.abs() < 0.05 {
+                continue; // in the middle of a turn
+            }
+            let (width, height) = ((64. * a.size * look) as f32, (48. * a.size) as f32); // a negative width turns it to the left
+            let (left, top) = (x as f32 - width / 2., (a.y - 44. * a.size) as f32);
+            let from = [frame as f32 * 128., a.row as f32 * 96.];
+            check(unsafe { GdipDrawImageRectRect(self.0, sheet.0, left, top, width, height, from[0], from[1], 128., 96., UnitPixel, null(), 0, null_mut()) })?;
+        }
+        check(unsafe { GdipSetInterpolationMode(self.0, InterpolationModeDefault) })
+    }
+
     /// The whole picture of the screen over this one.
     fn blend(&self, image: &Bitmap, alpha: f32) -> Res<()> {
         let attributes = Attributes(made(|a| unsafe { GdipCreateImageAttributes(a) })?);
@@ -299,11 +316,7 @@ pub fn weather_index(sky: Option<&Sky>, now: Moment) -> i32 {
 
 /// Milliseconds between the frames of a landscape, 0 = it does not move.
 pub(crate) fn weather_delay(index: i32) -> i64 {
-    match index {
-        8..20 => 80,
-        0..24 => 200,
-        _ => 0,
-    }
+    if (0..24).contains(&index) { 80 } else { 0 }
 }
 
 /// Column and row edges of landscapes.png: the approved sheet has uneven column widths.
@@ -451,6 +464,7 @@ pub(crate) struct Renderer {
     index: i32,
     ice: bool,
     mist: Option<Bitmap>,
+    animals: Option<(Bitmap, Vec<Animal>)>,
     pub match_lighting: bool,
     /// What the PC lighting takes from the landscape: the colour of its lake (0xRRGGBB).
     pub accent: Option<u32>,
@@ -470,7 +484,7 @@ impl Renderer {
         Ok(Self {
             layout: layout.clone(), folders: folders.clone(), canvas, still, writer: Writer::new()?, animate: live && layout.fade,
             layer: None, previous: None, music: None, last: 0, entrance: 0., volume: 0., fading: false,
-            weather: None, storm: None, index: -1, ice: false, mist: None, match_lighting: false, accent: None,
+            weather: None, storm: None, index: -1, ice: false, mist: None, animals: None, match_lighting: false, accent: None,
         })
     }
 
@@ -577,6 +591,9 @@ impl Renderer {
                 storm.graphics()?.rectangle(&Brush::new(argb(92, 0x0D1431))?, 0., 0., WIDTH as f32, HEIGHT as f32)?;
                 self.storm = Some(storm);
             }
+            // The same animals in the light of the morning, the day, the evening, the night and a storm.
+            let sheet = Bitmap::open(&assets.join("weather").join(format!("animals-{}.png", if row == 3 { 4 } else { column })))?;
+            self.animals = Some((sheet, animals(index, frozen)));
             (self.weather, self.index, self.ice, self.accent) = (Some(weather), index, frozen, None);
         }
         g.clear(argb(255, 0))?;
@@ -589,16 +606,20 @@ impl Renderer {
         }
         // Keep all motion below the widgets and outside the RGB sample.
         let t = day_ms(now.local) as f64 / 1000.;
-        match index / 4 {
-            0 => reflection(g, t, index == 3, frozen),
-            1 => self.drift(g, t, false),
-            2 => rain(g, t, frozen),
-            3 => {
-                self.lightning(g, t)?;
-                rain(g, t, frozen)
-            }
+        let row = index / 4;
+        match row {
+            0 => reflection(g, t, index == 3, frozen)?,
+            1 | 5 => self.drift(g, t, row == 5)?,
+            3 => self.lightning(g, t)?,
+            _ => {}
+        }
+        if let Some((sheet, all)) = &self.animals {
+            g.animals(sheet, all, t)?;
+        }
+        match row {
+            2 | 3 => rain(g, t, frozen),
             4 => snow(g, t),
-            _ => self.drift(g, t, true),
+            _ => Ok(()),
         }
     }
 

@@ -1,4 +1,4 @@
-//! What several sections share: COM on a thread of its own, the programs with a window, the icon of a program.
+//! What several sections share: COM on a thread of its own, the programs with a window, the icon of a program, opening without administrator rights.
 use crate::disk::Res;
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
@@ -7,9 +7,10 @@ use std::os::windows::fs::MetadataExt;
 use windows::Win32::Foundation::{BOOL, HWND, LPARAM, TRUE};
 use windows::Win32::Graphics::Imaging::{CLSID_WICImagingFactory, GUID_ContainerFormatPng, IWICImagingFactory, WICBitmapEncoderNoCache};
 use windows::Win32::System::Com::*;
-use windows::Win32::UI::Shell::{SHCreateMemStream, SHDefExtractIconW};
+use windows::Win32::UI::Shell::{IShellBrowser, IShellDispatch2, IShellFolderViewDual, IShellWindows, SHCreateMemStream, SHDefExtractIconW, SID_STopLevelBrowser, SVGIO_BACKGROUND,
+    SWC_DESKTOP, SWFO_NEEDDISPATCH, ShellWindows};
 use windows::Win32::UI::WindowsAndMessaging::{EnumWindows, GW_OWNER, GetWindow, GetWindowThreadProcessId, HICON, IsWindowVisible};
-use windows::core::{HSTRING, Owned};
+use windows::core::{BSTR, HSTRING, Interface, Owned, VARIANT};
 
 const DIRECTORY: u32 = 0x10;
 
@@ -25,6 +26,23 @@ pub(crate) fn on_com_thread<T: Send>(work: impl FnOnce() -> T + Send) -> Res<T> 
             result
         }).join().map_err(|_| "внутренняя ошибка pulse_core".into())
     })
+}
+
+/// Opens a file, a folder, a program or a link as a double click does, in the `folder` it belongs to. Explorer is asked for it, through its desktop:
+/// what is started from here would run as administrator.
+pub(crate) fn open_as_user(target: &str, folder: &str) -> Res<()> {
+    let open = || unsafe {
+        let (desktop, none, mut window) = (VARIANT::from(0), VARIANT::default(), 0);
+        let windows: IShellWindows = CoCreateInstance(&ShellWindows, None, CLSCTX_LOCAL_SERVER)?;
+        let desktop = windows.FindWindowSW(&desktop, &none, SWC_DESKTOP, &mut window, SWFO_NEEDDISPATCH)?;
+        let browser: IShellBrowser = desktop.cast::<IServiceProvider>()?.QueryService(&SID_STopLevelBrowser)?;
+        let view: IDispatch = browser.QueryActiveShellView()?.GetItemObject(SVGIO_BACKGROUND)?;
+        let shell: IShellDispatch2 = view.cast::<IShellFolderViewDual>()?.Application()?.cast()?;
+        let _ = CoAllowSetForegroundWindow(&shell, None); // what is opened comes to the front
+        let folder = if folder.is_empty() { none.clone() } else { VARIANT::from(BSTR::from(folder)) };
+        shell.ShellExecute(&BSTR::from(target), &none, &folder, &none, &none)
+    };
+    on_com_thread(|| open().map_err(|e: windows::core::Error| e.message()))?
 }
 
 fn is_file(path: &str) -> bool {

@@ -3,7 +3,7 @@ use super::folder;
 use super::tools::background;
 use super::window::{WEB, app, attempt, handle, lock, message, post, visible};
 use crate::processes::page_window;
-use crate::programs::on_com_thread;
+use crate::programs::open_as_user;
 use crate::shared::{Res, ticks};
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -15,12 +15,10 @@ use webview2_com::Microsoft::Web::WebView2::Win32::*;
 use webview2_com::{CreateCoreWebView2ControllerCompletedHandler, CreateCoreWebView2EnvironmentCompletedHandler, NewWindowRequestedEventHandler, ProcessFailedEventHandler,
     WebMessageReceivedEventHandler, take_pwstr};
 use windows::Win32::Foundation::{LPARAM, RECT, WPARAM};
-use windows::Win32::System::Com::{CLSCTX_LOCAL_SERVER, CoAllowSetForegroundWindow, CoCreateInstance, IDispatch, IServiceProvider};
 use windows::Win32::System::Threading::{OpenProcess, PROCESS_TERMINATE, TerminateProcess};
-use windows::Win32::UI::Shell::{IShellBrowser, IShellDispatch2, IShellFolderViewDual, IShellWindows, SID_STopLevelBrowser, SVGIO_BACKGROUND, SWC_DESKTOP, SWFO_NEEDDISPATCH, ShellWindows};
 use windows::Win32::UI::WindowsAndMessaging::{GetClientRect, GetForegroundWindow, GetWindowThreadProcessId, KillTimer, MB_OK, SMTO_NORMAL,
     SendMessageTimeoutW, SetTimer, WM_NULL};
-use windows::core::{BSTR, HSTRING, Interface, Owned, PCWSTR, PWSTR, VARIANT, w};
+use windows::core::{HSTRING, Interface, Owned, PCWSTR, PWSTR, w};
 
 const PAGE: &str = "https://app.local/index.html";
 
@@ -233,19 +231,9 @@ fn start(number: u32, controller: ICoreWebView2Controller) -> windows::core::Res
     Ok(())
 }
 
-/// A link in the default browser. Explorer opens it, through its desktop: a browser started from here would run as administrator.
+/// A link in the default browser.
 fn browse(address: &str) -> Res<()> {
-    let open = || unsafe {
-        let (desktop, none, mut window) = (VARIANT::from(0), VARIANT::default(), 0);
-        let windows: IShellWindows = CoCreateInstance(&ShellWindows, None, CLSCTX_LOCAL_SERVER)?;
-        let desktop = windows.FindWindowSW(&desktop, &none, SWC_DESKTOP, &mut window, SWFO_NEEDDISPATCH)?;
-        let browser: IShellBrowser = desktop.cast::<IServiceProvider>()?.QueryService(&SID_STopLevelBrowser)?;
-        let view: IDispatch = browser.QueryActiveShellView()?.GetItemObject(SVGIO_BACKGROUND)?;
-        let shell: IShellDispatch2 = view.cast::<IShellFolderViewDual>()?.Application()?.cast()?;
-        let _ = CoAllowSetForegroundWindow(&shell, None); // the browser comes to the front
-        shell.ShellExecute(&BSTR::from(address), &none, &none, &none, &none)
-    };
-    on_com_thread(|| open().map_err(|e: windows::core::Error| format!("Браузер не открылся: {}", e.message())))?
+    open_as_user(address, "").map_err(|e| format!("Браузер не открылся: {e}"))
 }
 
 pub fn resize() {

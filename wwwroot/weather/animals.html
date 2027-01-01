@@ -1,0 +1,364 @@
+<!DOCTYPE html>
+<!-- The source of animals-0.png … animals-4.png (morning, day, evening, night, storm); build.ps1 leaves it out of Pulse.
+     A row per animal, 12 frames of 128x96 for one round of its movement, facing right.
+     To draw a file again, open animals.html#0 … #4 in a browser and save the picture.
+     The animals are solid: round cones that flow into each other, drawn by a shader that walks along each ray to their surface. -->
+<meta charset="utf-8">
+<body>
+<script>
+const FRAMES = 12, W = 128, H = 96, MOST = 56, TAU = Math.PI * 2;
+
+// What the light of the hour is: from the front above, from the sky, from the ground, from the sun or the moon behind.
+const LIGHT = [
+  { key: [1.05, .82, .78], sky: [.55, .5, .74], ground: [.66, .5, .55], back: [1.5, .85, .55] },
+  { key: [1.2, 1.15, 1.02], sky: [.46, .62, .9], ground: [.55, .74, .84], back: [1, .98, .8] },
+  { key: [1.02, .66, .5], sky: [.5, .33, .58], ground: [.62, .36, .36], back: [1.9, .75, .28] },
+  { key: [.36, .62, .7], sky: [.13, .3, .38], ground: [.14, .34, .36], back: [.75, 1.15, 1.02] },
+  { key: [.42, .47, .66], sky: [.22, .26, .42], ground: [.2, .24, .34], back: [.5, .56, .8] },
+][+location.hash.slice(1) || 0];
+
+const SHADER = `#version 300 es
+precision highp float;
+uniform vec4 A[${MOST}], B[${MOST}], F[${MOST}], C[${MOST}]; // start + radius, end + radius, flat along + how much, colour + fur
+uniform float K[${MOST}];                                     // how softly it flows into the others
+uniform int count;
+uniform vec3 key, sky, ground, back;
+uniform vec2 view; // turned to the viewer, seen from above
+uniform float water, coat;
+out vec4 color;
+
+float hash(vec3 p) { p = fract(p * .3183099 + .1); p *= 17.; return fract(p.x * p.y * p.z * (p.x + p.y + p.z)); }
+float noise(vec3 x) {
+  vec3 i = floor(x), f = fract(x); f = f * f * (3. - 2. * f);
+  return mix(mix(mix(hash(i), hash(i + vec3(1,0,0)), f.x), mix(hash(i + vec3(0,1,0)), hash(i + vec3(1,1,0)), f.x), f.y),
+             mix(mix(hash(i + vec3(0,0,1)), hash(i + vec3(1,0,1)), f.x), mix(hash(i + vec3(0,1,1)), hash(i + vec3(1,1,1)), f.x), f.y), f.z);
+}
+float hair(vec3 p) { return noise(p * vec3(.6, 1.9, 1.9)) * .5 + noise(p * vec3(1.5, 4.6, 4.6) + 7.) * .5 - .5; }
+
+float cone(vec3 p, vec3 a, vec3 b, float r1, float r2) {
+  vec3 ba = b - a, pa = p - a;
+  float l2 = dot(ba, ba);
+  if (l2 < 1e-4) return length(pa) - r1;
+  float rr = r1 - r2, a2 = l2 - rr * rr, il2 = 1. / l2, y = dot(pa, ba), z = y - l2;
+  if (a2 <= 0.) return min(length(pa) - r1, length(p - b) - r2);
+  vec3 d = pa * l2 - ba * y;
+  float x2 = dot(d, d), y2 = y * y * l2, z2 = z * z * l2, k = sign(rr) * rr * rr * x2;
+  if (sign(z) * a2 * z2 > k) return sqrt(x2 + z2) * il2 - r2;
+  if (sign(y) * a2 * y2 < k) return sqrt(x2 + y2) * il2 - r1;
+  return (sqrt(x2 * a2 * il2) + y * rr) * il2 - r1;
+}
+float part(int i, vec3 p) {
+  vec3 n = F[i].xyz; float f = F[i].w;
+  vec3 m = (A[i].xyz + B[i].xyz) * .5;
+  return f > 1. ? cone(p + n * dot(p - m, n) * (f - 1.), A[i].xyz, B[i].xyz, A[i].w, B[i].w) / f : cone(p, A[i].xyz, B[i].xyz, A[i].w, B[i].w);
+}
+float body(vec3 p) {
+  float d = 1e3;
+  for (int i = 0; i < count; i++) {
+    float e = part(i, p), k = K[i], h = max(k - abs(d - e), 0.) / k;
+    d = min(d, e) - h * h * k * .25;
+  }
+  return d;
+}
+vec4 skin(vec3 p) { // the colour of the nearest parts
+  vec4 sum = vec4(0); float all = 0.;
+  for (int i = 0; i < count; i++) { float w = exp(-max(part(i, p), -3.) * (C[i].w > 0. ? 3.4 : 12.)); sum += C[i] * w; all += w; }
+  return sum / all;
+}
+vec3 normal(vec3 p, float e) {
+  vec2 h = vec2(1, -1) * e;
+  return normalize(h.xyy * body(p + h.xyy) + h.yyx * body(p + h.yyx) + h.yxy * body(p + h.yxy) + h.xxx * body(p + h.xxx));
+}
+vec4 look(vec2 at) {
+  float cy = cos(view.x), sy = sin(view.x), cx = cos(view.y), sx = sin(view.y);
+  vec3 right = vec3(cy, 0, sy), to = vec3(sy * cx, -sx, -cy * cx), up = cross(right, to);
+  vec3 from = vec3(32, 0, 0) + right * (at.x - 32.) + up * at.y - to * 60.;
+  float t = 0., d = 0.; bool hit = false;
+  for (int i = 0; i < 90; i++) {
+    d = body(from + to * t);
+    if (d < .02) { hit = true; break; }
+    t += d * .85; if (t > 130.) break;
+  }
+  float floorAt = (water - from.y) / to.y; // where the ray meets the ground or the water
+  vec3 p = from + to * t;
+  if (!hit || p.y < water) {
+    if (water > 0.) return vec4(0);
+    vec3 g = from + to * floorAt;
+    float near = body(g), high = body(g + vec3(0, 5, 0));
+    float dark = .5 * exp(-max(near, 0.) * .75) + .3 * exp(-max(high, 0.) * .45);
+    return vec4(key * .02, 1) * min(dark, .62);
+  }
+  vec4 c = skin(p);
+  vec3 n = normal(p, .12), albedo = pow(c.rgb, vec3(2.2));
+  float e = .35, h0 = hair(p); // the coat: small bumps and darker strands
+  vec3 bump = vec3(hair(p + vec3(e,0,0)), hair(p + vec3(0,e,0)), hair(p + vec3(0,0,e))) - h0;
+  n = normalize(n - (bump - n * dot(bump, n)) * .95 * c.w * coat);
+  albedo *= 1. + .6 * h0 * c.w * coat;
+  float open = 0., weight = 1.;
+  for (int i = 1; i < 6; i++) { float s = float(i) * 1.1; open += (s - body(p + n * s)) * weight / s; weight *= .72; }
+  open = clamp(1. - .42 * open, .12, 1.);
+  vec3 l = normalize(vec3(0, .82, .62)), behind = normalize(vec3(0, .55, -.9)), v = -to;
+  // l and behind are given to the viewer, not to the animal: a mirrored frame keeps the right light
+  mat3 cam = mat3(right, vec3(0,1,0), vec3(-sy,0,cy)); l = cam * l; behind = cam * behind;
+  float shade = 1., s = .8;
+  for (int i = 0; i < 22; i++) { float q = body(p + n * .25 + l * s); shade = min(shade, .5 + 3.2 * q / s); s += clamp(q, .35, 2.5); if (shade < .02 || s > 34.) break; }
+  shade = smoothstep(0., 1., clamp(shade, 0., 1.));
+  float direct = max(0., dot(n, l) * .9 + .1) * shade;
+  float edge = pow(1. - max(0., dot(n, v)), 2.6) * clamp(dot(n, behind) * .6 + .55, 0., 1.);
+  vec3 lit = albedo * (key * direct * .86 + mix(ground, sky, n.y * .5 + .5) * open * .6);
+  lit += back * edge * (albedo * .8 + .12) * (.35 + .65 * open);
+  float gloss = c.w > 0. ? .0 : pow(max(0., dot(n, normalize(l + v))), 50.) * 1.1;
+  lit += key * gloss;
+  return vec4(pow(lit / (1. + lit * .16), vec3(1. / 2.2)), 1);
+}
+void main() {
+  vec4 sum = vec4(0);
+  for (int y = 0; y < 3; y++) for (int x = 0; x < 3; x++) {
+    vec2 at = (floor(gl_FragCoord.xy) + (vec2(x, y) + .5) / 3.) * .5 - vec2(0, 4);
+    vec4 c = look(at);
+    sum += c.a < 1. ? c : vec4(min(c.rgb, 1.), 1);
+  }
+  color = sum / 9.;
+}`;
+
+const gpu = Object.assign(document.createElement("canvas"), { width: W, height: H });
+const gl = gpu.getContext("webgl2", { premultipliedAlpha: true, preserveDrawingBuffer: true, antialias: false });
+const program = gl.createProgram();
+for (const [kind, text] of [[gl.VERTEX_SHADER, "#version 300 es\nvoid main(){gl_Position=vec4(gl_VertexID==1?3:-1,gl_VertexID==2?3:-1,0,1);}"], [gl.FRAGMENT_SHADER, SHADER]]) {
+  const shader = gl.createShader(kind); gl.shaderSource(shader, text); gl.compileShader(shader);
+  if (!gl.getShaderParameter(shader, gl.COMPILE_STATUS)) throw document.body.append(gl.getShaderInfoLog(shader));
+  gl.attachShader(program, shader);
+}
+gl.linkProgram(program); gl.useProgram(program);
+const at = name => gl.getUniformLocation(program, name);
+
+// An animal is made of parts. x: forward, y: up from the ground, z: to the viewer. The cell is 64 wide and 44 high above the ground.
+const rgb = hex => [1, 3, 5].map(i => parseInt(hex.slice(i, i + 2), 16) / 255);
+let parts;
+function cone(a, b, r1, r2, color, { k = 2.5, fur = 1, flat } = {}) {
+  parts.push({ a, b, r1, r2, color: rgb(color), fur, k, flat: flat ?? [0, 0, 1, 1] });
+}
+const ball = (a, r, color, more) => cone(a, a, r, r, color, more);
+const both = draw => { draw(-1); draw(1); };
+const HARD = { k: .25, fur: 0 }, DARK = "#14161f";
+/// Everything that `draw` adds is turned around x (the roll of a walk), and moved up.
+function rolled(angle, up, draw) {
+  const first = parts.length; draw();
+  const turn = ([x, y, z]) => [x, y * Math.cos(angle) - z * Math.sin(angle) + up, y * Math.sin(angle) + z * Math.cos(angle)];
+  for (const p of parts.slice(first)) { p.a = turn(p.a); p.b = turn(p.b); }
+}
+
+// The foot stands on the ground for 62 % of the round and goes back exactly as fast as the body goes forward.
+const STANDS = .62;
+function leg([x, y, z], phase, { step, lift, long, r, bend, color, sock = color, foot, inside = .8 }) {
+  const p = ((phase % 1) + 1) % 1, u = (p - STANDS) / (1 - STANDS);
+  const fx = p < STANDS ? x + step / 2 - step * p / STANDS : x - step / 2 + step * (.5 - .5 * Math.cos(Math.PI * u));
+  const fy = r[2] + (p < STANDS ? 0 : lift * Math.sin(Math.PI * u));
+  const d = Math.min(Math.hypot(fx - x, fy - y), long[0] + long[1] - .01);
+  const a = Math.atan2(fy - y, fx - x) + bend * Math.acos((long[0] ** 2 + d * d - long[1] ** 2) / (2 * long[0] * d));
+  const knee = [x + long[0] * Math.cos(a), y + long[0] * Math.sin(a), z * .95], end = [fx, fy, z * inside];
+  cone([x, y, z], knee, r[0], r[1], color, { k: 3.4 });
+  cone(knee, end, r[1], r[2], sock, { k: 2 });
+  if (foot) cone(end, [fx + foot, Math.max(r[2] * .8, fy - .2), z * inside], r[2], r[2] * .85, sock, { k: 1 });
+}
+const sway = (p, size, late = 0) => size * Math.sin(TAU * p + late);
+
+function bear(p) {
+  const c = "#f4eee0", up = sway(2 * p, .4), nod = sway(p, .5, 1);
+  rolled(sway(p, .035), up, () => {
+    cone([15.5, 21.5, 0], [27, 21.5, 0], 9.6, 9.5, c, { k: 4 });
+    cone([27, 21.5, 0], [40, 22, 0], 9.5, 8.2, c, { k: 4 });
+    ball([29, 18.6, 0], 8.8, c, { k: 4 });
+    ball([6.6, 22, 0], 1.9, c, { k: 2 });
+    cone([40, 23, 0], [48.5, 27 + nod, 0], 7.2, 5.3, c, { k: 4 });
+    cone([50, 28.2 + nod, 0], [56.6, 26.2 + nod, 0], 5.4, 2.9, c, { k: 2.5 });
+    cone([56, 25.9 + nod, 0], [59.4, 25.5 + nod, 0], 2.5, 2, "#e9e2d4", { k: 1.5 });
+    both(s => { ball([48, 32.6 + nod, 3.8 * s], 2, c, { k: .8 }); ball([49.1, 32.9 + nod, 4.1 * s], 1.25, "#9d9189", { k: .3 }); });
+    ball([61.2, 26.5 + nod, 0], 1.25, DARK, HARD);
+    both(s => ball([55, 29.3 + nod, 3.1 * s], .75, DARK, HARD));
+  });
+  const o = { step: 13, lift: 2.6, long: [8.3, 7.9], r: [6.6, 4.7, 3.5], color: c, foot: 2.6 };
+  both(s => {
+    leg([17, 18.4 + up, 4.6 * s], p + (s < 0 ? .5 : 0), { ...o, bend: -1 });
+    leg([39.4, 18.4 + up, 4.4 * s], p + (s < 0 ? .75 : .25), { ...o, bend: 1 });
+  });
+}
+
+function penguin(p) {
+  const back = "#1d2740", roll = sway(p, .13);
+  rolled(roll, Math.abs(roll) * 4, () => {
+    cone([31, 9.6, 0], [32.4, 22, 0], 8.4, 6.4, back, { k: 3 });
+    cone([33.8, 9.4, 0], [34.9, 21, 0], 7.3, 5.1, "#fbf8ef", { k: 1.4 });
+    cone([32.6, 24, 0], [33.6, 30.5, 0], 5, 4.7, back, { k: 3 });
+    both(s => ball([34.4, 27, 3.1 * s], 2.3, "#ffb32e", { k: .7 }));
+    ball([36.1, 23.4, 0], 2.9, "#ffe08a", { k: 1.5 });
+    cone([37.4, 30.6, 0], [42.6, 29.4, 0], 1.25, .4, "#f08a2c", { k: .5, fur: 0 });
+    both(s => { ball([36.2, 32, 3.2 * s], 1.05, "#ffffff", HARD); ball([36.8, 32.1, 3.6 * s], .75, DARK, HARD); });
+    both(s => cone([31, 21.6, 6 * s], [28.6 + sway(p, 1.4), 9.6, (8.8 + 1.2 * Math.abs(roll) * 8) * s], 2.4, 1.3, back, { k: .8, flat: [0, .25, .97, 1.7] }));
+    cone([25.5, 4.4, 0], [22, 1.8, 0], 2.4, .8, back, { k: 2 });
+  });
+  both(s => {
+    const q = (p + (s < 0 ? .5 : 0)) % 1, x = q < .5 ? 3 - 12 * q : -3 + 12 * (q - .5), y = q < .5 ? 0 : 2 * Math.sin(TAU * (q - .5));
+    cone([30.6 + x, 1.3 + y, 3.4 * s], [35.4 + x, 1 + y, 4.2 * s], 1.5, 1.1, "#f0892a", { k: .5, fur: 0 });
+  });
+}
+
+function fox(p) {
+  const c = "#dc6520", white = "#fff4e6", sock = "#33222b", up = sway(2 * p, .5), nod = sway(2 * p, .35, .6), wag = sway(p, 1.6);
+  rolled(0, up, () => {
+    cone([22, 17.8, 0], [40, 18.6, 0], 5.4, 5.7, c, { k: 3 });
+    cone([41, 19.4, 0], [46.6, 24.6 + nod, 0], 4.5, 3.6, c, { k: 3 });
+    cone([44.6, 19.6, 0], [42, 14.8, 0], 3.7, 2.7, white, { k: 1.6 });
+    ball([48.8, 26 + nod, 0], 4.5, c, { k: 2.4 });
+    both(s => ball([48.6, 24.2 + nod, 2.9 * s], 2.4, white, { k: 1.2 }));
+    cone([51.4, 25.2 + nod, 0], [57.6, 23.6 + nod, 0], 2.7, 1.2, c, { k: 1.6 });
+    cone([51.4, 23.6 + nod, 0], [57, 22.5 + nod, 0], 2.3, 1, white, { k: .8 });
+    both(s => {
+      cone([47.6, 29 + nod, 2.6 * s], [47, 35.2 + nod, 3.9 * s], 2, .45, c, { k: .8 });
+      cone([48.5, 29.6 + nod, 2.9 * s], [47.7, 33.8 + nod, 3.9 * s], 1.25, .3, "#3c2428", { k: .3 });
+      ball([52.2, 27 + nod, 2.9 * s], .8, DARK, HARD);
+    });
+    ball([58.9, 24 + nod, 0], 1, DARK, HARD);
+    cone([18.6, 19, 0], [11.6, 18.4, wag * .5], 2.3, 4.4, c, { k: 2.4 });
+    cone([11.6, 18.4, wag * .5], [6.4, 16.8, wag], 4.4, 3.2, c, { k: 2 });
+    cone([5.6, 16.5, wag], [1.9, 15.2, wag * 1.2], 3, .8, white, { k: 1.2 });
+  });
+  const o = { step: 12, lift: 3.4, long: [7.6, 7.6], r: [3.2, 1.9, 1.35], color: c, sock, foot: 1.1 };
+  both(s => {
+    leg([22.8, 15.6 + up, 2.9 * s], p + (s < 0 ? .5 : 0), { ...o, bend: -1 });
+    leg([41, 15.4 + up, 2.7 * s], p + (s < 0 ? 0 : .5), { ...o, bend: 1 });
+  });
+}
+
+function deer(p) {
+  const c = "#a5683d", belly = "#e6c6a0", horn = "#ecd9b4", up = sway(2 * p, .4), nod = sway(p, .5), thin = { k: .4, fur: 0 };
+  rolled(0, up, () => {
+    cone([19, 20.6, 0], [36.4, 21, 0], 5.9, 5.7, c, { k: 3 });
+    cone([22, 17.4, 0], [34, 17.6, 0], 4, 4, belly, { k: 2 });
+    cone([14.6, 20.6, 0], [13.6, 18, 0], 3.5, 2.4, "#fff4e4", { k: 1.4 });
+    cone([37.6, 23, 0], [43.4, 31.5 + nod, 0], 4.5, 2.6, c, { k: 3 });
+    ball([44.6, 33 + nod, 0], 3, c, { k: 1.8 });
+    cone([45.6, 32.6 + nod, 0], [51.2, 30 + nod, 0], 2.4, 1.4, c, { k: 1.2 });
+    cone([50, 29.8 + nod, 0], [51.4, 29.4 + nod, 0], 1.4, 1.2, belly, { k: .6 });
+    ball([52.5, 30.4 + nod, 0], .85, DARK, HARD);
+    both(s => {
+      ball([46.6, 34 + nod, 2.2 * s], .75, DARK, HARD);
+      cone([43.4, 34.4 + nod, 2.2 * s], [41.6, 35.8 + nod, 6 * s], 1.3, .5, c, { k: .6 });
+      const to = ([x, y, z]) => [x, y + nod, z * s];
+      cone(to([44, 35.4, 1.2]), to([41.8, 37.4, 3.4]), 1.05, .95, horn, thin);
+      cone(to([41.8, 37.4, 3.4]), to([42.6, 41, 5.4]), .95, .65, horn, thin);
+      cone(to([42.8, 36.6, 2.6]), to([46, 38.8, 3.6]), .85, .55, horn, thin);
+      cone(to([41.9, 38.6, 4.1]), to([39, 40, 4.4]), .8, .55, horn, thin);
+    });
+  });
+  const o = { step: 12, lift: 3.4, long: [9.2, 8.8], r: [3, 1.5, 1.05], color: c, sock: "#6a4230", foot: .7 };
+  both(s => {
+    leg([18, 17.8 + up, 3 * s], p + (s < 0 ? .5 : 0), { ...o, bend: -1 });
+    leg([36.4, 17.8 + up, 2.8 * s], p + (s < 0 ? .75 : .25), { ...o, bend: 1 });
+  });
+}
+
+/// A wing of two parts, flat across its own plane. The tips come after the elbows.
+function wings(p, [x, y, z], { inner, outer, wide, color, tip, back }) {
+  const a = .12 + .62 * Math.sin(TAU * p), b = a + .5 * Math.sin(TAU * p - 1.1);
+  both(s => {
+    const elbow = [x - back * .25, y + inner * Math.sin(a), s * (z + inner * Math.cos(a))];
+    const end = [x - back, elbow[1] + outer * Math.sin(b), elbow[2] + s * outer * Math.cos(b)];
+    const across = t => [0, Math.cos(t), -s * Math.sin(t), 4.2], mid = elbow.map((v, i) => v + (end[i] - v) * .55);
+    for (const [shift, part] of [[0, 1], [-wide * .75, .8]]) {
+      const moved = q => [q[0] + shift, q[1], q[2]];
+      cone(moved([x, y, s * z]), moved(elbow), wide * part, wide * .92 * part, color, { k: 1.2, flat: across(a) });
+      cone(moved(elbow), moved(mid), wide * .92 * part, wide * .72 * part, color, { k: 1.2, flat: across(b) });
+      cone(moved(mid), [end[0] + shift * .4, end[1], end[2]], wide * .72 * part, wide * .22, tip, { k: 1, flat: across(b) });
+    }
+  });
+}
+function owl(p) {
+  const c = "#f6f2e8", up = -1.5 - sway(p, 1.6);
+  rolled(0, up, () => {
+    cone([24, 20.6, 0], [37, 22.6, 0], 4.6, 5.3, c, { k: 3 });
+    cone([22, 20.4, 0], [13, 19.6, 0], 3.6, 3.4, "#e6e2d8", { k: 2, flat: [0, 1, 0, 3] });
+    ball([42, 25, 0], 5.3, c, { k: 2.5 });
+    both(s => {
+      ball([44.8, 25.2, 2.2 * s], 2.9, "#e4e1da", { k: .8 });
+      ball([47, 26, 2.3 * s], 1.35, "#ffc21f", HARD); ball([47.9, 26.1, 2.5 * s], .85, DARK, HARD);
+    });
+    cone([47.3, 24.4, 0], [48.2, 22.8, 0], .8, .35, DARK, HARD);
+    for (const [x, y, z] of [[24, 24.6, 1.6], [28, 25.6, -1.8], [31.5, 26.6, 1.8], [26, 23.6, 3.8], [30.4, 24.4, 4.4], [34, 23, 5]]) ball([x, y, z], .75, "#8d8f9c", { k: .3 });
+    wings(p, [34, 24, 3.6], { inner: 9, outer: 11, wide: 5, color: c, tip: "#cfcdc9", back: 5 });
+  });
+}
+function gull(p) {
+  const c = "#fbfaf5", up = -4 - sway(p, 1.4);
+  rolled(0, up, () => {
+    cone([22, 20.6, 0], [37, 22.4, 0], 2.7, 3.9, c, { k: 3 });
+    cone([20, 20.6, 0], [13.4, 20, 0], 2.4, 2.2, c, { k: 2, flat: [0, 1, 0, 2.6] });
+    ball([42, 24.4, 0], 3.2, c, { k: 2.6 });
+    cone([44.6, 24, 0], [49.6, 23, 0], 1.1, .45, "#f6a21c", { k: .4, fur: 0 });
+    both(s => ball([43.6, 25.3, 2.5 * s], .65, DARK, HARD));
+    wings(p, [34, 23.6, 2.6], { inner: 10, outer: 14, wide: 3.7, color: "#9fb0c4", tip: "#232a3a", back: 8 });
+  });
+}
+
+const WATER = 2;
+function duck(p) {
+  const nod = sway(p, .5, .8), x = nod * .6;
+  rolled(sway(p, .05), sway(p, .45), () => {
+    cone([21, 6.4, 0], [37, 7, 0], 6.6, 7, "#b9a78d", { k: 3 });
+    ball([40.6, 7.6, 0], 6.7, "#7c3f28", { k: 1.8 });
+    cone([16, 8.8, 0], [9.6, 12.6, 0], 3.8, .9, "#f0eadd", { k: 2.4, flat: [0, 1, 0, 1.3] });
+    cone([13.6, 11.8, 0], [13.6, 14.4, 0], 1.1, .6, "#20242c", { k: .8 });
+    both(s => {
+      cone([20, 9.8, 5 * s], [34, 9.6, 5.2 * s], 3, 4.2, "#857262", { k: 1, flat: [0, 0, 1, 1.7] });
+      cone([17.6, 8.6, 5.9 * s], [22.4, 8.2, 6.5 * s], 1.2, 1.5, "#3f5c9e", { k: .5, flat: [0, 0, 1, 1.5] });
+    });
+    cone([42, 11, 0], [43.4 + x, 15, 0], 4.6, 3.4, "#7c3f28", { k: 2 });
+    cone([43.3 + x, 15.4, 0], [43.5 + x, 16.3, 0], 3.5, 3.4, "#fbf9f2", { k: .5 });
+    cone([43.8 + x, 18, 0], [45 + x, 21.6, 0], 3.4, 4.5, "#0f7a4c", { k: 1 });
+    ball([46.2 + x, 22, 0], 4.3, "#13905a", { k: 1.6 });
+    cone([49.4 + x, 21.2, 0], [55.4 + x, 20, 0], 1.9, 1.7, "#f4b21f", { k: .6, fur: 0, flat: [0, 1, 0, 1.6] });
+    both(s => ball([48 + x, 23.4, 3.7 * s], .8, DARK, HARD));
+  });
+}
+function duckling(p) {
+  const c = "#ffd23f", nod = sway(p, .6, .8);
+  rolled(sway(p, .07), sway(p, .6), () => {
+    cone([24, 6.6, 0], [35, 7.4, 0], 6.6, 7, c, { k: 3 });
+    cone([19, 8.6, 0], [15, 11.4, 0], 3, 1, c, { k: 2.4 });
+    both(s => cone([24, 9, 5.8 * s], [32, 9, 6 * s], 1.8, 3, "#e0a326", { k: 1, flat: [0, 0, 1, 1.6] }));
+    ball([40.6 + nod * .5, 19.6, 0], 7.2, c, { k: 3 });
+    cone([46.6 + nod * .5, 18.4, 0], [51.4 + nod * .5, 17.2, 0], 1.9, 1.5, "#ee7a1f", { k: .6, fur: 0, flat: [0, 1, 0, 1.5] });
+    both(s => ball([44.8 + nod * .5, 21.2, 5.4 * s], 1.1, DARK, HARD));
+  });
+}
+
+// [draw, turned to the viewer, seen from above, how rough the coat is, the water it lies in]
+const ANIMALS = [[bear, .36, .14, 1, 0], [penguin, .62, .12, .35, 0], [fox, .36, .14, 1.1, 0], [deer, .36, .12, .7, 0],
+  [owl, .55, .2, .6, -99], [gull, .42, .22, .3, -99], [duck, .4, .16, .55, WATER], [duckling, .5, .16, .9, WATER]];
+
+const sheet = Object.assign(document.createElement("canvas"), { width: W * FRAMES, height: H * ANIMALS.length }), c = sheet.getContext("2d");
+for (const [name, value] of Object.entries(LIGHT)) gl.uniform3fv(at(name), value);
+ANIMALS.forEach(([draw, turn, above, coat, water], row) => {
+  for (let frame = 0; frame < FRAMES; frame++) {
+    parts = []; draw(frame / FRAMES);
+    if (parts.length > MOST) throw document.body.append(draw.name + ": " + parts.length);
+    gl.uniform4fv(at("A"), parts.flatMap(q => [...q.a, q.r1])); gl.uniform4fv(at("B"), parts.flatMap(q => [...q.b, q.r2]));
+    gl.uniform4fv(at("F"), parts.flatMap(q => q.flat)); gl.uniform4fv(at("C"), parts.flatMap(q => [...q.color, q.fur])); gl.uniform1fv(at("K"), parts.map(q => q.k));
+    gl.uniform1i(at("count"), parts.length); gl.uniform2f(at("view"), -turn, above); gl.uniform1f(at("coat"), coat); gl.uniform1f(at("water"), water);
+    gl.drawArrays(gl.TRIANGLES, 0, 3);
+    const x = frame * W, y = row * H;
+    c.save(); c.beginPath(); c.rect(x, y, W, H); c.clip();
+    if (water > 0) { // its reflection and the waves from the breast
+      const line = y + H - 2 * (4 + WATER), k = frame * 2 / FRAMES % 1;
+      for (let i = 0; i < 12; i++) { c.globalAlpha = .42 * (1 - i / 12); c.drawImage(gpu, 0, line - y - 1 - i, W, 1, x, line + i, W, 1); }
+      c.globalAlpha = 1;
+      c.save(); c.beginPath(); c.rect(x, y, W, line - y + 1); c.clip(); c.drawImage(gpu, x, y); c.restore();
+      c.strokeStyle = "rgb(" + LIGHT.back.map((v, i) => 150 + 50 * Math.min(2, v + LIGHT.sky[i])) + ")"; c.lineCap = "round"; c.lineWidth = 1.6;
+      c.globalAlpha = .8 - .5 * k; c.beginPath(); c.moveTo(x + 102 + 5 * k, line - 1); c.quadraticCurveTo(x + 88, line + 5 + 2 * k, x + 54, line + 5 + 2 * k); c.stroke();
+      c.globalAlpha = .5; c.beginPath(); c.moveTo(x + 30 - 8 * k, line); c.lineTo(x + 20 - 12 * k, line); c.stroke();
+    } else c.drawImage(gpu, x, y);
+    c.restore();
+  }
+});
+document.body.append(Object.assign(new Image(), { src: sheet.toDataURL() }));
+</script>

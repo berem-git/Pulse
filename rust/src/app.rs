@@ -121,7 +121,7 @@ fn exit_code(result: Res<Value>) -> i32 {
 /// Parts of the program answer and its files are in place. The logic is checked by `cargo test`.
 fn selftest() -> Res<String> {
     for file in ["index.html", "studio.css", "studio.js", "disks.js", "tools.js", "tweaks.js", "look.js", "wallpaper.js", "wallpaper.html", "gpu.js", "limits.js", "ram.js", "overlay.js", "processes.js", "net.js", "icon.png", "scenes/0.png", "weather/landscapes.png", "weather/banks.png",
-        "weather/winter.png"] {
+        "weather/winter.png", "weather/animals-0.png", "weather/animals-1.png", "weather/animals-2.png", "weather/animals-3.png", "weather/animals-4.png"] {
         if !folder().join("wwwroot").join(file).is_file() {
             return Err(format!("selftest: нет файла wwwroot/{file}"));
         }
