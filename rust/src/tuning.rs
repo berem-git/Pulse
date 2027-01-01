@@ -8,6 +8,7 @@ use std::thread::sleep;
 use std::time::Duration;
 
 const SLEPT: i64 = 15_000; // no pass for longer: the PC was asleep
+const TRIAL: i64 = 120_000; // the PC going down this soon after a write counts as caused by it: nobody switches a black screen off at once
 const CHECK: u32 = 5; // passes between two looks at what the card holds
 const REWRITES: u32 = 3; // when Pulse goes first and another program writes over it
 const BAND: usize = 25; // points under the cap that move with it: under load the card settles a little below the cap
@@ -228,6 +229,14 @@ fn close(a: &[i32], b: &[i32], bin: i32) -> bool {
     a.len() == b.len() && a.iter().zip(b).all(|(a, b)| (a - b).abs() <= bin)
 }
 
+/// What the next start finds if this one does not end well.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Mark {
+    Trial, // written a moment ago: the profile is left out then
+    Held,  // runs well: only the fans have to be given back
+    Gone,  // the card is with the driver
+}
+
 /// What the profiles ask for against what the card may take, once per pass.
 pub struct Engine {
     pub card: Box<dyn Card>,
@@ -242,12 +251,13 @@ pub struct Engine {
     pass: u32,
     rewrites: u32,
     last: Option<i64>,
-    mark: Box<dyn FnMut(bool)>, // true before the first write, false once the card is given back
+    trial: Option<i64>, // when it ends
+    mark: Box<dyn FnMut(Mark)>,
 }
 
 impl Engine {
-    pub fn new(card: Box<dyn Card>, mark: Box<dyn FnMut(bool)>) -> Self {
-        Self { card, mark, on: false, first: false, active: None, blocked: None, stock: vec![], applied: None, sent: None, fan: None, pass: 0, rewrites: 0, last: None }
+    pub fn new(card: Box<dyn Card>, mark: Box<dyn FnMut(Mark)>) -> Self {
+        Self { card, mark, on: false, first: false, active: None, blocked: None, stock: vec![], applied: None, sent: None, fan: None, pass: 0, rewrites: 0, last: None, trial: None }
     }
 
     pub fn applied(&self) -> Option<&Profile> {
@@ -273,7 +283,10 @@ impl Engine {
         if let Err(e) = self.drive(&want, slept, rival) {
             self.give_back(rival);
             self.blocked = Some(e);
-            (self.mark)(true); // the next start does not try it again either
+            (self.mark)(Mark::Gone); // the PC runs on: the next start may try again
+        } else if self.trial.is_some_and(|end| now >= end) {
+            self.trial = None;
+            (self.mark)(Mark::Held);
         }
     }
 
@@ -318,7 +331,8 @@ impl Engine {
     }
 
     fn apply(&mut self, want: &Profile) -> Res<()> {
-        (self.mark)(true);
+        (self.mark)(Mark::Trial);
+        self.trial = self.last.map(|now| now + TRIAL);
         self.applied = None;
         let done = self.write(want);
         if done.is_err() {
@@ -392,7 +406,7 @@ impl Engine {
 
     /// Takes back what Pulse wrote. What another program has changed since then is its own and stays.
     fn give_back(&mut self, rival: bool) {
-        self.applied = None;
+        (self.applied, self.trial) = (None, None);
         let (sent, fan) = (self.sent.take(), self.fan.take());
         if sent.is_none() && fan.is_none() {
             return;
@@ -415,7 +429,7 @@ impl Engine {
         ) {
             let _ = self.card.release_fans();
         }
-        (self.mark)(false);
+        (self.mark)(Mark::Gone);
     }
 
     /// The end of Pulse: the clocks stay until the PC restarts, as with Afterburner. The fans need a program that drives them.
@@ -424,7 +438,7 @@ impl Engine {
             let _ = self.card.release_fans();
         }
         if self.blocked.is_none() {
-            (self.mark)(false);
+            (self.mark)(Mark::Gone);
         }
     }
 }
@@ -691,6 +705,39 @@ mod tests {
         fake.writes();
         e.tick(114_000, false);
         assert!(fake.writes().is_empty());
+    }
+
+    /// The next start leaves a profile out only when the PC went down right after it was written.
+    #[test]
+    fn a_written_profile_is_on_trial_at_first() {
+        let (fake, marks) = (Fake::new(), Rc::new(RefCell::new(vec![])));
+        let mut e = engine(&fake);
+        let log = marks.clone();
+        e.mark = Box::new(move |mark| log.borrow_mut().push(mark));
+        e.active = Some(quiet());
+        for i in 0..TRIAL / 2000 {
+            e.tick(i * 2000, false);
+        }
+        assert_eq!(marks.take(), [Mark::Trial]);
+        for i in 0..30 {
+            e.tick(TRIAL + i * 2000, false);
+        }
+        assert_eq!(marks.take(), [Mark::Held]);
+        fake.hold(&[0; 127]);
+        e.tick(1_000_000, false); // after sleep it is written again
+        assert_eq!(marks.take(), [Mark::Trial]);
+        fake.hold(&[0; 127]); // the driver crashed, the PC runs on
+        for i in 1..=5 {
+            e.tick(1_000_000 + i * 2000, false);
+        }
+        assert!(e.blocked.is_some() && marks.take().last() == Some(&Mark::Gone));
+        (e.blocked, e.active) = (None, Some(Profile { memory: 100, ..quiet() }));
+        fake.with(|pc| pc.refuses = true);
+        e.tick(1_012_000, false);
+        assert!(e.blocked.is_some() && marks.take() == [Mark::Trial, Mark::Gone]);
+        // Left out from the start on: stays so until the user decides.
+        e.quit();
+        assert!(marks.take().is_empty());
     }
 
     #[test]

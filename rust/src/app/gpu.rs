@@ -7,11 +7,12 @@ use crate::geforce::GeForce;
 use crate::import;
 use crate::radeon_tuning;
 use crate::shared::{Moment, Res, running, ticks};
-use crate::tuning::{CAPS, Card, Engine, Profile, Settings, State, fitted, presets, seen_stock};
+use crate::tuning::{CAPS, Card, Engine, Mark, Profile, Settings, State, fitted, presets, seen_stock};
 use serde_json::{Value, json};
 use std::fs;
+use std::io::Write;
 use std::os::windows::process::CommandExt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::thread;
@@ -75,6 +76,24 @@ fn mark() -> PathBuf {
     folder().join("gpu-running.txt")
 }
 
+const HELD: &str = "held";
+
+fn leave(file: &Path, mark: Mark) {
+    let _ = match mark {
+        Mark::Gone => fs::remove_file(file),
+        // On the disk before the card is written: the PC may go down the next moment.
+        Mark::Trial | Mark::Held => fs::File::create(file).and_then(|mut file| {
+            file.write_all(if mark == Mark::Held { HELD.as_bytes() } else { b"" })?;
+            file.sync_all()
+        }),
+    };
+}
+
+/// The crash came right after the write. A file the crash has damaged counts as such too.
+fn on_trial(file: &Path) -> bool {
+    file.is_file() && fs::read(file).ok().as_deref() != Some(HELD.as_bytes())
+}
+
 fn card() -> Res<Box<dyn Card>> {
     match GeForce::open() {
         Ok(card) => Ok(Box::new(card)),
@@ -127,7 +146,7 @@ struct Tuner {
 
 impl Tuner {
     fn new() -> Self {
-        let halted = mark().is_file().then(|| "В прошлый раз Pulse или компьютер завершились аварийно, поэтому профиль видеокарты не включён. Нажмите «Применить», чтобы включить его снова, а если были сбои, выберите профиль помягче.".into());
+        let halted = on_trial(&mark()).then(|| "В прошлый раз компьютер или Pulse аварийно завершились сразу после включения профиля видеокарты, поэтому сейчас он не включён. Нажмите «Применить», чтобы включить его снова, а если были сбои, выберите профиль помягче.".into());
         Self { settings: Settings::default(), engine: None, error: None, halted, told: false, rival: None, pass: 0, next: ticks() + START, guarded: false }
     }
 
@@ -215,10 +234,10 @@ impl Tuner {
             match card() {
                 Ok(mut card) => {
                     // Left by a Pulse that was killed.
-                    if self.halted.is_some() && rival(Some(&*card)).is_none() {
+                    if mark().is_file() && rival(Some(&*card)).is_none() {
                         let _ = card.release_fans();
                     }
-                    self.engine = Some(Engine::new(card, Box::new(|on| { let _ = if on { fs::write(mark(), "") } else { fs::remove_file(mark()) }; })));
+                    self.engine = Some(Engine::new(card, Box::new(|now| leave(&mark(), now))));
                     self.error = None;
                     self.take_settings();
                 }
@@ -550,6 +569,20 @@ mod tests {
         }
         assert!(forgives(&Order::Use("uv1".into()), true) && forgives(&Order::Apply(Profile::default()), true));
         assert!(forgives(&set(true), false) && !forgives(&set(false), false));
+    }
+
+    #[test]
+    fn only_a_crash_right_after_the_write_leaves_a_profile_out() {
+        let file = std::env::temp_dir().join(format!("pulse-gpu-mark-{}", std::process::id()));
+        assert!(!on_trial(&file));
+        leave(&file, Mark::Trial);
+        assert!(on_trial(&file));
+        leave(&file, Mark::Held);
+        assert!(file.is_file() && !on_trial(&file), "the fans still have to be given back");
+        fs::write(&file, [0; 4]).unwrap(); // what a crash may leave of a file
+        assert!(on_trial(&file));
+        leave(&file, Mark::Gone);
+        assert!(!file.exists());
     }
 
     #[test]
