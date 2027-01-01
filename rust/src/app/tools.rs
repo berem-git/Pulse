@@ -9,7 +9,7 @@ use crate::disk::DiskIndex;
 use crate::monitor::{self, BOARD, CPU, GPU, MEMORY};
 use crate::number::grouped;
 use crate::overlay;
-use crate::shared::{Hardware, Moment, Res, ticks};
+use crate::shared::{Hardware, Moment, Res, hurry, ticks};
 use crate::tweaks;
 use rayon::prelude::*;
 use serde::{Serialize, Serializer};
@@ -173,6 +173,7 @@ impl App {
             let (sender, receiver) = mpsc::channel::<Reading>();
             let busy = m.busy.clone();
             thread::spawn(move || {
+                hurry();
                 let mut cards = Cards::new();
                 for wanted in receiver {
                     let _ = attempt(|| { // a readout only

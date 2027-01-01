@@ -1,5 +1,6 @@
 //! The frames of one program, counted from the events of Windows (ETW) as PresentMon does it. Nothing is put into the program itself.
 use crate::disk::Res;
+use crate::shared::hurry;
 use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError};
@@ -44,6 +45,9 @@ impl Seen {
             chains.retain(|_, times| times.back().is_some_and(|last| time - last < 3 * SECOND));
         }
         let times = chains.entry(chain).or_default();
+        if times.back().is_some_and(|last| time - last > 3 * SECOND) { // the game was out of sight: that was no slow frame
+            times.clear();
+        }
         times.push_back(time);
         if times.len() > KEPT + 1 {
             times.pop_front();
@@ -121,6 +125,7 @@ impl Frames {
         }
         let seen = self.seen.clone(); // what `Context` points to lives as long as the thread
         self.reader = Some(thread::spawn(move || {
+            hurry();
             unsafe {
                 let _ = ProcessTrace(&[trace], None, None); // until the session is stopped
                 let _ = CloseTrace(trace);
@@ -273,9 +278,14 @@ mod tests {
     fn only_the_last_frames_are_kept() {
         let seen = Seen::default();
         (0..5000).for_each(|i| seen.add(Chain::Kernel, i * 1000));
-        let chains = seen.chains();
-        let times = main_chain(&chains, 5_000_000).unwrap().1;
-        assert_eq!((times.len(), durations(times).len()), (KEPT + 1, COUNTED));
+        {
+            let chains = seen.chains();
+            let times = main_chain(&chains, 5_000_000).unwrap().1;
+            assert_eq!((times.len(), durations(times).len()), (KEPT + 1, COUNTED));
+        }
+        // Back in the game after a minute: counted anew.
+        (0..10).for_each(|i| seen.add(Chain::Kernel, 60 * SECOND + i * 1000));
+        assert_eq!(seen.chains()[&Chain::Kernel].len(), 10);
     }
 
     /// As administrator, with a game or anything that draws in front: `cargo test --lib frames -- --ignored --nocapture`

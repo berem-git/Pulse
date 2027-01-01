@@ -1,6 +1,7 @@
 //! The readings over a game, in a window of Pulse that lets the mouse through. Nothing is put into the game, so nothing is seen over the old exclusive
 //! full screen. Runs on a thread of its own: once a second it looks what is in front, and only over a game it counts frames, asks for sensors,
-//! listens for its key and draws: the numbers twice a second, the graph with every tick of the clock of Windows.
+//! listens for its key and draws: the numbers twice a second, the graph with every tick of the clock of Windows. A game stays one until its
+//! window is gone: the Start menu, a screenshot or a chat over it change nothing, minimized or behind a maximized window it only has the readings hidden.
 use crate::cpu;
 use crate::disk::Res;
 use crate::frames::Frames;
@@ -8,7 +9,7 @@ use crate::gdi::gdi_start;
 use crate::monitor::{self, BOARD, CPU, Found, GPU, MEMORY, MODULES, lows};
 use crate::programs::base64;
 use crate::removal::expand;
-use crate::shared::process_path;
+use crate::shared::{hurry, process_path};
 use crate::panel::{Bitmap, Brush, Family, Font, Format, Graphics, Pen, argb, check, made};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -556,7 +557,7 @@ fn picture(settings: &Settings, found: &Found) -> Res<Vec<u8>> {
 const CHANGED: u32 = WM_APP + 1;
 const TIMER: usize = 1;
 const SLOW: u32 = 1000; // ms between two looks at what is in front
-const CALM: u32 = 100; // the same over a game
+const CALM: u32 = 100; // the same over a game, and while the game is out of sight: they are back at once
 const FAST: u32 = 15; // with a graph: every tick of the clock of Windows, 64 a second
 const FIRST: u32 = 6; // changes of the numbers that come every half a second: right after the start the sensors are still being read
 const BATCH: Duration = Duration::from_millis(40); // of frames: well below `BEHIND`
@@ -619,6 +620,7 @@ pub fn stop() {
 }
 
 fn run() {
+    hurry();
     // Real pixels on every monitor.
     unsafe { SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
     let window = match create() {
@@ -628,7 +630,7 @@ fn run() {
             return;
         }
     };
-    let mut overlay = Overlay { window, settings: Settings::default(), process: 0, other: false, playing: false, hidden: false, frames: None, canvas: None, look: None, found: Found::default(), pace: Pace::default(),
+    let mut overlay = Overlay { window, settings: Settings::default(), game: HWND::default(), process: 0, judged: 0, playing: false, hidden: false, frames: None, canvas: None, look: None, found: Found::default(), pace: Pace::default(),
         flushed: None, drawn: None, changes: 0, pause: 0, shown: false, listening: false, pressed: false };
     WINDOW.store(window.0 as isize, Relaxed);
     overlay.change();
@@ -659,26 +661,56 @@ fn create() -> windows::core::Result<HWND> {
     }
 }
 
-/// The program in front and its screen, when its window fills that. Not the desktop, not Pulse.
-fn front() -> Option<(u32, RECT)> {
-    let owner = |window| {
-        let mut process = 0;
-        unsafe { GetWindowThreadProcessId(window, Some(&mut process)) };
-        process
-    };
+/// 0 when the window is gone.
+fn owner(window: HWND) -> u32 {
+    let mut process = 0;
+    unsafe { GetWindowThreadProcessId(window, Some(&mut process)) };
+    process
+}
+
+/// A maximized window reaches over the edges where the taskbar hides itself.
+fn maximized(window: HWND) -> bool {
+    unsafe { IsZoomed(window).as_bool() && GetWindowLongW(window, GWL_STYLE) as u32 & WS_CAPTION.0 == WS_CAPTION.0 }
+}
+
+/// The screen a window fills; a minimized one fills none.
+fn filled(window: HWND) -> Option<RECT> {
+    let (mut place, mut monitor) = (RECT::default(), MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() });
     unsafe {
-        let window = GetForegroundWindow();
-        let process = owner(window);
-        if process == 0 || process == GetCurrentProcessId() || process == owner(GetShellWindow()) {
-            return None;
-        }
-        let (mut place, mut monitor) = (RECT::default(), MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() });
         GetWindowRect(window, &mut place).ok()?;
         GetMonitorInfoW(MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST), &mut monitor).ok().ok()?;
-        // A maximized window reaches over the edges where the taskbar hides itself.
-        let ordinary = IsZoomed(window).as_bool() && GetWindowLongW(window, GWL_STYLE) as u32 & WS_CAPTION.0 == WS_CAPTION.0;
-        (!ordinary && fills(place, monitor.rcMonitor)).then_some((process, monitor.rcMonitor))
+        (IsWindowVisible(window).as_bool() && !maximized(window) && fills(place, monitor.rcMonitor)).then_some(monitor.rcMonitor)
     }
+}
+
+/// The program that fills a screen with this window. Not the desktop, not Pulse.
+fn program_over_screen(window: HWND) -> Option<u32> {
+    let process = owner(window);
+    (process != 0 && process != unsafe { GetCurrentProcessId() } && process != owner(unsafe { GetShellWindow() }) && filled(window).is_some()).then_some(process)
+}
+
+/// Nothing of the game can be seen behind a maximized window on its screen.
+fn covered(game: HWND, front: HWND) -> bool {
+    front != game && maximized(front) && unsafe { MonitorFromWindow(front, MONITOR_DEFAULTTONEAREST) == MonitorFromWindow(game, MONITOR_DEFAULTTONEAREST) }
+}
+
+/// Keeps `window` over the game. In front the game has it on top of everything, again and again: a game may put its own window there. Else it is
+/// right above the game: what is open over the game is over the readings too, as if the game had drawn them.
+fn raise(window: HWND, game: HWND, front: HWND) {
+    let above = |window| unsafe { GetWindow(window, GW_HWNDPREV) }.ok();
+    let place = if front == game {
+        // A walk through windows that come and go may never end.
+        if !std::iter::successors(above(window), |&next| above(next)).take(1000).any(|next| next == game) {
+            return;
+        }
+        HWND_TOPMOST
+    } else {
+        match above(game) {
+            Some(next) if next == window => return,
+            next => next.unwrap_or(HWND_TOPMOST),
+        }
+    };
+    let _ = unsafe { SetWindowPos(window, place, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE) };
 }
 
 fn fills(window: RECT, screen: RECT) -> bool {
@@ -720,9 +752,10 @@ fn held() -> u32 {
 struct Overlay {
     window: HWND,
     settings: Settings,
-    process: u32,  // the program that fills the screen
-    other: bool,   // and is no game, see is_game
-    playing: bool, // and draws frames all the time
+    game: HWND,    // the last one that was in front, until it is gone
+    process: u32,  // its program, 0: no game
+    judged: u32,   // the last program that filled the screen in front: is_game is not asked about it again
+    playing: bool, // the game draws frames all the time
     hidden: bool,  // by the key, until Pulse starts anew
     frames: Option<Frames>,
     canvas: Option<Canvas>,
@@ -740,7 +773,11 @@ struct Overlay {
 
 impl Overlay {
     fn change(&mut self) {
-        self.settings = lock(&SETTINGS).clone().unwrap_or_default();
+        let settings = lock(&SETTINGS).clone().unwrap_or_default();
+        if settings.games != self.settings.games {
+            self.rest(); // the game may be none any more
+        }
+        self.settings = settings;
         self.drawn = None;
         if self.settings.on {
             self.tick();
@@ -758,42 +795,57 @@ impl Overlay {
         }
     }
 
-    /// No game in front: nothing is counted, read or listened to.
+    /// No game: nothing is counted, read or listened to.
     fn rest(&mut self) {
         self.hide();
         self.listen(false);
-        (self.process, self.playing, self.canvas) = (0, false, None);
+        (self.game, self.process, self.judged, self.playing, self.frames, self.canvas) = (HWND::default(), 0, 0, false, None, None);
     }
 
+    /// The frames are still counted: to start that anew takes seconds.
     fn hide(&mut self) {
         NEEDS.store(0, Relaxed);
         if std::mem::take(&mut self.shown) {
             let _ = unsafe { ShowWindow(self.window, SW_HIDE) };
         }
-        (self.frames, self.drawn, self.changes) = (None, None, 0);
+        (self.drawn, self.changes) = (None, 0);
     }
 
     fn tick(&mut self) {
-        let Some((process, screen)) = front() else {
+        let front = unsafe { GetForegroundWindow() };
+        if self.process != 0 && owner(self.game) != self.process {
             self.rest();
-            self.every(SLOW);
-            return;
-        };
-        if process != self.process {
-            self.rest();
-            self.process = process;
-            let path = process_path(process).filter(|path| !Path::new(&path.to_lowercase()).starts_with(expand("%SystemRoot%").to_lowercase()));
-            self.other = path.as_ref().is_none_or(|path| !self.settings.games.get(path).copied().unwrap_or_else(|| is_game(path)));
-            if let Some(path) = path {
-                let mut status = lock(&STATUS);
-                (status.last, status.is_game) = (path, !self.other);
+        }
+        if let Some(process) = program_over_screen(front) {
+            if process != self.judged {
+                let path = process_path(process).filter(|path| !Path::new(&path.to_lowercase()).starts_with(expand("%SystemRoot%").to_lowercase()));
+                let game = path.as_ref().is_some_and(|path| self.settings.games.get(path).copied().unwrap_or_else(|| is_game(path)));
+                if game && process != self.process {
+                    self.rest();
+                    self.process = process;
+                }
+                self.judged = process;
+                if let Some(path) = path {
+                    let mut status = lock(&STATUS);
+                    (status.last, status.is_game) = (path, game);
+                }
+            }
+            if process == self.process {
+                self.game = front;
             }
         }
-        if self.other || self.playing && self.hidden {
+        self.listen(self.playing && front == self.game);
+        if self.process == 0 || self.playing && self.hidden {
             self.every(SLOW);
             return;
         }
+        let Some(screen) = filled(self.game).filter(|_| !covered(self.game, front)) else {
+            self.hide();
+            self.every(CALM);
+            return;
+        };
         let result = self.show(screen);
+        raise(self.window, self.game, front);
         let graph = self.settings.shown().iter().any(|row| row.kind == Kind::Graph);
         self.every(if !self.playing { SLOW } else if graph { FAST } else { CALM });
         lock(&STATUS).error = result.err().unwrap_or_default();
@@ -831,7 +883,6 @@ impl Overlay {
             }
         }
         (self.pace.now, self.pace.frames) = frames.recent(GRAPH_SECONDS + BEHIND);
-        self.listen(true);
         self.draw(screen)
     }
 
@@ -870,12 +921,13 @@ impl Overlay {
         let update = UPDATELAYEREDWINDOWINFO { cbSize: size_of::<UPDATELAYEREDWINDOWINFO>() as u32, pptDst: &place, psize: &extent, hdcSrc: canvas.dc, pptSrc: &from, pblend: &blend, dwFlags: ULW_ALPHA, prcDirty: &changed, ..Default::default() };
         unsafe {
             UpdateLayeredWindowIndirect(self.window, &update).ok().map_err(|e| e.message())?;
-            if whole { // again and again: a game may put its own window on top
-                let _ = SetWindowPos(self.window, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | if self.shown { Default::default() } else { SWP_SHOWWINDOW });
-                self.drawn = Some(Instant::now());
+            if !std::mem::replace(&mut self.shown, true) {
+                let _ = ShowWindow(self.window, SW_SHOWNA);
             }
         }
-        self.shown = true;
+        if whole {
+            self.drawn = Some(Instant::now());
+        }
         Ok(())
     }
 
@@ -904,7 +956,12 @@ impl Overlay {
         if down && !repeated && held() == self.settings.key >> 16 {
             self.hidden = !self.hidden;
             lock(&STATUS).hidden = self.hidden;
-            if self.hidden { self.hide() } else { self.tick() }
+            if self.hidden {
+                self.hide();
+                self.frames = None;
+            } else {
+                self.tick();
+            }
         }
     }
 }
@@ -1027,6 +1084,37 @@ mod tests {
         assert_eq!([0, 1, 2, 3].map(|at| corner(at, screen, (500, 400))).map(|p| (p.x, p.y)), [(0, 0), (3340, 0), (0, 1760), (3340, 1760)]);
     }
 
+    /// With windows that are never shown: their order is the same as of those on the screen.
+    #[test]
+    fn what_is_open_over_the_game_is_over_the_readings() {
+        let window = |style| unsafe { CreateWindowExW(WS_EX_TOOLWINDOW, w!("STATIC"), w!(""), WS_POPUP | style, 0, 0, 9, 9, None, None, None, None) }.unwrap();
+        let (readings, game, chat) = (create().unwrap(), window(WS_POPUP), window(WS_POPUP));
+        let order = |window, after| unsafe { SetWindowPos(window, after, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE) }.unwrap();
+        let over = |upper, lower| std::iter::successors(Some(lower), |&next| unsafe { GetWindow(next, GW_HWNDPREV) }.ok()).skip(1).take(1000).any(|next| next == upper);
+        for kind in [HWND_NOTOPMOST, HWND_TOPMOST] { // of the game
+            order(game, kind);
+            order(readings, HWND_BOTTOM);
+            raise(readings, game, game);
+            assert!(over(readings, game));
+            for chat_kind in [kind, HWND_TOPMOST] {
+                order(chat, chat_kind);
+                raise(readings, game, chat);
+                assert!(over(chat, readings) && over(readings, game));
+            }
+            order(game, kind); // the game comes back to the front
+            raise(readings, game, game);
+            assert!(over(readings, game));
+            order(chat, HWND_BOTTOM);
+        }
+        let browser = window(WS_CAPTION | WS_MAXIMIZE);
+        assert!(covered(game, browser) && !covered(game, chat) && !covered(game, game) && !covered(browser, browser));
+        assert!(filled(game).is_none() && owner(game) == std::process::id());
+        for window in [readings, game, chat, browser] {
+            unsafe { DestroyWindow(window) }.unwrap();
+        }
+        assert_eq!(owner(game), 0);
+    }
+
     #[test]
     fn only_a_known_game_is_one() {
         for path in [r"C:\Users\a\AppData\Roaming\Telegram Desktop\Telegram.exe", r"C:\Program Files\Google\Chrome\Application\chrome.exe", r"C:\Program Files\VideoLAN\VLC\vlc.exe",
@@ -1075,7 +1163,7 @@ mod tests {
     #[ignore]
     fn the_window_lets_everything_through() {
         let before = unsafe { GetForegroundWindow() };
-        let mut overlay = Overlay { window: create().unwrap(), settings: Settings { corner: 3, ..Default::default() }, process: 0, other: false, playing: true, hidden: false, frames: None, canvas: None, look: None,
+        let mut overlay = Overlay { window: create().unwrap(), settings: Settings { corner: 3, ..Default::default() }, game: HWND::default(), process: 0, judged: 0, playing: true, hidden: false, frames: None, canvas: None, look: None,
             found: example().0, pace: example().1, flushed: None, drawn: None, changes: 0, pause: 0, shown: false, listening: false, pressed: false };
         let screen = RECT { left: 0, top: 0, right: 1920, bottom: 1080 };
         overlay.draw(screen).unwrap();

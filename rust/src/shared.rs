@@ -5,7 +5,7 @@ use std::sync::{Arc, OnceLock};
 use windows::Win32::Foundation::FILETIME;
 use windows::Win32::System::Diagnostics::ToolHelp::{CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS};
 use windows::Win32::System::SystemInformation::{GetSystemTimePreciseAsFileTime, GetTickCount64};
-use windows::Win32::System::Threading::{OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW};
+use windows::Win32::System::Threading::{GetCurrentThread, OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW, SetThreadPriority, THREAD_PRIORITY_HIGHEST};
 use windows::core::{Owned, PWSTR};
 use windows::Win32::System::Time::{FileTimeToSystemTime, SystemTimeToFileTime, SystemTimeToTzSpecificLocalTime};
 
@@ -135,6 +135,12 @@ pub fn process_path(process: u32) -> Option<String> {
         QueryFullProcessImageNameW(*process, PROCESS_NAME_WIN32, PWSTR(path.as_mut_ptr()), &mut length).ok()?;
     }
     Some(String::from_utf16_lossy(&path[..length as usize]))
+}
+
+/// For a thread that works a little and often. The task scheduler, or a rule of the owner in another program, may give Pulse less than a game has:
+/// under full load such a thread waited for up to 2.6 s, and the readings over the game stood still.
+pub fn hurry() {
+    let _ = unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST) };
 }
 
 /// Milliseconds since Windows started.
