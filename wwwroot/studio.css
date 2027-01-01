@@ -368,9 +368,13 @@ body.mini {grid-template-columns:72px 1fr}
 #lookStatus:empty{min-height:0;margin:0}
 #lookBody>.studioLine{margin-bottom:14px}
 .wallItem{position:relative;display:grid}
-.wallRemove{position:absolute;top:8px;right:8px;width:28px;height:28px;border-radius:50%;background:rgba(10,11,18,.75);color:#fff;font-size:16px;line-height:1}
+.wallItem.moved{opacity:.6}
+.wallRemove,.wallItem .grip{position:absolute;top:8px;right:8px;width:28px;height:28px;border-radius:50%;background:rgba(10,11,18,.75);color:#fff;font-size:16px;line-height:1}
 .wallRemove:hover{background:#c0304a}
-.wallRemove:focus-visible{outline:2px solid #c497ff;outline-offset:2px}
+.wallItem .grip{right:auto;left:8px;cursor:grab;touch-action:none}
+.wallItem .grip:hover{background:#a64dff}
+.wallItem.moved .grip{cursor:grabbing}
+.wallRemove:focus-visible,.wallItem .grip:focus-visible{outline:2px solid #c497ff;outline-offset:2px}
 .wallSign{position:absolute;inset:0;display:grid;place-items:center;color:rgba(255,255,255,.55);font-size:15px;font-style:normal;font-weight:600}
 #wall .lookTile img,.films .lookTile img{object-fit:cover}
 .films .lookTile:disabled{opacity:.55}.lookTile.waiting{border-color:#c497ff}.films .lookTile.waiting,.utility button.waiting:disabled{opacity:1}
@@ -409,6 +413,7 @@ body.mini {grid-template-columns:72px 1fr}
 #wall .wallError{color:var(--warn)}
 .wallAdd{gap:10px;justify-content:flex-start;margin-bottom:16px}
 .wallAdd input{flex:0 1 360px;min-width:0}.wallAdd button{flex:none;white-space:nowrap}
+#wall .lookLine input[type=range]{max-width:366px}#wall .lookLine output{width:88px;white-space:nowrap}
 #wall .lookLine input[type=time]{flex:none;width:130px}
 #gpu .card,#processor .card,#ram .card{margin-bottom:16px}
 #gpuTop,#cpuTop,#ramTop{padding:20px 22px}

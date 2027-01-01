@@ -45,8 +45,8 @@
   }
   function range(setting,value,change,preview){
     const label=node("label",setting.title,"lookLine"),input=node("input"),out=node("output");
-    Object.assign(input,{type:"range",min:setting.min,max:setting.max,value:value??setting.normal});
-    const show=()=>{out.textContent=input.value;preview?.(setting.key,input.value)};
+    Object.assign(input,{type:"range",min:setting.min,max:setting.max,step:setting.step??1,value:value??setting.normal});
+    const show=()=>{out.textContent=setting.text?.(+input.value)??input.value;input.setAttribute("aria-valuetext",out.textContent);preview?.(setting.key,input.value)};
     input.oninput=show;input.onchange=()=>change(+input.value);show();
     label.append(input,out);return label;
   }

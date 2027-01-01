@@ -55,7 +55,9 @@ pub struct Settings {
     pub since: i64, // when `current` was chosen, ms in UTC
     pub screens: BTreeMap<String, String>, // monitors with an item of their own
     pub change: Change,
-    pub minutes: i64, // between two items of `Round`
+    pub seconds: i64, // between two items of `Round`
+    #[serde(skip_serializing)]
+    pub minutes: i64, // the same in the files of 2.16.0 and before, 0: none
     pub night: String,
     pub dusk: i64, // minutes after midnight
     pub dawn: i64,
@@ -67,7 +69,7 @@ pub struct Settings {
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { on: false, items: vec![], current: String::new(), since: 0, screens: BTreeMap::new(), change: Change::Off, minutes: 60, night: String::new(), dusk: 21 * 60, dawn: 7 * 60,
+        Self { on: false, items: vec![], current: String::new(), since: 0, screens: BTreeMap::new(), change: Change::Off, seconds: 60, minutes: 0, night: String::new(), dusk: 21 * 60, dawn: 7 * 60,
             volume: 0, speed: 100, brightness: 100, fit: Fit::Cover }
     }
 }
@@ -110,10 +112,35 @@ impl Settings {
             self.night = self.current.clone();
         }
         self.on &= !self.items.is_empty();
-        self.minutes = self.minutes.clamp(1, 24 * 60);
+        if self.change == Change::Round && self.minutes > 0 {
+            self.seconds = self.minutes.saturating_mul(60);
+        }
+        (self.minutes, self.seconds) = (0, self.seconds.clamp(10, 24 * 60 * 60));
         (self.dusk, self.dawn) = (self.dusk.clamp(0, 24 * 60 - 1), self.dawn.clamp(0, 24 * 60 - 1));
         (self.volume, self.speed, self.brightness) = (self.volume.clamp(0, 100), self.speed.clamp(25, 200), self.brightness.clamp(20, 100));
         self
+    }
+
+    /// The item `Round` has come to, and when it did.
+    fn turn(&self, now: Moment) -> Option<(&Item, i64)> {
+        let first = self.items.iter().position(|item| item.id == self.current)?;
+        let (every, passed) = (self.seconds * 1000, (now.utc - self.since).max(0));
+        Some((&self.items[(first + (passed / every) as usize) % self.items.len()], self.since + passed / every * every))
+    }
+
+    /// Changes the settings. `Round` goes on from what is on the desktop, whatever happens to the list.
+    pub fn edit(&self, now: Moment, edit: impl FnOnce(&mut Self) -> Res<()>) -> Res<Self> {
+        let mut old = self.clone();
+        if let Some((item, since)) = self.turn(now).filter(|_| self.change == Change::Round) {
+            (old.current, old.since) = (item.id.clone(), since);
+        }
+        let mut new = old.clone();
+        edit(&mut new)?;
+        new = new.sane();
+        if (&new.current, new.change, new.seconds) != (&old.current, old.change, old.seconds) {
+            new.since = now.utc;
+        }
+        Ok(new)
     }
 
     /// What a monitor shows at this moment. Counted from the clock alone: a restart changes nothing.
@@ -124,11 +151,7 @@ impl Settings {
         }
         match self.change {
             Change::Off => find(&self.current),
-            Change::Round => {
-                let first = self.items.iter().position(|item| item.id == self.current)?;
-                let steps = (now.utc - self.since).max(0) / (self.minutes * 60_000);
-                self.items.get((first + steps as usize) % self.items.len())
-            }
+            Change::Round => self.turn(now).map(|(item, _)| item),
             Change::Night => {
                 let minute = day_ms(now.local) / 60_000;
                 let dark = if self.dusk <= self.dawn { (self.dusk..self.dawn).contains(&minute) } else { minute >= self.dusk || minute < self.dawn };
@@ -192,7 +215,7 @@ fn work(read: &dyn Fn() -> Res<Settings>, player: &Path, data: &Path) -> Result<
                 settings = new;
             }
             if news || READY.load(Relaxed) != 0 || message.hwnd == window && message.message == WM_TIMER {
-                if LOST.load(Relaxed) || !look(&mut screens, &settings, parent)? {
+                if LOST.load(Relaxed) || !look(&mut screens, &settings, parent, news)? {
                     code = AGAIN;
                     break;
                 }
@@ -319,8 +342,8 @@ fn saving_battery() -> bool {
     unsafe { GetSystemPowerStatus(&mut power) }.is_ok() && power.SystemStatusFlag == 1
 }
 
-/// False when the windows of the wallpapers have to be made anew.
-fn look(screens: &mut [Screen], settings: &Settings, parent: HWND) -> Result<bool> {
+/// False when the windows of the wallpapers have to be made anew. `news`: the settings have changed.
+fn look(screens: &mut [Screen], settings: &Settings, parent: HWND, news: bool) -> Result<bool> {
     let (idle, windows, now) = (LOCKED.load(Relaxed) || saving_battery(), windows(), Moment::now());
     let ready = READY.swap(0, Relaxed);
     let mut covered = 0;
@@ -334,7 +357,9 @@ fn look(screens: &mut [Screen], settings: &Settings, parent: HWND) -> Result<boo
             (screen.ready, screen.told) = (true, String::new());
         }
         if let Some(item) = settings.choice(&screen.monitor.name, now) {
-            screen.show(&item.source, settings, paused, i)?;
+            // Behind a game nothing is loaded by the clock: the next one comes when the desktop is back.
+            let source = if paused && !news && !screen.source.is_empty() { screen.source.clone() } else { item.source.clone() };
+            screen.show(&source, settings, paused, i)?;
         }
         screen.keep_behind_icons(parent);
     }
@@ -535,7 +560,7 @@ mod tests {
 
     fn settings() -> Settings {
         let item = |id: &str| Item { id: id.into(), name: id.into(), source: format!(r"C:\{id}.mp4") };
-        Settings { on: true, items: ["a", "b", "c"].map(item).into(), current: "b".into(), night: "c".into(), minutes: 10, ..Default::default() }
+        Settings { on: true, items: ["a", "b", "c"].map(item).into(), current: "b".into(), night: "c".into(), seconds: 600, ..Default::default() }
     }
 
     fn shown(settings: &Settings, screen: &str, minute: i64) -> String {
@@ -565,14 +590,43 @@ mod tests {
     }
 
     #[test]
+    fn the_round_goes_on_from_what_is_shown() {
+        let at = |second: i64| Moment { utc: second * 1000, local: second * 1000 };
+        let on = |s: &Settings, second| s.choice("1", at(second)).unwrap().id.clone();
+        let s = settings().edit(at(5000), |s| { (s.change, s.seconds) = (Change::Round, 10); Ok(()) }).unwrap();
+        assert_eq!([5000, 5009, 5010, 5020, 5030].map(|second| on(&s, second)), ["b", "b", "c", "a", "b"], "starts with what is chosen");
+        // «c» since 5010: it stays and is followed by its new neighbour, and the time it has left is the same.
+        let moved = s.edit(at(5014), |s| { s.items.rotate_left(2); s.items.swap(1, 2); Ok(()) }).unwrap();
+        assert_eq!([5014, 5019, 5020, 5030, 5040].map(|second| on(&moved, second)), ["c", "c", "b", "a", "c"]);
+        let slower = s.edit(at(5014), |s| { s.seconds = 60; Ok(()) }).unwrap();
+        assert_eq!([5014, 5073, 5074].map(|second| on(&slower, second)), ["c", "c", "a"]);
+        // The one the round began with, pressed while another is shown.
+        let pressed = s.edit(at(5014), |s| { s.current = "b".into(); Ok(()) }).unwrap();
+        assert_eq!([5014, 5023, 5024].map(|second| on(&pressed, second)), ["b", "b", "c"]);
+        let without = s.edit(at(5014), |s| { s.items.retain(|item| item.id != "b"); Ok(()) }).unwrap();
+        assert_eq!([5014, 5020].map(|second| on(&without, second)), ["c", "a"]);
+        let off = s.edit(at(5014), |s| { s.change = Change::Off; Ok(()) }).unwrap();
+        assert_eq!(on(&off, 9000), "c");
+    }
+
+    #[test]
+    fn minutes_of_older_versions() {
+        let read = |text: &str| serde_json::from_str::<Settings>(text).unwrap().sane();
+        let old = read(r#"{"change":"round","minutes":180}"#);
+        assert_eq!((old.seconds, serde_json::to_string(&old).unwrap().contains("minutes")), (3 * 60 * 60, false));
+        assert_eq!(read(r#"{"change":"off","minutes":60}"#).seconds, 60, "nobody has chosen that hour");
+        assert_eq!(read(r#"{"change":"round","seconds":10}"#).seconds, 10);
+    }
+
+    #[test]
     fn strange_settings_become_sane() {
         let mut s = settings();
         s.items[1].source = r"C:\virus.exe".into();
         s.screens = [("1".to_string(), "b".to_string()), ("2".into(), "c".into())].into();
-        (s.minutes, s.volume, s.speed, s.brightness, s.dusk) = (0, 900, 1, 0, 5000);
+        (s.seconds, s.volume, s.speed, s.brightness, s.dusk) = (0, 900, 1, 0, 5000);
         let s = s.sane();
         assert_eq!((s.items.len(), s.current.as_str(), s.screens.len(), s.on), (2, "a", 1, true));
-        assert_eq!((s.minutes, s.volume, s.speed, s.brightness, s.dusk), (1, 100, 25, 20, 1439));
+        assert_eq!((s.seconds, s.volume, s.speed, s.brightness, s.dusk), (10, 100, 25, 20, 1439));
         let empty = Settings { on: true, change: Change::Round, ..Default::default() }.sane();
         assert!(!empty.on && empty.choice("1", Moment::now()).is_none());
         assert_eq!(serde_json::from_str::<Settings>("{}").unwrap(), Settings::default());

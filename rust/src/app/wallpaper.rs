@@ -198,6 +198,7 @@ pub fn on_message(a: &mut App, kind: &str, m: &Value) -> Res<()> {
     match kind {
         "wall" => {}
         "wallSet" => change(a, |settings| merge(settings, &m["values"]))?,
+        "wallOrder" => change(a, |settings| { arrange(settings, &m["ids"]); Ok(()) })?,
         "wallAdd" => background(|| {
             let picked = ask(|| window::pick(Pick::Open(w!("Обои для рабочего стола"), w!("Видео, картинки и страницы"), FILES))).unwrap_or(Ok(None))?;
             let Some(path) = picked else { return Ok(()) };
@@ -335,13 +336,7 @@ pub fn off() -> Res<()> {
 
 /// Changes, saves and shows the settings.
 fn change(a: &mut App, edit: impl FnOnce(&mut Settings) -> Res<()>) -> Res<()> {
-    let (mut new, old) = (a.config.wallpaper.clone(), a.config.wallpaper.current.clone());
-    edit(&mut new)?;
-    new = new.sane();
-    if new.current != old {
-        new.since = Moment::now().utc;
-    }
-    a.config.wallpaper = new;
+    a.config.wallpaper = a.config.wallpaper.edit(Moment::now(), edit)?;
     a.save()?;
     set(&a.config.wallpaper);
     Ok(())
@@ -355,6 +350,12 @@ fn merge(settings: &mut Settings, values: &Value) -> Res<()> {
     }
     *settings = serde_json::from_value(all).map_err(|e| e.to_string())?;
     Ok(())
+}
+
+/// The list in the order of the page. What the page does not know yet stays at the end.
+fn arrange(settings: &mut Settings, ids: &Value) {
+    let ids = ids.as_array().map(Vec::as_slice).unwrap_or_default();
+    settings.items.sort_by_key(|item| ids.iter().position(|id| *id == item.id).unwrap_or(ids.len()));
 }
 
 /// Puts new wallpapers into the list and on the desktop. Known ones are only shown.
@@ -460,6 +461,18 @@ mod tests {
         merge(&mut settings, &json!({ "volume": 30, "fit": "contain", "items": [], "since": 9, "screens": { "1": "a" } })).unwrap();
         assert_eq!((settings.volume, settings.items.len(), settings.since, settings.screens.len()), (30, 1, 5, 1));
         assert!(merge(&mut settings, &json!({ "fit": "url(x)" })).is_err() && settings.volume == 30);
+    }
+
+    #[test]
+    fn the_list_takes_the_order_of_the_page() {
+        let item = |id: &str| Item { id: id.into(), name: id.into(), source: format!("{id}.mp4") };
+        let mut settings = Settings { items: ["a", "b", "c", "d"].map(item).into(), ..Default::default() };
+        let mut order = |ids: Value| {
+            arrange(&mut settings, &ids);
+            settings.items.iter().map(|item| item.id.as_str()).collect::<String>()
+        };
+        assert_eq!(order(json!(["c", "a", "gone", "b"])), "cabd");
+        assert_eq!(order(json!(null)), "cabd");
     }
 
     #[test]
