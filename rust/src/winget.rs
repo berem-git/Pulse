@@ -7,31 +7,37 @@ use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use windows::Win32::Foundation::ERROR_SUCCESS;
 use windows::Win32::Storage::Packaging::Appx::{GetPackagePathByFullName, GetPackagesByPackageFamily};
-use windows::core::{PCWSTR, PWSTR, w};
+use windows::core::{HSTRING, PWSTR};
 
 /// A command of winget: its arguments; the exit code and what it printed.
 pub(crate) type Run<'a> = &'a dyn Fn(&[&str]) -> Res<(u32, String)>;
 
-/// The program inside the package, in the folder only Windows can change. The short name `winget` lies in a folder of the user, where any
-/// program could put its own, and this process would run it as administrator.
-fn program() -> Option<PathBuf> {
-    let family = w!("Microsoft.DesktopAppInstaller_8wekyb3d8bbwe");
+/// The full name of an app of the Store this user has.
+pub(crate) fn package(family: &str) -> Option<HSTRING> {
+    let family = HSTRING::from(family);
     let (mut count, mut size) = (0, 0);
-    let mut names;
-    let mut text;
     unsafe {
-        let _ = GetPackagesByPackageFamily(family, &mut count, None, &mut size, PWSTR::null()); // only the sizes
+        let _ = GetPackagesByPackageFamily(&family, &mut count, None, &mut size, PWSTR::null()); // only the sizes
         if count == 0 {
             return None;
         }
-        names = vec![PWSTR::null(); count as usize];
-        text = vec![0u16; size as usize];
-        if GetPackagesByPackageFamily(family, &mut count, Some(names.as_mut_ptr()), &mut size, PWSTR(text.as_mut_ptr())) != ERROR_SUCCESS {
+        let mut names = vec![PWSTR::null(); count as usize];
+        let mut text = vec![0u16; size as usize];
+        if GetPackagesByPackageFamily(&family, &mut count, Some(names.as_mut_ptr()), &mut size, PWSTR(text.as_mut_ptr())) != ERROR_SUCCESS {
             return None;
         }
+        names[0].to_hstring().ok()
+    }
+}
+
+/// The program inside the package, in the folder only Windows can change. The short name `winget` lies in a folder of the user, where any
+/// program could put its own, and this process would run it as administrator.
+fn program() -> Option<PathBuf> {
+    let package = package("Microsoft.DesktopAppInstaller_8wekyb3d8bbwe")?;
+    unsafe {
         let mut path = vec![0u16; 1024];
         let mut length = path.len() as u32;
-        if GetPackagePathByFullName(PCWSTR(names[0].0), &mut length, PWSTR(path.as_mut_ptr())) != ERROR_SUCCESS {
+        if GetPackagePathByFullName(&package, &mut length, PWSTR(path.as_mut_ptr())) != ERROR_SUCCESS {
             return None;
         }
         let path = String::from_utf16_lossy(&path[..(length as usize).saturating_sub(1)]); // without the final zero

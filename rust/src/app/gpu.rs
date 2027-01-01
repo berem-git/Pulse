@@ -118,6 +118,7 @@ struct Tuner {
     engine: Option<Engine>,
     error: Option<String>, // there is no card to drive
     halted: Option<String>, // from the start on: the last run ended badly
+    told: bool,             // the user knows of it
     rival: Option<&'static str>,
     pass: u32,
     next: i64,
@@ -126,8 +127,8 @@ struct Tuner {
 
 impl Tuner {
     fn new() -> Self {
-        let halted = mark().is_file().then(|| "В прошлый раз Pulse или компьютер завершились аварийно, поэтому настройки видеокарты не включены. Если были сбои, выберите профиль помягче.".into());
-        Self { settings: Settings::default(), engine: None, error: None, halted, rival: None, pass: 0, next: ticks() + START, guarded: false }
+        let halted = mark().is_file().then(|| "В прошлый раз Pulse или компьютер завершились аварийно, поэтому профиль видеокарты не включён. Нажмите «Применить», чтобы включить его снова, а если были сбои, выберите профиль помягче.".into());
+        Self { settings: Settings::default(), engine: None, error: None, halted, told: false, rival: None, pass: 0, next: ticks() + START, guarded: false }
     }
 
     fn run(&mut self, orders: &Receiver<Order>) {
@@ -158,8 +159,11 @@ impl Tuner {
     /// Nothing to do: the thread sleeps until the next order.
     fn busy(&self) -> bool {
         let engine = self.engine.as_ref();
+        if self.halted.is_some() {
+            return self.settings.on && !self.told;
+        }
         // Switched off by restored settings: what is still on the card has to go.
-        (self.settings.on || engine.is_some_and(|e| e.applied().is_some())) && self.halted.is_none() && engine.is_none_or(|e| e.blocked.is_none() && (e.active.is_some() || e.applied().is_some()))
+        (self.settings.on || engine.is_some_and(|e| e.applied().is_some())) && engine.is_none_or(|e| e.blocked.is_none() && (e.active.is_some() || e.applied().is_some()))
     }
 
     fn obey(&mut self, order: Order) -> Res<()> {
@@ -387,7 +391,9 @@ impl Tuner {
         let Some(engine) = &mut self.engine else { return };
         let calm = engine.blocked.is_none();
         engine.tick(ticks(), rival);
-        let news = engine.blocked.clone().filter(|_| calm);
+        // A profile that was not switched on at the start is news too: on the page it looks chosen.
+        let late = !std::mem::replace(&mut self.told, true) && engine.on && engine.active.is_some();
+        let news = engine.blocked.clone().filter(|_| calm || late);
         let fans = engine.applied().is_some_and(|p| !p.fan.is_empty());
         if fans && !self.guarded {
             const NO_WINDOW: u32 = 0x0800_0000;
@@ -544,5 +550,13 @@ mod tests {
         }
         assert!(forgives(&Order::Use("uv1".into()), true) && forgives(&Order::Apply(Profile::default()), true));
         assert!(forgives(&set(true), false) && !forgives(&set(false), false));
+    }
+
+    #[test]
+    fn a_profile_left_out_after_a_crash_is_told_once() {
+        let tuner = |on, halted: Option<&str>, told| Tuner { settings: Settings { on, ..Default::default() }, halted: halted.map(Into::into), told, ..Tuner::new() };
+        assert!(tuner(true, Some("crash"), false).busy(), "the thread has to wake up to say it");
+        assert!(!tuner(true, Some("crash"), true).busy() && !tuner(false, Some("crash"), false).busy());
+        assert!(tuner(true, None, true).busy());
     }
 }

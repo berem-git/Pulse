@@ -31,11 +31,11 @@
     return row;
   }
   const megabytes=b=>Math.round(b/2**20)+" МБ";
-  // A program goes with its setting. Without that setting it may start again, so it is ended as junk only when the setting is on or is junk itself.
+  // A program goes with its setting. Without that setting it may start again, so it is ended as junk only when the setting is on.
   function owner(program){
     if(program.mark==="junk"||program.mark==="ask")return program.mark;
     const r=rows.find(r=>r.id===program.mark);
-    if(!r||r.state==="locked"&&r.mark!=="junk")return "ask";
+    if(!r||r.state==="locked")return "ask";
     return r.state==="apply"&&r.mark==="ask"?r.id:"junk";
   }
   function renderTune(){
@@ -172,12 +172,12 @@
       row("taskCeip","junk","apply",background,"Не собирать статистику использования","Программа улучшения качества."),
       row("game","junk","undo",games,"Включить игровой режим","Больше ресурсов игре."),
       row("printing","ask","apply",background,"Отключить печать","Принтеры перестанут работать, «Печать в PDF» тоже. Подходит, если вы ничего не печатаете."),
-      row("phoneLink","ask","apply","Скорость и память","Отключить «Связь с телефоном»","Звонки, сообщения и фото телефона на этом ПК перестанут работать, а сам телефон отвяжется."),
+      row("phoneApp","ask","apply","Скорость и память","Удалить «Связь с телефоном»","Звонки, сообщения и фото телефона на этом ПК и телефон в Проводнике перестанут работать. Просто закрыть программу мало: Windows запускает её снова при входе, после сна и по расписанию."),
       row("powerMode","ask","apply",games,"Режим питания «Максимальная производительность»","Процессор реже сбрасывает частоту, игры идут ровнее. Больше нагрев, шум и расход энергии."),
       row("extensions","","apply","Проводник","Показывать расширения файлов","Видно полное имя файла.")
     ],programs:[
       {id:"a",name:"Microsoft Edge Update",hint:"Проверяет обновления Edge, запустится сама по расписанию",mark:"junk",memory:9e6},
-      {id:"b",name:"PhoneExperienceHost",hint:"Связь с телефоном",mark:"phoneLink",memory:7e7},
+      {id:"b",name:"PhoneExperienceHost",hint:"Связь с телефоном",mark:"phoneApp",memory:7e7},
       {id:"c",name:"Steam",hint:"Прервутся загрузки. Если игра из Steam запущена, она может закрыться.",mark:"ask",memory:2.4e8}
     ]});
   }

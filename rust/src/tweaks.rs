@@ -6,10 +6,13 @@ use crate::disk::Res;
 use crate::launcher::scheduler;
 use crate::programs::on_com_thread;
 use crate::removal::system_directory;
+use crate::winget::package;
 use serde::Serialize;
 use serde_json::{Value, json};
 use std::io::ErrorKind;
 use std::os::windows::process::CommandExt;
+use windows::Foundation::IAsyncOperationWithProgress;
+use windows::Management::Deployment::{DeploymentOptions, DeploymentProgress, DeploymentResult, PackageManager};
 use windows::Win32::Foundation::{LocalFree, HLOCAL, VARIANT_BOOL};
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoAllowSetForegroundWindow, CoCreateInstance};
 use windows::Win32::System::LibraryLoader::GetProcAddress;
@@ -53,7 +56,7 @@ const JUNK: &[&str] = &[
 ];
 /// And these take something away: only what the user has ticked.
 const ASK: &[&str] = &[
-    "powerMode", "mouse", "integrity", "capture", "widgets", "phoneLink", "resume", "edgeBackground", "webSearch", "fileSearch", "printing", "compatibility", "aiService", "transparent", "animate",
+    "powerMode", "mouse", "integrity", "capture", "widgetsApp", "phoneApp", "resume", "edgeBackground", "webSearch", "fileSearch", "printing", "compatibility", "aiService", "transparent", "animate",
 ];
 
 /// What the number of a setting is.
@@ -299,12 +302,18 @@ static OPTIONS: &[Setting] = &[
     machine("widgets", SPEED, "Отключить виджеты",
         "Новости, погода и курсы на панели задач и в окне Win + W исчезнут, их процессы перестанут занимать память. Действует для всех пользователей ПК. Новые версии Windows не дают программам менять эту настройку, но кнопку виджетов можно скрыть в «Параметрах».",
         r"Software\Policies\Microsoft\Dsh", "AllowNewsAndInterests", 0),
+    Setting { place: Own(|| apps(WIDGETS), |on| set_apps(WIDGETS, on)), ..option("widgetsApp", SPEED, "Удалить виджеты",
+        "Новости, погода и курсы исчезнут с панели задач, из окна Win + W и с экрана блокировки. Просто закрыть их мало: Windows запускает их снова при входе, после сна и по расписанию. Если передумаете, часть файлов придётся скачать в Microsoft Store.",
+        "", "Приложения Windows Web Experience Pack, Start Experiences App и Widgets Platform Runtime: 1 — есть, 0 — удалены", 0) },
     machine("delivery", SPEED, "Не раздавать обновления другим ПК",
         "Windows скачивает обновления только с серверов Microsoft и не отдаёт их другим компьютерам. Сами обновления приходят как раньше. Действует для всех пользователей ПК.",
         r"Software\Policies\Microsoft\Windows\DeliveryOptimization", "DODownloadMode", 0),
     machine("phoneLink", SPEED, "Отключить «Связь с телефоном»",
         "Звонки, сообщения и фото телефона на этом ПК перестанут работать, а сам телефон отвяжется. Действует для всех пользователей ПК.",
         SYSTEM, "EnableMmx", 0),
+    Setting { place: Own(|| apps(PHONE), |on| set_apps(PHONE, on)), ..option("phoneApp", SPEED, "Удалить «Связь с телефоном»",
+        "Звонки, сообщения и фото телефона на этом ПК и телефон в Проводнике перестанут работать. Просто закрыть программу мало: Windows запускает её снова при входе, после сна и по расписанию.",
+        "", "Приложения Phone Link и Cross Device Experience Host: 1 — есть, 0 — удалены", 0) },
     option("resume", SPEED, "Не продолжать приложения с телефона",
         "Windows не предлагает открыть на ПК то, чем вы занимались на телефоне, и не держит для этого процесс в памяти.",
         r"Software\Microsoft\Windows\CurrentVersion\CrossDeviceResume\Configuration", "IsResumeAllowed", 0),
@@ -475,6 +484,10 @@ fn create(hive: &RegKey, path: &str) -> Res<RegKey> {
 fn inspect(pc: &Pc, o: &Setting) -> Res<(&'static str, &'static str)> {
     let (user, machine) = (&pc.user, &pc.machine);
     let (current, saved) = (pc.read(o)?, read(user, JOURNAL, o.id)?);
+    // Brought back by an update of Windows or from the Store: it can be removed again.
+    if matches!(o.id, "widgetsApp" | "phoneApp") && current == Some(1) {
+        return Ok(("apply", "Установлено"));
+    }
     if let Some(saved) = saved {
         return Ok(if current == Some(o.target) {
             ("undo", "Применено через Pulse")
@@ -563,7 +576,8 @@ fn rows(pc: &Pc) -> Vec<Row> {
 fn mark(pc: &Pc, id: &str) -> &'static str {
     let insider = || pc.machine.open_subkey(r"SOFTWARE\Microsoft\WindowsSelfHost\Applicability").and_then(|key| key.get_value::<String, _>("BranchName")).is_ok_and(|name| !name.is_empty());
     match id {
-        "widgets" if read(&pc.user, EXPLORER, "TaskbarDa") == Ok(Some(0)) => "junk", // the button is hidden already
+        // Their policies do not stop the apps, «Оптимизация» removes those. What it has set before can still be undone there.
+        "widgets" | "phoneLink" if read(&pc.user, JOURNAL, id) != Ok(None) => "ask",
         "diagTrack" | "diagnostics" if insider() => "ask", // no new builds without them
         _ if JUNK.contains(&id) => "junk",
         _ if ASK.contains(&id) => "ask",
@@ -619,6 +633,41 @@ fn write(journal: &RegKey, o: &Setting, current: Option<u32>, undo: bool, now: R
         return Err("Проверьте политику Windows.".into());
     }
     if undo { journal.delete_value(o.id).map_err(text) } else { Ok(()) }
+}
+
+/// Apps of the Store that Windows starts again whenever it likes: the family, and the name in the Store.
+const WIDGETS: &[(&str, &str)] = &[("MicrosoftWindows.Client.WebExperience_cw5n1h2txyewy", "Windows Web Experience Pack"), ("Microsoft.StartExperiencesApp_8wekyb3d8bbwe", "Start Experiences App"),
+    ("Microsoft.WidgetsPlatformRuntime_8wekyb3d8bbwe", "Widgets Platform Runtime")];
+const PHONE: &[(&str, &str)] = &[("Microsoft.YourPhone_8wekyb3d8bbwe", "Phone Link"), ("MicrosoftWindows.CrossDevice_cw5n1h2txyewy", "Cross Device Experience Host")];
+
+/// 1: this user has at least one of them.
+fn apps(list: &[(&str, &str)]) -> Res<Option<u32>> {
+    Ok(Some(list.iter().any(|(family, _)| package(family).is_some()).into()))
+}
+
+/// Only for this user. Back they come from what Windows still has on the disk; for the rest the page of the Store opens.
+fn set_apps(list: &[(&str, &str)], on: u32) -> Res<()> {
+    let manager = PackageManager::new().map_err(|e| e.message())?;
+    let mut lost = vec![];
+    for (family, name) in list {
+        match package(family) {
+            Some(package) if on == 0 => deployed(manager.RemovePackageAsync(&package)).map_err(|e| format!("{name}: {e}"))?,
+            None if on != 0 && deployed(manager.RegisterPackageByFamilyNameAndOptionalPackagesAsync(&HSTRING::from(*family), None, DeploymentOptions::None, None, None)).is_err() => lost.push((family, *name)),
+            _ => {}
+        }
+    }
+    let Some((family, _)) = lost.first() else { return Ok(()) };
+    let _ = open((format!("ms-windows-store://pdp/?PFN={family}"), String::new()));
+    Err(format!("Windows не хранит файлы этих приложений, установите их в Microsoft Store: {}", lost.iter().map(|(_, name)| *name).collect::<Vec<_>>().join(", ")))
+}
+
+fn deployed(work: windows::core::Result<IAsyncOperationWithProgress<DeploymentResult, DeploymentProgress>>) -> Res<()> {
+    let result = work.and_then(|work| work.get()).map_err(|e| e.message())?;
+    match result.ExtendedErrorCode() {
+        Ok(code) if code.is_ok() => Ok(()),
+        Ok(code) => Err(format!("{} (код 0x{:08X})", code.message(), code.0)),
+        Err(e) => Err(e.message()),
+    }
 }
 
 /// 0 balanced, 1 the best efficiency, 2 the best performance; None: this Windows has no modes, or not with this plan.
@@ -790,7 +839,7 @@ fn page(id: &str) -> Res<(String, String)> {
         "game" => ("ms-settings:gaming-gamemode", ""),
         "gamepadBar" => ("ms-settings:gaming-gamebar", ""),
         "transparent" => ("ms-settings:colors", ""),
-        "taskview" | "widgets" | "startLeft" | "noCombine" | "seconds" => ("ms-settings:taskbar", ""),
+        "taskview" | "widgets" | "widgetsApp" | "startLeft" | "noCombine" | "seconds" => ("ms-settings:taskbar", ""),
         "altTab" | "snapFlyout" => ("ms-settings:multitasking", ""),
         "tips" | "welcome" | "setup" | "lockAlerts" | "notification" | "silentApps" | "suggested" | "softLanding" | "oemApps" => ("ms-settings:notifications", ""),
         "lockTips" => ("ms-settings:lockscreen", ""),
@@ -802,7 +851,7 @@ fn page(id: &str) -> Res<(String, String)> {
         "snipping" | "sticky" => ("ms-settings:easeofaccess-keyboard", ""),
         "endTask" => ("ms-settings:developers", ""),
         "windowed" | "hags" => ("ms-settings:display-advancedgraphics", ""),
-        "phoneLink" => ("ms-settings:mobile-devices", ""),
+        "phoneLink" | "phoneApp" => ("ms-settings:mobile-devices", ""),
         "resume" => ("ms-settings:appsfeatures", ""),
         // Not ms-settings:windowsdefender, for the same reason.
         "security" | "integrity" => ("windowsdefender:", ""),
@@ -823,6 +872,7 @@ pub(crate) fn open((file, arguments): (String, String)) -> Res<()> {
     let app = match file.split(':').next() {
         Some("ms-settings") => "windows.immersivecontrolpanel_cw5n1h2txyewy!microsoft.windows.immersivecontrolpanel",
         Some("windowsdefender") => "Microsoft.SecHealthUI_8wekyb3d8bbwe!SecHealthUI",
+        Some("ms-windows-store") => "Microsoft.WindowsStore_8wekyb3d8bbwe!App",
         _ => return Err("Неизвестный раздел".into()),
     };
     let activate = || unsafe {
@@ -886,6 +936,20 @@ mod tests {
         assert_eq!(with_windowed("", 1), "SwapEffectUpgradeEnable=1;");
         assert_eq!(with_windowed("VRROptimizeEnable=0;SwapEffectUpgradeEnable=0;AutoHDREnable=1", 1), "VRROptimizeEnable=0;AutoHDREnable=1;SwapEffectUpgradeEnable=1;");
         assert_eq!((with_windowed("SwapEffectUpgradeEnable=1;", 2), with_windowed("a=1;SwapEffectUpgradeEnable=1;", 2)), (String::new(), "a=1;".into()));
+    }
+
+    /// Asks Windows for an app that does not exist: both calls get through and nothing changes.
+    #[test]
+    #[ignore]
+    fn windows_answers_about_apps() {
+        let manager = PackageManager::new().unwrap();
+        let none = HSTRING::from("Pulse.NoSuchApp_1.0.0.0_x64__8wekyb3d8bbwe");
+        println!("remove: {}", deployed(manager.RemovePackageAsync(&none)).unwrap_err());
+        let family = HSTRING::from("Pulse.NoSuchApp_8wekyb3d8bbwe");
+        println!("return: {}", deployed(manager.RegisterPackageByFamilyNameAndOptionalPackagesAsync(&family, None, DeploymentOptions::None, None, None)).unwrap_err());
+        for (family, name) in WIDGETS.iter().chain(PHONE) {
+            println!("{name}: {:?}", package(family));
+        }
     }
 
     /// Writes what is there already: Windows takes the calls and nothing changes.
@@ -1070,11 +1134,13 @@ mod tests {
         guard.set_value("Start", &4u32).unwrap();
         is("widgets", "apply", "По умолчанию");
 
-        // Widgets whose button is hidden are junk, otherwise the user is asked. The same with the builds of Insider.
-        assert_eq!((mark(&pc, "widgets"), mark(&pc, "diagTrack"), mark(&pc, "extensions")), ("ask", "junk", ""));
-        explorer.set_value("TaskbarDa", &0u32).unwrap();
+        // The policies of the widgets and of the phone are offered no more, only undone. Builds of Insider are asked about.
+        assert_eq!((mark(&pc, "widgets"), mark(&pc, "phoneLink"), mark(&pc, "diagTrack"), mark(&pc, "extensions")), ("", "", "junk", ""));
+        change(&pc, "phoneLink", false).unwrap();
+        assert_eq!((state("phoneLink").0, mark(&pc, "phoneLink")), ("undo", "ask"));
+        change(&pc, "phoneLink", true).unwrap();
         machine.create_subkey(r"SOFTWARE\Microsoft\WindowsSelfHost\Applicability").unwrap().0.set_value("BranchName", &"Dev").unwrap();
-        assert_eq!((mark(&pc, "widgets"), mark(&pc, "diagTrack")), ("junk", "ask"));
+        assert_eq!(mark(&pc, "diagTrack"), "ask");
 
         current_user.delete_subkey_all(format!(r"{parent}\tweaks")).unwrap();
         let _ = current_user.delete_subkey(&parent); // stays while another test has a key there

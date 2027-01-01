@@ -1,6 +1,6 @@
 [package]
 name = "pulse_core"
-version = "2.17.0"
+version = "2.17.1"
 edition = "2024"
 
 [[bin]]
@@ -20,6 +20,8 @@ winreg = "0.55"
 version = "0.58"
 features = [
     "Foundation",
+    "Foundation_Collections",
+    "Management_Deployment",
     "Media_Control",
     "Networking_Connectivity",
     "Storage_Streams",

@@ -21,12 +21,12 @@ use windows::core::{HSTRING, Owned, PCWSTR, w};
 
 /// «Оптимизация»: the file, a part of its path, "junk" or the setting it goes with, and what it is.
 const KNOWN: &[(&str, &str, &str, &str)] = &[
-    ("widgetservice.exe", r"\windowsapps\", "widgets", "Виджеты Windows"),
-    ("widgetboard.exe", r"\windowsapps\", "widgets", "Виджеты Windows"),
-    ("widgets.exe", r"\windowsapps\", "widgets", "Виджеты Windows"),
-    ("microsoftstartfeedprovider.exe", r"\windowsapps\", "widgets", "Лента новостей для виджетов"),
-    ("phoneexperiencehost.exe", r"\windowsapps\", "phoneLink", "Связь с телефоном"),
-    ("crossdeviceservice.exe", r"\windowsapps\", "phoneLink", "Связь с телефоном"),
+    ("widgetservice.exe", r"\windowsapps\", "widgetsApp", "Виджеты Windows"),
+    ("widgetboard.exe", r"\windowsapps\", "widgetsApp", "Виджеты Windows"),
+    ("widgets.exe", r"\windowsapps\", "widgetsApp", "Виджеты Windows"),
+    ("microsoftstartfeedprovider.exe", r"\windowsapps\", "widgetsApp", "Лента новостей для виджетов"),
+    ("phoneexperiencehost.exe", r"\windowsapps\", "phoneApp", "Связь с телефоном"),
+    ("crossdeviceservice.exe", r"\windowsapps\", "phoneApp", "Связь с телефоном"),
     ("msedge.exe", r"\microsoft\edge", "edgeBackground", "Microsoft Edge без открытого окна"),
     ("microsoftedgeupdate.exe", r"\microsoft\edgeupdate\", "junk", "Проверяет обновления Edge, запустится сама по расписанию"),
     ("googleupdate.exe", r"\google\", "junk", "Проверяет обновления Google, запустится сама по расписанию"),
@@ -394,7 +394,7 @@ mod tests {
         }, p.id != 21);
         let programs = grouped(&mut list, 5, 17, r"C:\Windows", about);
         let offered = |shown: &[u32]| idle(&programs, &shown.iter().copied().collect()).iter().map(|p| (p.id.rsplit('\\').next().unwrap().to_string(), p.mark.to_string())).collect::<Vec<_>>();
-        let found = [("widgetservice.exe", "widgets"), ("updater.exe", "junk"), ("updater.exe", "ask"), ("chat.exe", "ask"), ("armsvc.exe", "junk")].map(|(file, mark)| (file.to_string(), mark.to_string()));
+        let found = [("widgetservice.exe", "widgetsApp"), ("updater.exe", "junk"), ("updater.exe", "ask"), ("chat.exe", "ask"), ("armsvc.exe", "junk")].map(|(file, mark)| (file.to_string(), mark.to_string()));
         assert_eq!(offered(&[15]), found, "not Windows, Pulse, the helper of another program, a window, an anti-cheat, a guarded one, a service or a small one");
         assert!(!offered(&[13, 15]).iter().any(|(file, _)| file == "chat.exe"));
         let nothing = end_many(&programs, &BTreeSet::from([13]), &["pulse", r"c:\windows\explorer.exe", r"d:\apps\chat.exe", r"d:\apps\chathelper.exe", r"d:\apps\vgtray.exe", r"d:\apps\guard.exe", r"d:\apps\msedgewebview2.exe"]);

@@ -28,9 +28,9 @@
   const edited=()=>JSON.stringify(draft)!==JSON.stringify(saved());
   // Nothing goes to the card before «Применить».
   function changed(){
-    const edits=!!draft&&edited(),other=touched&&picked!==state.applied?.id;
-    $("#gpuChanged").hidden=!draft||!edits&&!other;
-    $("#gpuChangedText").textContent=(edits?"Настройки изменены, на карте их ещё нет.":"Включить «"+(all().find(p=>p.id===picked)?.name||"")+"»?");
+    const edits=!!draft&&edited(),left=state.on&&!!state.blocked&&picked===state.active,other=(touched||left)&&picked!==state.applied?.id;
+    $("#gpuChanged").hidden=!draft||!edits&&!other;$("#gpuReset").hidden=left&&!edits;
+    $("#gpuChangedText").textContent=(edits?"Настройки изменены, на карте их ещё нет.":(left?"Сейчас на карте нет «":"Включить «")+(all().find(p=>p.id===picked)?.name||"")+(left?"». Включить снова?":"»?"));
   }
   function pick(id){
     if(!all().some(p=>p.id===id))return;
@@ -40,7 +40,7 @@
   let shown=""; // the tiles as they are: made anew they would lose the focus and the pointer
   function tiles(){
     const groups=[["Готовые профили",state.presets||[]],["Мои профили",state.profiles]];
-    const now=JSON.stringify([groups,picked,touched,state.applied?.id,state.stock?.length,state.guess]);
+    const now=JSON.stringify([groups,picked,touched,state.applied?.id,!!state.blocked,state.stock?.length,state.guess]);
     if(now===shown)return;
     shown=now;
     $("#gpuProfiles").replaceChildren(...groups.flatMap(([title,list],mine)=>{
@@ -56,7 +56,8 @@
         b.append(node("b",p.name));
         if(PURPOSE[p.id])b.append(node("span",PURPOSE[p.id]));
         if(PURPOSE[p.id]&&p.id!=="factory"||!PURPOSE[p.id])b.append(node("small",hint(p)));
-        if(on||touched&&picked===p.id)b.append(node("em",on?"Включён":"Выбран"));
+        const left=!on&&state.on&&state.blocked&&state.active===p.id;
+        if(on||left||touched&&picked===p.id)b.append(node("em",on?"Включён":left?"Не включён":"Выбран"));
         b.classList.toggle("on",on);b.classList.toggle("picked",picked===p.id);b.setAttribute("aria-pressed",String(on));
         b.onclick=()=>{touched=true;pick(p.id)};
         if(mine){b.title="Удалить — правой кнопкой мыши";b.oncontextmenu=e=>{e.preventDefault();showMenu(p,e.clientX,e.clientY)}}
