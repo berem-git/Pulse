@@ -5,7 +5,7 @@ use crate::disk::Res;
 use crate::gdi::gdi_start;
 use crate::overlay::is_game_window;
 use crate::panel::{Brush, Graphics, Outline, argb, check, made};
-use crate::programs::{on_com_thread, open_as_user};
+use crate::programs::{on_com_thread, open_as_admin, open_as_user};
 use crate::search::{self, Found, Kind};
 use crate::shared::hurry;
 use std::cell::{Cell, RefCell};
@@ -160,21 +160,26 @@ const KINDS: [(Kind, PCWSTR, i32); 4] = [(Kind::All, w!("Всё"), 56), (Kind::P
 #[derive(Clone, Copy, PartialEq)]
 enum Act {
     Open,
+    Admin,
     Show,
     Copy,
 }
-const ACTS: [(Act, PCWSTR); 3] = [(Act::Open, w!("Открыть")), (Act::Show, w!("Показать в Проводнике")), (Act::Copy, w!("Копировать путь"))];
+const ACTS: [(Act, PCWSTR); 4] = [(Act::Open, w!("Открыть")), (Act::Admin, w!("Запуск от имени администратора")), (Act::Show, w!("Показать в Проводнике")), (Act::Copy, w!("Копировать путь"))];
 
 impl Act {
     fn run(self, found: &Found) -> Res<()> {
-        if self == Act::Open {
-            return open_as_user(&found.target, if found.kind == Kind::Files { &found.folder } else { "" });
-        }
-        let place = search::place(found)?;
+        let folder = if found.kind == Kind::Files { &found.folder } else { "" };
         match self {
-            Act::Copy => ask(move || copy_text(&place)).unwrap_or(Ok(())),
-            _ if found.kind == Kind::Programs && Path::new(&place).is_dir() => open_as_user(&place, ""), // nobody may look into the folder around it
-            _ => reveal(&place),
+            Act::Open => open_as_user(&found.target, folder),
+            Act::Admin => open_as_admin(&found.target, folder),
+            Act::Copy => {
+                let place = search::place(found)?;
+                ask(move || copy_text(&place)).unwrap_or(Ok(()))
+            }
+            Act::Show => match search::place(found)? {
+                place if found.kind == Kind::Programs && Path::new(&place).is_dir() => open_as_user(&place, ""), // nobody may look into the folder around it
+                place => reveal(&place),
+            },
         }
     }
 }
@@ -610,9 +615,10 @@ impl Bar {
     /// For the selected row, at a place of the screen.
     fn menu(&self, place: POINT) {
         let Some(found) = self.selected() else { return };
+        let elevates = search::elevates(&found);
         let chosen = unsafe {
             let Ok(menu) = CreatePopupMenu() else { return };
-            for (i, (_, name)) in ACTS.iter().enumerate() {
+            for (i, (_, name)) in ACTS.iter().enumerate().filter(|(_, (act, _))| *act != Act::Admin || elevates) {
                 let _ = AppendMenuW(menu, MF_STRING, i + 1, *name);
             }
             let chosen = TrackPopupMenuEx(menu, (TPM_RETURNCMD | TPM_NONOTIFY | TPM_RIGHTBUTTON).0, place.x, place.y, self.window, None);

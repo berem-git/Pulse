@@ -31,6 +31,15 @@ pub(crate) fn on_com_thread<T: Send>(work: impl FnOnce() -> T + Send) -> Res<T> 
 /// Opens a file, a folder, a program or a link as a double click does, in the `folder` it belongs to. Explorer is asked for it, through its desktop:
 /// what is started from here would run as administrator.
 pub(crate) fn open_as_user(target: &str, folder: &str) -> Res<()> {
+    through_explorer(target, folder, VARIANT::default)
+}
+
+/// Windows asks the user first, as always: what Pulse may do itself is not handed on without a word.
+pub(crate) fn open_as_admin(target: &str, folder: &str) -> Res<()> {
+    through_explorer(target, folder, || VARIANT::from(BSTR::from("runas")))
+}
+
+fn through_explorer(target: &str, folder: &str, verb: fn() -> VARIANT) -> Res<()> {
     let open = || unsafe {
         let (desktop, none, mut window) = (VARIANT::from(0), VARIANT::default(), 0);
         let windows: IShellWindows = CoCreateInstance(&ShellWindows, None, CLSCTX_LOCAL_SERVER)?;
@@ -40,7 +49,7 @@ pub(crate) fn open_as_user(target: &str, folder: &str) -> Res<()> {
         let shell: IShellDispatch2 = view.cast::<IShellFolderViewDual>()?.Application()?.cast()?;
         let _ = CoAllowSetForegroundWindow(&shell, None); // what is opened comes to the front
         let folder = if folder.is_empty() { none.clone() } else { VARIANT::from(BSTR::from(folder)) };
-        shell.ShellExecute(&BSTR::from(target), &none, &folder, &none, &none)
+        shell.ShellExecute(&BSTR::from(target), &none, &folder, &verb(), &none)
     };
     on_com_thread(|| open().map_err(|e: windows::core::Error| e.message()))?
 }

@@ -310,10 +310,35 @@ fn installed_in(list: &str) -> Option<&str> {
     list.lines().find_map(|line| line.trim().strip_prefix("\"installdir\"")).map(|name| name.trim().trim_matches('"')).filter(|name| !name.is_empty())
 }
 
+const FILE: PROPERTYKEY = PROPERTYKEY { fmtid: GUID::from_u128(0xB9B4B3FC_2B51_4A42_B5D8_324146AFCF25), pid: 2 }; // System.Link.TargetParsingPath
+const MODEL: GUID = GUID::from_u128(0x9F4C2855_9F79_4B39_A8D0_E1D42DE1D5F3); // System.AppUserModel
+const HOST: PROPERTYKEY = PROPERTYKEY { fmtid: MODEL, pid: 14 }; // HostEnvironment: 1 an app of the Store, 2 an ordinary program from the Store
+const PACKAGE: PROPERTYKEY = PROPERTYKEY { fmtid: MODEL, pid: 15 }; // PackageInstallPath
+
+fn text_of(item: &IShellItem2, key: &PROPERTYKEY) -> Option<String> {
+    unsafe {
+        let text = item.GetString(key).ok()?;
+        let copy = text.to_string().ok();
+        CoTaskMemFree(Some(text.0 as _));
+        copy
+    }
+}
+
+/// Windows can start it as administrator.
+pub fn elevates(found: &Found) -> bool {
+    let runs = |path: &str| Path::new(path).extension().is_some_and(|kind| ["exe", "bat", "cmd", "msc"].iter().any(|runs| kind.eq_ignore_ascii_case(runs)));
+    match found.kind {
+        Kind::Files => runs(&found.target),
+        Kind::Programs => on_com_thread(|| unsafe {
+            SHCreateItemFromParsingName::<_, _, IShellItem2>(&HSTRING::from(&found.target), None)
+                .is_ok_and(|item| item.GetUInt32(&HOST) == Ok(2) || text_of(&item, &FILE).is_some_and(|path| runs(&path)))
+        }).unwrap_or(false),
+        _ => false,
+    }
+}
+
 /// Where it lies: a file, a folder, for a program from the Store the folder of its package.
 pub fn place(found: &Found) -> Res<String> {
-    const FILE: PROPERTYKEY = PROPERTYKEY { fmtid: GUID::from_u128(0xB9B4B3FC_2B51_4A42_B5D8_324146AFCF25), pid: 2 }; // System.Link.TargetParsingPath
-    const PACKAGE: PROPERTYKEY = PROPERTYKEY { fmtid: GUID::from_u128(0x9F4C2855_9F79_4B39_A8D0_E1D42DE1D5F3), pid: 15 }; // System.AppUserModel.PackageInstallPath
     if found.kind != Kind::Programs {
         return Ok(found.target.clone());
     }
@@ -322,12 +347,7 @@ pub fn place(found: &Found) -> Res<String> {
     }
     on_com_thread(|| unsafe {
         let item: IShellItem2 = SHCreateItemFromParsingName(&HSTRING::from(&found.target), None).ok()?;
-        [FILE, PACKAGE].iter().find_map(|key| {
-            let text = item.GetString(key).ok()?;
-            let path = text.to_string().ok();
-            CoTaskMemFree(Some(text.0 as _));
-            path.filter(|path| Path::new(path).is_absolute() && Path::new(path).exists())
-        })
+        [FILE, PACKAGE].iter().find_map(|key| text_of(&item, key).filter(|path| Path::new(path).is_absolute() && Path::new(path).exists()))
     })?.ok_or_else(|| "у этой программы нет своего файла".into())
 }
 
@@ -414,6 +434,13 @@ mod tests {
     }
 
     #[test]
+    fn only_what_runs_is_started_as_administrator() {
+        let can = |name: &str, kind| elevates(&Found { name: name.into(), folder: r"C:\a".into(), target: format!(r"C:\a\{name}"), kind });
+        assert!(["a.exe", "A.EXE", "b.bat", "c.cmd", "d.msc"].iter().all(|name| can(name, Kind::Files)));
+        assert!(!["a.txt", "exe", "a.exe.txt", "a.ps1"].iter().any(|name| can(name, Kind::Files)) && !can("folder.exe", Kind::Folders) && !can("no such", Kind::Programs));
+    }
+
+    #[test]
     fn a_game_of_steam_names_its_folder() {
         assert_eq!(installed_in("\"AppState\"\n{\n\t\"appid\"\t\t\"1222700\"\n\t\"installdir\"\t\t\"A Way Out\"\n}"), Some("A Way Out"));
         assert!(installed_in("").is_none() && installed_in("\"installdir\" \"\"").is_none());
@@ -465,7 +492,8 @@ mod tests {
             println!("{root} {} files and folders", drive.index.nodes.len());
         }
         for program in find("", Kind::Programs) {
-            println!("    {} — {:?}", program.name, place(&program));
+            let asked = Instant::now();
+            println!("    {} — administrator: {} in {:?}, {:?}", program.name, elevates(&program), asked.elapsed(), place(&program));
         }
         for (text, kind) in [("/", Kind::All), ("/src/main", Kind::All), ("c:/windows/", Kind::All), ("e", Kind::All), ("pulse", Kind::All), ("steam", Kind::Folders), ("hosts", Kind::Files), ("calc", Kind::Programs)] {
             let started = Instant::now();
