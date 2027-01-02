@@ -29,6 +29,7 @@ mod updates;
 mod wallpaper;
 mod web;
 mod window;
+pub(crate) use {tools::reveal, window::{ask, copy_text}};
 
 /// Where Pulse.exe, wwwroot, lcd and config.json are.
 fn folder() -> &'static Path {

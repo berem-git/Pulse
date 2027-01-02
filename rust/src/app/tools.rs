@@ -601,7 +601,8 @@ fn send_volumes() {
     });
 }
 
-fn reveal(path: &str) -> Res<()> {
+/// In Explorer: the folder of it, with it selected.
+pub(crate) fn reveal(path: &str) -> Res<()> {
     use std::os::windows::process::CommandExt;
     if !Path::new(path).exists() {
         return Err("Объект перемещён или удалён.".into());

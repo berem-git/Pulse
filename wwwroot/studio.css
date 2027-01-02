@@ -26,11 +26,11 @@ aside { overflow-y:auto; scrollbar-width:thin; scrollbar-color:#474354 transpare
 #scenes .chosen {outline:2px solid #c497ff;outline-offset:2px}
 #mediaBg {width:100%;padding-right:30px;text-overflow:ellipsis}
 #weatherPanel {padding:13px 17px;margin-bottom:16px}
-#weatherPanel:has(.switch.on) {border-color:#b781ff55;background:linear-gradient(110deg,#a64dff16,#2fd4ff09)}
+#weatherPanel:has(#atmosphere.on) {border-color:#b781ff55;background:linear-gradient(110deg,#a64dff16,#2fd4ff09)}
 #weatherPanel .studioLine>div {flex:1}
 #weatherPanel b {font-size:15px}
-#weatherHint,#weatherRgbHint {display:block;margin-top:3px;font-size:13px;color:var(--muted)}
-#weatherLighting {margin-top:12px;padding:12px 0 0 82px;border-top:1px solid var(--line)}
+#weatherHint,#animalsHint,#weatherRgbHint {display:block;margin-top:3px;font-size:13px;color:var(--muted)}
+#weatherAnimals,#weatherLighting {margin-top:12px;padding:12px 0 0 82px;border-top:1px solid var(--line)}
 #weatherColor {display:flex;align-items:center;gap:7px;font-size:13px;color:var(--muted)}
 #weatherColor[hidden] {display:none}
 #weatherColor i {width:14px;height:14px;border-radius:50%;margin-left:9px;background:var(--c);box-shadow:0 0 10px var(--c)}

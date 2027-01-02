@@ -262,6 +262,7 @@ struct State {
     size: Option<(i32, i32)>,
     error: Option<String>,
     match_weather: bool,
+    animals: bool,
     weather_color: Option<u32>,
     shot: Option<Shot>,
 }
@@ -364,6 +365,11 @@ impl Player {
 
     pub fn set_match_weather(&self, on: bool) {
         self.shared.lock().match_weather = on;
+    }
+
+    /// Whether they live in the landscapes.
+    pub fn set_animals(&self, on: bool) {
+        self.shared.lock().animals = on;
     }
 
     /// The colour of the lake of the landscape on the screen (0xRRGGBB), for the PC lighting.
@@ -526,23 +532,23 @@ impl Worker {
         let mut weather = -1;
         loop {
             let ms = ticks();
-            let (data, match_weather) = {
+            let (data, match_weather, animals) = {
                 let state = self.shared.lock();
-                (state.data.clone(), state.match_weather)
+                (state.data.clone(), state.match_weather, state.animals)
             };
             let now = Moment::now();
             let minute = day_ms(now.local) / 60_000;
             let bar = (fraction(&data, ms) * 217.) as i32;
             let current = if built_in && layout.atmosphere { weather_index(data.sky.as_ref(), now) } else { -1 };
-            let pause = weather_delay(current);
+            let pause = weather_delay(current, animals);
             let animate = pause > 0 || built_in && !layout.atmosphere || frames.len() > 1;
             let same = previous.as_ref().is_some_and(|(shown, at, progress)| same_content(shown, &data) && (!clock || *at == minute) && *progress == bar);
-            if !same || renderer.fading || animate && ms >= next || current != weather || current >= 0 && renderer.match_lighting != match_weather {
+            if !same || renderer.fading || animate && ms >= next || current != weather || current >= 0 && (renderer.match_lighting, renderer.show_animals) != (match_weather, animals) {
                 if current != weather {
                     next = ms;
                 }
                 weather = current;
-                renderer.match_lighting = match_weather;
+                (renderer.match_lighting, renderer.show_animals) = (match_weather, animals);
                 let jpeg = Arc::new(renderer.draw(&data, now, ms, frames.get(index).map(|f| f.0.as_slice()), upside_down)?);
                 self.shared.lock().shot = Some(Shot { jpeg: jpeg.clone(), upside_down });
                 packet = if !native || matches!(job.rotation, 90 | 270) {
@@ -584,8 +590,10 @@ fn play_order(frames: usize, bounce: bool) -> Vec<usize> {
 }
 
 /// JPEG of a layout for the preview in the window.
-pub fn preview(folders: &Folders, layout: &Layout, data: &PanelData) -> Res<Vec<u8>> {
-    Renderer::new(folders, layout, false)?.draw(data, Moment::now(), ticks(), None, false)
+pub fn preview(folders: &Folders, layout: &Layout, data: &PanelData, animals: bool) -> Res<Vec<u8>> {
+    let mut renderer = Renderer::new(folders, layout, false)?;
+    renderer.show_animals = animals;
+    renderer.draw(data, Moment::now(), ticks(), None, false)
 }
 
 /// TRCC ".zt" animation: 0xDC, int32 n, n x int32 end time (ms), then n x (int32 length + JPEG). Returns the frames with their delays.

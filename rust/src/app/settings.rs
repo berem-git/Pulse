@@ -46,6 +46,8 @@ pub struct Config {
     pub layouts: BTreeMap<String, Design>,
     #[serde(default)]
     pub weather_rgb: bool,
+    #[serde(default = "yes")]
+    pub weather_animals: bool, // they live in the landscapes of the AIO screen
     pub rgb_base: Option<String>, // base64: the board report of the user's own look (zones may differ), put back after a temporary one
     #[serde(default = "yes")]
     pub alerts: bool, // warn near the clock about a fan that stood still, heat and hardware errors
@@ -59,7 +61,9 @@ pub struct Config {
     #[serde(default, deserialize_with = "or_default")]
     pub overlay: overlay::Settings, // the readings over a game
     #[serde(default = "yes")]
-    pub search: bool, // the search line with Ctrl+Space
+    pub search: bool, // the search line
+    #[serde(default)]
+    pub search_key: u32, // it opens with: as the key of the readings; 0 = Ctrl+Space
     #[serde(default, deserialize_with = "or_default")]
     pub wallpaper: wallpaper::Settings,
 }
@@ -259,7 +263,7 @@ mod tests {
     #[test]
     fn settings_of_the_old_version() {
         let config = Config::parse(OLD).unwrap();
-        assert!(config.interval_ms == 1500 && config.fans[0].curve == "0:75" && config.autostart && config.dark_when_locked && !config.weather_rgb);
+        assert!(config.interval_ms == 1500 && config.fans[0].curve == "0:75" && config.autostart && config.dark_when_locked && !config.weather_rgb && config.weather_animals);
         assert!(config.profiles.is_empty() && config.rgb.as_ref().unwrap().zone == "all" && config.temp_color.max == 85);
         assert!(config.lcd_items[0].name == "Кот" && config.lcd_items[0].speed == 0.5 && !config.lcd_items[1].bounce && config.lcd_items[1].speed == 1.0);
         let folder = std::env::temp_dir().join(format!("PulseSettingsTest-{}", std::process::id()));

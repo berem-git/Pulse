@@ -1,5 +1,6 @@
 //! The search line: Ctrl+Space opens it in the middle of the screen, also while Pulse sits in the tray. A window of Windows itself, not a page:
 //! it is there at once and costs nothing while it is closed. Runs on a thread of its own. Over a game the key is given back to Windows, so the game gets it.
+use crate::app::{ask, copy_text, reveal};
 use crate::disk::Res;
 use crate::gdi::gdi_start;
 use crate::overlay::is_game_window;
@@ -9,6 +10,7 @@ use crate::search::{self, Found, Kind};
 use crate::shared::hurry;
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
+use std::path::Path;
 use std::rc::Rc;
 use std::result::Result::Ok; // not the status of GDI+
 use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU32, Ordering::Relaxed};
@@ -41,7 +43,9 @@ const LOOK: usize = 2;
 /// The list of files takes some 100 MB: after so many ms it is let go.
 const KEPT: u32 = 5 * 60_000;
 
-static ON: AtomicBool = AtomicBool::new(false);
+/// The key it opens with: the virtual key, in the high half MOD_ALT, MOD_CONTROL and MOD_SHIFT. 0: switched off.
+static WANTED: AtomicU32 = AtomicU32::new(0);
+const CTRL_SPACE: u32 = MOD_CONTROL.0 << 16 | VK_SPACE.0 as u32;
 static TAKEN: AtomicBool = AtomicBool::new(false);
 static WINDOW: AtomicIsize = AtomicIsize::new(0);
 static ASKED: AtomicU32 = AtomicU32::new(0); // number of the last search: older ones give up
@@ -63,15 +67,22 @@ fn tell(message: u32) {
     let _ = unsafe { PostMessageW(HWND(WINDOW.load(Relaxed) as _), message, None, None) };
 }
 
-/// Another program has Ctrl+Space.
+/// A key that other programs need alone is not taken from them.
+pub fn sane(key: u32) -> u32 {
+    let (held, code) = (key >> 16, VIRTUAL_KEY(key as u16));
+    let alone = (VK_F1.0..=VK_F24.0).contains(&code.0) || [VK_PAUSE, VK_SCROLL].contains(&code);
+    if (1..=254).contains(&code.0) && held <= 7 && (alone || held & (MOD_CONTROL | MOD_ALT).0 != 0) { key } else { CTRL_SPACE }
+}
+
+/// Another program has the key.
 pub fn taken() -> bool {
     TAKEN.load(Relaxed)
 }
 
 /// Waits for the thread of the search, so that `taken` is right after it: not for the thread of the window.
-pub fn set(on: bool) {
+pub fn set(on: bool, key: u32) {
     static THREAD: Once = Once::new();
-    ON.store(on, Relaxed);
+    WANTED.store(if on { key } else { 0 }, Relaxed);
     if on {
         THREAD.call_once(|| {
             let (ready, started) = mpsc::channel();
@@ -145,6 +156,28 @@ const ICON: i32 = 32;
 const STRIP: i32 = 20; // at the right edge, for the thumb of the list
 
 const KINDS: [(Kind, PCWSTR, i32); 4] = [(Kind::All, w!("Всё"), 56), (Kind::Programs, w!("Приложения"), 116), (Kind::Folders, w!("Папки"), 74), (Kind::Files, w!("Файлы"), 76)];
+
+#[derive(Clone, Copy, PartialEq)]
+enum Act {
+    Open,
+    Show,
+    Copy,
+}
+const ACTS: [(Act, PCWSTR); 3] = [(Act::Open, w!("Открыть")), (Act::Show, w!("Показать в Проводнике")), (Act::Copy, w!("Копировать путь"))];
+
+impl Act {
+    fn run(self, found: &Found) -> Res<()> {
+        if self == Act::Open {
+            return open_as_user(&found.target, if found.kind == Kind::Files { &found.folder } else { "" });
+        }
+        let place = search::place(found)?;
+        match self {
+            Act::Copy => ask(move || copy_text(&place)).unwrap_or(Ok(())),
+            _ if found.kind == Kind::Programs && Path::new(&place).is_dir() => open_as_user(&place, ""), // nobody may look into the folder around it
+            _ => reveal(&place),
+        }
+    }
+}
 
 fn colour(rgb: u32) -> COLORREF {
     COLORREF(rgb >> 16 | rgb & 0xFF00 | (rgb & 0xFF) << 16)
@@ -325,9 +358,10 @@ struct Bar {
     kind: Cell<usize>, // in `KINDS`
     rows: RefCell<Vec<Found>>,
     shown: Cell<u32>,  // number of the search the rows are of
-    enter: Cell<bool>, // pressed before the answer to what was typed
+    enter: Cell<Option<Act>>, // wanted before the answer to what was typed
     error: RefCell<String>,
-    listening: Cell<bool>,
+    listening: Cell<u32>, // the key that is ours now, 0: none
+    pressed: Cell<Option<usize>>, // the row under the mouse button
     game: Cell<HWND>, // in front
     top: Cell<isize>,  // the first row that is seen
     held: Cell<Option<i32>>, // where the mouse has taken the thumb
@@ -350,14 +384,14 @@ impl Bar {
             let visible = WS_VISIBLE.0 as i32;
             let field = child(w!("EDIT"), w!(""), visible | ES_AUTOHSCROLL)?;
             SendMessageW(field, EM_SETLIMITTEXT, WPARAM(200), None);
-            SendMessageW(field, EM_SETCUEBANNER, WPARAM(1), LPARAM(w!("Приложение, файл или папка").0 as isize));
+            SendMessageW(field, EM_SETCUEBANNER, WPARAM(1), LPARAM(w!("Приложение, файл, папка или /путь").0 as isize));
             let list = child(w!("LISTBOX"), w!("Найденное"), WS_VSCROLL.0 as i32 | LBS_DISABLENOSCROLL | LBS_OWNERDRAWFIXED | LBS_HASSTRINGS | LBS_NOTIFY | LBS_NOINTEGRALHEIGHT)?;
             let mut filters = [HWND::default(); 4];
             for (filter, (_, name, _)) in filters.iter_mut().zip(KINDS) {
                 *filter = child(w!("BUTTON"), name, visible | BS_OWNERDRAW)?;
             }
             Ok(Self { window, field, list, filters, back, scale: Cell::new(0.0), fonts: RefCell::new(Rc::new(Fonts::new(1.0))), kind: Cell::new(0), rows: Default::default(), shown: Cell::new(0),
-                enter: Cell::new(false), error: Default::default(), listening: Cell::new(false), game: Default::default(), top: Cell::new(0), held: Cell::new(None), mouse: Default::default() })
+                enter: Cell::new(None), error: Default::default(), listening: Cell::new(0), pressed: Cell::new(None), game: Default::default(), top: Cell::new(0), held: Cell::new(None), mouse: Default::default() })
         }
     }
 
@@ -373,13 +407,13 @@ impl Bar {
     fn listen(&self, front: HWND) {
         let game = is_game_window(front);
         self.game.set(if game { front } else { HWND::default() });
-        let wanted = ON.load(Relaxed) && !game;
+        let wanted = if game { 0 } else { WANTED.load(Relaxed) };
         if wanted != self.listening.get() {
-            let taken = wanted && unsafe { RegisterHotKey(self.window, KEY, MOD_CONTROL | MOD_NOREPEAT, VK_SPACE.0 as u32) }.is_err();
-            if !wanted {
+            if self.listening.take() != 0 {
                 let _ = unsafe { UnregisterHotKey(self.window, KEY) };
             }
-            self.listening.set(wanted && !taken);
+            let taken = wanted != 0 && unsafe { RegisterHotKey(self.window, KEY, HOT_KEY_MODIFIERS(wanted >> 16) | MOD_NOREPEAT, wanted & 0xFFFF) }.is_err();
+            self.listening.set(if taken { 0 } else { wanted });
             TAKEN.store(taken, Relaxed);
         }
     }
@@ -465,8 +499,9 @@ impl Bar {
     fn hide(&self) {
         if self.visible() {
             ASKED.fetch_add(1, Relaxed); // what is still looked for is not wanted any more
-            self.enter.set(false);
+            self.enter.set(None);
             unsafe {
+                let _ = EndMenu();
                 let _ = ShowWindow(self.window, SW_HIDE);
                 SetTimer(self.window, FORGET, KEPT, None);
             }
@@ -481,12 +516,16 @@ impl Bar {
         }
     }
 
+    fn text(&self) -> String {
+        let mut text = [0; 256];
+        let length = unsafe { GetWindowTextW(self.field, &mut text) } as usize;
+        String::from_utf16_lossy(&text[..length])
+    }
+
     /// Searches for what is in the field. `keep`: only more files are known, the selection stays.
     fn ask(&self, keep: bool) {
         let number = ASKED.fetch_add(1, Relaxed) + 1;
-        let mut text = [0; 256];
-        let length = unsafe { GetWindowTextW(self.field, &mut text) } as usize;
-        let (text, kind, size) = (String::from_utf16_lossy(&text[..length]), KINDS[self.kind.get()].0, self.px(ICON));
+        let (text, kind, size) = (self.text(), KINDS[self.kind.get()].0, self.px(ICON));
         thread::spawn(move || {
             let current = || ASKED.load(Relaxed) == number;
             if !current() {
@@ -523,8 +562,8 @@ impl Bar {
         self.shown.set(answer.number);
         self.fill(answer.found);
         unsafe { SendMessageW(self.list, LB_SETCURSEL, WPARAM(at), None) };
-        if self.enter.take() {
-            self.start();
+        if let Some(act) = self.enter.take() {
+            self.start(act);
         }
     }
 
@@ -550,23 +589,58 @@ impl Bar {
         self.rows.borrow().get(usize::try_from(at).ok()?).cloned()
     }
 
-    /// Opens what is selected. The line goes when Explorer has taken it: only from a window in front it may bring another one there.
-    fn start(&self) {
+    /// With what is selected.
+    fn start(&self, act: Act) {
         if self.shown.get() != ASKED.load(Relaxed) {
-            self.enter.set(true); // the rows are of an older text
+            self.enter.set(Some(act)); // the rows are of an older text
         } else if let Some(found) = self.selected() {
-            thread::spawn(move || {
-                let result = open_as_user(&found.target, if found.kind == Kind::Files { &found.folder } else { "" });
-                *lock(&RESULT) = Some(result);
-                tell(OPENED);
-            });
+            // Who types a path looks for a place.
+            self.work(found.clone(), if act == Act::Open && found.kind == Kind::Files && search::is_path(&self.text()) { Act::Show } else { act });
+        }
+    }
+
+    /// The line goes when Explorer has taken it: only from a window in front it may bring another one there.
+    fn work(&self, found: Found, act: Act) {
+        thread::spawn(move || {
+            *lock(&RESULT) = Some(act.run(&found));
+            tell(OPENED);
+        });
+    }
+
+    /// For the selected row, at a place of the screen.
+    fn menu(&self, place: POINT) {
+        let Some(found) = self.selected() else { return };
+        let chosen = unsafe {
+            let Ok(menu) = CreatePopupMenu() else { return };
+            for (i, (_, name)) in ACTS.iter().enumerate() {
+                let _ = AppendMenuW(menu, MF_STRING, i + 1, *name);
+            }
+            let chosen = TrackPopupMenuEx(menu, (TPM_RETURNCMD | TPM_NONOTIFY | TPM_RIGHTBUTTON).0, place.x, place.y, self.window, None);
+            let _ = DestroyMenu(menu);
+            // The press that only closed the menu is not one on the row under it.
+            let _ = PeekMessageW(&mut MSG::default(), None, WM_LBUTTONDOWN, WM_LBUTTONDOWN, PM_REMOVE);
+            chosen.0 as usize
+        };
+        if let Some((act, _)) = chosen.checked_sub(1).and_then(|i| ACTS.get(i)) {
+            self.work(found, *act); // the rows may be others by now
+        }
+    }
+
+    /// As by the keyboard: under the selected row.
+    fn menu_below(&self) {
+        let mut row = RECT::default();
+        unsafe {
+            SendMessageW(self.list, LB_GETITEMRECT, WPARAM(SendMessageW(self.list, LB_GETCURSEL, None, None).0 as usize), LPARAM(&raw mut row as isize));
+            let mut place = POINT { x: row.left + self.px(56), y: row.bottom };
+            let _ = ClientToScreen(self.list, &mut place);
+            self.menu(place);
         }
     }
 
     fn opened(&self) {
         match lock(&RESULT).take() {
             Some(Err(e)) => {
-                *self.error.borrow_mut() = format!("Не открылось: {e}");
+                *self.error.borrow_mut() = format!("Не получилось: {e}");
                 let _ = unsafe { InvalidateRect(self.window, None, false) };
             }
             _ => self.hide(),
@@ -653,11 +727,14 @@ impl Bar {
                     key @ (VK_BACK | VK_DELETE) if ctrl => self.erase(key == VK_BACK),
                     VK_A if ctrl => { SendMessageW(self.field, EM_SETSEL, WPARAM(0), LPARAM(-1)); }
                     VK_ESCAPE => self.hide(),
-                    VK_RETURN => self.start(),
+                    VK_RETURN => self.start(Act::Open),
                     VK_TAB => self.choose((self.kind.get() + if down(VK_SHIFT) { KINDS.len() - 1 } else { 1 }) % KINDS.len()),
                     VK_UP | VK_DOWN | VK_PRIOR | VK_NEXT => { SendMessageW(self.list, WM_KEYDOWN, message.wParam, message.lParam); }
                     _ => return false,
                 },
+                // The field has a menu of its own, for the mouse.
+                WM_KEYUP if message.hwnd == self.field && VIRTUAL_KEY(message.wParam.0 as u16) == VK_APPS => self.menu_below(),
+                WM_SYSKEYDOWN if message.hwnd == self.field && VIRTUAL_KEY(message.wParam.0 as u16) == VK_F10 && down(VK_SHIFT) => self.menu_below(),
                 WM_MOUSEWHEEL if message.hwnd != self.list => { SendMessageW(self.list, WM_MOUSEWHEEL, message.wParam, message.lParam); }
                 WM_MOUSEMOVE if message.hwnd == self.list => {
                     if self.mouse.replace(message.pt) != message.pt && let Some(item) = self.pointed(message.lParam) {
@@ -666,10 +743,14 @@ impl Bar {
                         }
                     }
                 }
-                WM_LBUTTONDOWN | WM_LBUTTONDBLCLK if message.hwnd == self.list => {} // the keyboard stays with the field
-                WM_LBUTTONUP if message.hwnd == self.list => if let Some(item) = self.pointed(message.lParam) {
+                WM_LBUTTONDOWN | WM_LBUTTONDBLCLK if message.hwnd == self.list => self.pressed.set(self.pointed(message.lParam)), // the keyboard stays with the field
+                WM_LBUTTONUP | WM_RBUTTONUP if message.hwnd == self.list => if let Some(item) = self.pointed(message.lParam) {
                     SendMessageW(self.list, LB_SETCURSEL, WPARAM(item), None);
-                    self.start();
+                    if message.message == WM_RBUTTONUP {
+                        self.menu(message.pt);
+                    } else if self.pressed.take() == Some(item) {
+                        self.start(Act::Open);
+                    }
                 },
                 _ => return false,
             }
@@ -727,7 +808,7 @@ impl Bar {
                 }
                 let error = self.error.borrow();
                 if error.is_empty() {
-                    canvas.text(&fonts.small, MUTED, "Enter — открыть    Tab — фильтр    Esc — закрыть", foot, DT_LEFT);
+                    canvas.text(&fonts.small, MUTED, "Enter — открыть    Правая кнопка — меню    Tab — фильтр    Esc — закрыть", foot, DT_LEFT);
                     canvas.text(&fonts.small, MUTED, if search::reading() { "Читаю список файлов…" } else { "" }, foot, DT_RIGHT);
                 } else {
                     canvas.text(&fonts.small, BAD, &error, foot, DT_END_ELLIPSIS);
@@ -764,13 +845,13 @@ extern "system" fn procedure(window: HWND, message: u32, w: WPARAM, l: LPARAM) -
             bar.hide();
         } else {
             bar.listen(unsafe { GetForegroundWindow() }); // a game may be there since a moment
-            if bar.listening.get() {
+            if bar.listening.get() != 0 {
                 bar.open();
             }
         },
         SWITCHED => {
             bar.listen(unsafe { GetForegroundWindow() });
-            if !ON.load(Relaxed) {
+            if WANTED.load(Relaxed) == 0 {
                 bar.hide();
             }
         }
@@ -785,7 +866,7 @@ extern "system" fn procedure(window: HWND, message: u32, w: WPARAM, l: LPARAM) -
             let from = HWND(l.0 as _);
             if from == bar.field && (w.0 >> 16) as u32 == EN_CHANGE && bar.visible() {
                 bar.error.borrow_mut().clear();
-                bar.enter.set(false);
+                bar.enter.set(None);
                 bar.ask(false);
             } else if (w.0 >> 16) as u32 == BN_CLICKED && let Some(kind) = bar.filters.iter().position(|filter| *filter == from) {
                 bar.choose(kind);
@@ -823,14 +904,27 @@ mod tests {
     #[ignore]
     fn a_taken_key_is_told_about() {
         unsafe { RegisterHotKey(None, KEY, MOD_CONTROL, VK_SPACE.0 as u32) }.unwrap();
-        set(true);
+        set(true, CTRL_SPACE);
         assert!(taken());
         unsafe { UnregisterHotKey(None, KEY) }.unwrap();
-        set(true);
+        set(true, CTRL_SPACE);
         assert!(!taken());
         assert!(unsafe { RegisterHotKey(None, KEY, MOD_CONTROL, VK_SPACE.0 as u32) }.is_err());
-        set(false);
+        set(true, 5 << 16 | VK_F9.0 as u32); // Alt + Shift + F9: the one before is free again
+        assert!(!taken() && unsafe { RegisterHotKey(None, KEY, MOD_ALT | MOD_SHIFT, VK_F9.0 as u32) }.is_err());
         unsafe { RegisterHotKey(None, KEY, MOD_CONTROL, VK_SPACE.0 as u32) }.unwrap();
+        set(false, CTRL_SPACE);
+        unsafe { RegisterHotKey(None, KEY + 1, MOD_ALT | MOD_SHIFT, VK_F9.0 as u32) }.unwrap();
+    }
+
+    #[test]
+    fn a_key_others_need_is_not_taken() {
+        for key in [0x20020, 0x10020, 0x60041, 0x70, 0x13, 0x40087] { // Ctrl+Space, Alt+Space, Ctrl+Shift+A, F1, Pause, Shift+F24
+            assert_eq!(sane(key), key);
+        }
+        for key in [0, 0x20, 0x41, 0x40041, 0x2E, 0x20000, 0x80041, u32::MAX] { // Space, A, Shift+A, Delete, Ctrl alone, Win+A
+            assert_eq!(sane(key), CTRL_SPACE);
+        }
     }
 
     fn found(name: &str, kind: Kind) -> Found {
@@ -925,7 +1019,7 @@ mod tests {
         assert!(press(VK_NEXT) && press(VK_DOWN));
         assert_eq!(bar.selected().unwrap().name, "three.exe", "it stays on the last one");
         ASKED.fetch_add(1, Relaxed);
-        assert!(press(VK_RETURN) && bar.enter.get(), "nothing of an older text is opened");
+        assert!(press(VK_RETURN) && bar.enter.get() == Some(Act::Open), "nothing of an older text is opened");
         bar.fill(vec![]);
         assert!(bar.selected().is_none());
         unsafe { DestroyWindow(bar.window) }.unwrap();

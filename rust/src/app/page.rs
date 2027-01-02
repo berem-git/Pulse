@@ -250,13 +250,15 @@ impl App {
         }
         self.player.set_rotation(self.config.lcd_rotation);
         self.player.set_match_weather(self.config.weather_rgb);
+        self.player.set_animals(self.config.weather_animals);
         let rules = self.config.fans.clone();
         self.fans.apply_rules(&rules, true);
         super::gpu::set(&self.config.gpu);
         super::limits::set(&self.config.cpu, &self.config.ryzen);
         overlay::set(&self.config.overlay);
-        let search = self.config.search;
-        thread::spawn(move || searchbar::set(search));
+        self.config.search_key = searchbar::sane(self.config.search_key);
+        let (search, key) = (self.config.search, self.config.search_key);
+        thread::spawn(move || searchbar::set(search, key));
         self.config.wallpaper = std::mem::take(&mut self.config.wallpaper).sane();
         super::wallpaper::set(&self.config.wallpaper);
         self.config.lcd_media.clone().filter(|id| self.config.lcd_items.iter().any(|item| item.id == *id))
@@ -435,10 +437,10 @@ impl App {
             "autostart": config.autostart,
             "darkLock": config.dark_when_locked,
             "alerts": config.alerts,
-            "search": config.search,
-            "searchTaken": searchbar::taken(),
+            "search": { "on": config.search, "key": config.search_key, "taken": searchbar::taken() },
             "tempRgb": config.temp_color,
             "weatherRgb": config.weather_rgb,
+            "weatherAnimals": config.weather_animals,
             "weatherSheet": { "x": screen::WEATHER_X, "y": screen::WEATHER_Y,
                 "animals": ([false, true].map(|ice| (0..24).map(|i| animals::animals(i, ice)).collect::<Vec<_>>())) },
             "fanCheck": self.fans.check_report(),
@@ -720,9 +722,9 @@ impl App {
                 ..Default::default()
             };
         }
-        let (view, version) = (web::number(), self.preview);
+        let (view, version, animals) = (web::number(), self.preview, self.config.weather_animals);
         thread::spawn(move || {
-            let image = attempt(|| screen::preview(&screen_folders(), &layout, &data)).map(|jpeg| base64(&jpeg));
+            let image = attempt(|| screen::preview(&screen_folders(), &layout, &data, animals)).map(|jpeg| base64(&jpeg));
             with(move |a| if view == web::number() && version == a.preview {
                 match image {
                     Ok(image) => web::send(json!({ "type": "layoutPreview", "image": image })),
@@ -774,6 +776,11 @@ impl App {
                 self.set_weather_rgb(on);
                 self.save_and_show()?;
                 self.lighting_tick()?;
+            }
+            "weatherAnimals" => {
+                self.config.weather_animals = flag(m, "enabled")?;
+                self.player.set_animals(self.config.weather_animals);
+                self.save_and_show()?;
             }
             "tempRgb" => {
                 let (min, max) = (int(m, "min")?, int(m, "max")?);
@@ -959,16 +966,23 @@ impl App {
                 }
             }
             "search" => {
-                let on = flag(m, "on")?;
+                let (on, before, key) = (flag(m, "on")?, self.config.search_key, searchbar::sane(int(m, "key")? as u32));
                 thread::spawn(move || {
-                    searchbar::set(on);
+                    searchbar::set(on, key);
+                    let taken = searchbar::taken();
+                    if taken && key != before {
+                        searchbar::set(on, before); // the one that worked stays
+                    }
                     finish(Ok(()), move |a| {
                         a.config.search = on;
+                        if !taken {
+                            a.config.search_key = key;
+                        }
                         a.save_and_show()?;
-                        if searchbar::taken() {
-                            web::toast("Ctrl+Space занято другой программой", true);
-                        } else {
-                            web::toast(if on { "Поиск по Ctrl+Space включён" } else { "Поиск по Ctrl+Space выключен" }, false);
+                        match taken {
+                            true => web::toast("Это сочетание занято другой программой", true),
+                            false if key != before => web::toast("Сочетание для поиска изменено", false),
+                            false => web::toast(if on { "Поиск включён" } else { "Поиск выключен" }, false),
                         }
                         Ok(())
                     });

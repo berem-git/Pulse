@@ -524,6 +524,10 @@
         <button id="weatherExamples" aria-expanded="false" aria-controls="weatherStrip">Примеры</button>
         <button id="atmosphere" class="switch" role="switch" aria-checked="false" aria-labelledby="weatherTitle" aria-describedby="weatherHint"></button>
       </div>
+      <div id="weatherAnimals" class="studioLine" hidden>
+        <div><b id="animalsTitle">Показывать животных</b><small id="animalsHint">Звери, которые гуляют по пейзажу</small></div>
+        <button id="animalsOn" class="switch" role="switch" aria-checked="true" aria-labelledby="animalsTitle" aria-describedby="animalsHint"></button>
+      </div>
       <div id="weatherLighting" class="studioLine" hidden>
         <div><b id="weatherRgbTitle">Подсветка в цвет пейзажа</b><small id="weatherRgbHint"></small></div>
         <span id="weatherColor" hidden><i></i>Плата и кулеры</span>
@@ -744,7 +748,7 @@
     <div class="card entries">
       <div class="toolRow"><div><b id="autorunTitle">Запускать вместе с Windows</b><small>Pulse стартует свёрнутой в трей при входе в Windows.</small></div><button class="switch" role="switch" id="autorun" aria-labelledby="autorunTitle"></button></div>
       <div class="toolRow" id="darkLockRow"><div><b id="darkLockTitle">Гасить подсветку и экран AIO при блокировке</b><small>При блокировке ПК (Win+L) и переходе в сон.</small></div><button class="switch" role="switch" id="darkLock" aria-labelledby="darkLockTitle"></button></div>
-      <div class="toolRow"><div><b id="searchTitle">Поиск по Ctrl+Space</b><small>Строка поиска приложений, файлов и папок по центру экрана, даже когда Pulse свёрнута в трей. В играх не открывается. Пока поиск включён, другие программы это сочетание не получают.</small><small id="searchTaken" hidden>Сейчас Ctrl+Space занято другой программой, поэтому поиск не открывается.</small></div><button class="switch" role="switch" id="searchOn" aria-labelledby="searchTitle"></button></div>
+      <div class="toolRow"><div><b id="searchTitle">Поиск по сочетанию клавиш</b><small>Строка поиска приложений, файлов и папок по центру экрана, даже когда Pulse свёрнута в трей. В играх не открывается. Пока поиск включён, другие программы это сочетание не получают. Чтобы выбрать своё, нажмите на него.</small><small id="searchTaken" hidden>Сейчас это сочетание занято другой программой, поэтому поиск не открывается.</small></div><button class="ghost" id="searchKey" title="Выбрать другое сочетание"></button><button class="switch" role="switch" id="searchOn" aria-labelledby="searchTitle"></button></div>
       <div class="toolRow"><div><b id="alertsTitle">Предупреждать о неполадках железа</b><small>Уведомление у часов и звук, если остановилась помпа или кулер, процессор нагрелся до 95 °C или Windows записала ошибку железа (WHEA). Видеокарта — от 85 °C, пока открыто окно Pulse или его показания видны в игре. При включении придёт пробное уведомление.</small></div><button class="switch" role="switch" id="alerts" aria-labelledby="alertsTitle"></button></div>
     </div>
     <div class="card entries">
@@ -950,7 +954,33 @@ $("#rgbReset").onclick = () => { Object.assign(ui, rgbApplied()); $("#rgbZone").
 $("#rainbow").onclick = () => { ui.rainbow = !ui.rainbow; syncRgb(); };
 $("#autorun").onclick = () => post({ type: "autostart", on: !S.autostart });
 $("#darkLock").onclick = () => post({ type: "darkLock", on: S.darkLock === false });
-$("#searchOn").onclick = () => post({ type: "search", on: S.search === false });
+// The choice of a key: MOD_ALT, MOD_CONTROL and MOD_SHIFT in the high half of the number. `alone`: may this one go without Ctrl and Alt?
+const keyNames = { 19: "Pause", 32: "Space", 33: "Page Up", 34: "Page Down", 35: "End", 36: "Home", 45: "Insert", 46: "Delete", 145: "Scroll Lock", 192: "`" };
+for (let i = 0; i < 24; i++) keyNames[112 + i] = "F" + (i + 1);
+for (let i = 0; i < 10; i++) keyNames[96 + i] = "Num " + i;
+const keyLetter = code => code >= 48 && code <= 57 || code >= 65 && code <= 90;
+const keyName = key => [...[[2, "Ctrl"], [1, "Alt"], [4, "Shift"]].filter(([bit]) => key >> 16 & bit).map(m => m[1]), keyLetter(key & 0xFFFF) ? String.fromCharCode(key & 0xFFFF) : keyNames[key & 0xFFFF] || "клавиша " + (key & 0xFFFF)].join(" + ");
+function keyPicker(button, { key, choose, alone, why }) {
+  const picker = { asking: false, show() { button.textContent = picker.asking ? "Нажмите клавиши… Esc — отмена" : keyName(key()); } };
+  const ask = on => { picker.asking = on; picker.show(); };
+  button.onclick = () => ask(!picker.asking);
+  button.onblur = () => ask(false);
+  button.onkeydown = e => {
+    if (!picker.asking) return;
+    e.preventDefault(); e.stopPropagation();
+    if (e.key === "Escape") return ask(false);
+    if (["Control", "Alt", "Shift", "Meta"].includes(e.key)) return; // the rest of the combination is still to come
+    const held = e.ctrlKey * 2 | e.altKey * 1 | e.shiftKey * 4, code = e.keyCode;
+    if (!keyLetter(code) && !keyNames[code]) return toast("Эту клавишу выбрать нельзя", true);
+    if (!(held & 3) && !alone(code)) return toast(why, true);
+    ask(false);
+    choose(held << 16 | code);
+  };
+  return picker;
+}
+const searchKey = keyPicker($("#searchKey"), { key: () => S.search.key, choose: key => post({ type: "search", on: S.search.on, key }),
+  alone: code => code >= 112 && code <= 135 || code === 19 || code === 145, why: "Добавьте Ctrl или Alt: без них клавиша нужна другим программам" });
+$("#searchOn").onclick = () => post({ type: "search", on: !S.search.on, key: S.search.key });
 $("#alerts").onclick = () => post({ type: "alerts", on: S.alerts === false });
 $("#bkSave").onclick = () => post({ type: "backup" });
 $("#biosRestart").onclick = () => confirm("Компьютер перезагрузится сразу и откроет BIOS. Сохраните открытые документы. Перезагрузить?") && post({ type: "restartToBios" });
@@ -1587,9 +1617,10 @@ function onInit(m) {
   $("#autorun").setAttribute("aria-checked", String(!!m.autostart));
   $("#darkLock").setAttribute("aria-checked",String(m.darkLock !== false));
   $("#darkLock").classList.toggle("on", m.darkLock !== false);
-  $("#searchOn").setAttribute("aria-checked", String(m.search !== false));
-  $("#searchOn").classList.toggle("on", m.search !== false);
-  $("#searchTaken").hidden = !m.searchTaken;
+  $("#searchOn").setAttribute("aria-checked", String(m.search.on));
+  $("#searchOn").classList.toggle("on", m.search.on);
+  $("#searchTaken").hidden = !m.search.taken;
+  searchKey.show();
   $("#alerts").setAttribute("aria-checked",String(m.alerts !== false));
   $("#alerts").classList.toggle("on", m.alerts !== false);
   if (m.rgb && !edited) Object.assign(ui, { effect: m.rgb.effect, color: m.rgb.color.toLowerCase(), rainbow: m.rgb.rainbow, speed: m.rgb.speed, brightness: m.rgb.brightness, zone: m.rgb.zone ?? "all" });
@@ -1662,7 +1693,7 @@ if (!window.chrome?.webview) {
   const fx = [["Статичный",1,1,0,0],["Дыхание",2,1,0,1],["Мигание",3,1,1,1],["Метеор",7,1,1,1],["Цветное кольцо",15,0,1,1],["Радужная волна",26,0,1,1],["Визор",27,1,1,1],["Огонь",38,0,1,1],["Выключено",0,0,0,0]];
   const temps = [{ id: "/cpu/0", name: "CPU Package", hw: "Intel Core i7-13700KF" }, { id: "/lpc/0", name: "System", hw: "Nuvoton NCT6687D" }, { id: "/lpc/1", name: "VRM MOS", hw: "Nuvoton NCT6687D" }];
   const names = ["CPU Fan", "Pump Fan", "System Fan #1", "System Fan #2"], curves = ["20:20 51:39 70:49 91:100", "0:20 20:20 65:75 70:100", "30:29 49:52 70:90 85:100", "0:50"];
-  onInit({ rgbAvailable:true,cpuAvailable:true,admin: true, autostart: true, preset: "u1", darkLock: true,
+  onInit({ rgbAvailable:true,cpuAvailable:true,weatherAnimals: true,admin: true, autostart: true, preset: "u1", darkLock: true, search: { on: true, key: 0x20020, taken: false },
     rgb: { effect: 1, color: "#FF2D55", rainbow: false, speed: 1, brightness: 10, zone: "all" },
     tempRgb: { enabled: true, min: 40, max: 85 },
     canSaveCheck: true,

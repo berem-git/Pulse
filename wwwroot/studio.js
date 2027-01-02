@@ -28,7 +28,7 @@
       if(!banks.src)banks.src="weather/banks.png";
       if(banks.naturalWidth)ctx.drawImage(banks,0,(index%4)*96,320,96,0,144,320,96);
     }
-    const herd=S.weatherSheet.animals?.[+ice][index] || [], sheet=animalSheet(row===3?4:index%4);
+    const herd=S.weatherAnimals && S.weatherSheet.animals?.[+ice][index] || [], sheet=animalSheet(row===3?4:index%4);
     if(row===3){
       const cycle=t%29, age=cycle-(cycle>=22?22:cycle>=13?13:cycle>=6?6:0);
       const glow=age<.12?age/.12:age>1.2?0:Math.exp(-4*(age-.12));
@@ -181,6 +181,9 @@
     toggle.setAttribute("aria-checked",String(on));
     const active=S.lcd?.design;
     const applied=!!(active?.enabled && active.home.atmosphere && builtIn(active.home.background));
+    $("#weatherAnimals").hidden=!on;
+    $("#animalsOn").classList.toggle("on",!!S.weatherAnimals);
+    $("#animalsOn").setAttribute("aria-checked",String(!!S.weatherAnimals));
     $("#weatherLighting").hidden=!on || S.rgbAvailable===false || typeof S.weatherRgb!=="boolean";
     const rgb=$("#weatherRgb");
     rgb.disabled=!applied;
@@ -213,6 +216,7 @@
       showSeason(false);
     }
   }
+  $("#animalsOn").onclick=()=>post({type:"weatherAnimals",enabled:!S.weatherAnimals});
   $("#weatherRgb").onclick=()=>post({type:"weatherRgb",enabled:!S.weatherRgb});
   $("#weatherExamples").onclick=e=>{
     const strip=$("#weatherStrip");

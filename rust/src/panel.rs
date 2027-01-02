@@ -315,8 +315,13 @@ pub fn weather_index(sky: Option<&Sky>, now: Moment) -> i32 {
 }
 
 /// Milliseconds between the frames of a landscape, 0 = it does not move.
-pub(crate) fn weather_delay(index: i32) -> i64 {
-    if (0..24).contains(&index) { 80 } else { 0 }
+pub(crate) fn weather_delay(index: i32, animals: bool) -> i64 {
+    match index {
+        8..20 => 80, // rain, lightning and snow
+        0..24 if animals => 80,
+        0..24 => 200,
+        _ => 0,
+    }
 }
 
 /// Column and row edges of landscapes.png: the approved sheet has uneven column widths.
@@ -465,6 +470,7 @@ pub(crate) struct Renderer {
     ice: bool,
     mist: Option<Bitmap>,
     animals: Option<(Bitmap, Vec<Animal>)>,
+    pub show_animals: bool,
     pub match_lighting: bool,
     /// What the PC lighting takes from the landscape: the colour of its lake (0xRRGGBB).
     pub accent: Option<u32>,
@@ -484,7 +490,7 @@ impl Renderer {
         Ok(Self {
             layout: layout.clone(), folders: folders.clone(), canvas, still, writer: Writer::new()?, animate: live && layout.fade,
             layer: None, previous: None, music: None, last: 0, entrance: 0., volume: 0., fading: false,
-            weather: None, storm: None, index: -1, ice: false, mist: None, animals: None, match_lighting: false, accent: None,
+            weather: None, storm: None, index: -1, ice: false, mist: None, animals: None, show_animals: true, match_lighting: false, accent: None,
         })
     }
 
@@ -613,7 +619,7 @@ impl Renderer {
             3 => self.lightning(g, t)?,
             _ => {}
         }
-        if let Some((sheet, all)) = &self.animals {
+        if let Some((sheet, all)) = self.animals.as_ref().filter(|_| self.show_animals) {
             g.animals(sheet, all, t)?;
         }
         match row {
@@ -877,7 +883,11 @@ mod tests {
                 let turned = Bitmap::read(&draw(now, true).0).unwrap();
                 assert!((brightness(&Bitmap::read(&frame).unwrap(), 60, 45) - brightness(&turned, 259, 194)).abs() < 0.08);
                 let later = draw(now + 240, false);
-                assert!(weather_delay(index) > 0 && later.0 != frame && later.1 == accent);
+                assert!(weather_delay(index, true) > 0 && later.0 != frame && later.1 == accent);
+                panel.show_animals = false;
+                let empty = panel.draw(&data, at(now), 1, None, false).unwrap();
+                panel.show_animals = true;
+                assert!(empty != frame && panel.draw(&data, at(now), 1, None, false).unwrap() == frame, "the animals go and come back");
             }
         }
     }

@@ -14,9 +14,10 @@ use std::time::{Duration, Instant};
 use windows::Win32::Foundation::HANDLE;
 use windows::Win32::Storage::FileSystem::{GetDriveTypeW, GetLogicalDrives};
 use windows::Win32::System::Com::CoTaskMemFree;
-use windows::Win32::UI::Shell::{BHID_EnumItems, FOLDERID_AppsFolder, IEnumShellItems, IShellItem, KF_FLAG_DEFAULT, SHGetKnownFolderItem, SIGDN, SIGDN_NORMALDISPLAY,
+use windows::Win32::UI::Shell::{BHID_EnumItems, FOLDERID_AppsFolder, IEnumShellItems, IShellItem, IShellItem2, KF_FLAG_DEFAULT, SHCreateItemFromParsingName, SHGetKnownFolderItem, SIGDN, SIGDN_NORMALDISPLAY,
     SIGDN_PARENTRELATIVEPARSING};
-use windows::core::HSTRING;
+use windows::Win32::UI::Shell::PropertiesSystem::PROPERTYKEY;
+use windows::core::{GUID, HSTRING};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Kind {
@@ -113,7 +114,7 @@ struct Drive {
     inside: Vec<u8>, // of every folder: how far down what lies in it goes
 }
 
-type Rank = (u8, usize, u32, Reverse<u32>);
+type Rank = (u8, (bool, bool), u8, usize, u32, Reverse<u32>);
 
 /// Goes down below anything that only holds the words somewhere.
 const JUNK: u8 = 4;
@@ -148,7 +149,27 @@ impl Drive {
         Self { index, inside }
     }
 
-    /// Smaller is better: how well the name fits and where it lies, then what is not deep down, short names, the newest.
+    /// How far the folders over a name are from the `written` ones, 0 = exactly these. Others may lie between them, but `listed`: not below the last one.
+    fn above(&self, parent: i32, written: &[String], listed: bool) -> Option<u8> {
+        let (mut at, mut misses) = (parent, 0u8);
+        for (nth, part) in written.iter().rev().enumerate() {
+            loop {
+                let name = self.index.name(usize::try_from(at).ok()?);
+                at = self.index.nodes[at as usize].parent;
+                if contains(name, part) {
+                    misses = misses.saturating_add((name.trim_end_matches('\\').to_lowercase() != *part) as u8);
+                    break;
+                }
+                if listed && nth == 0 {
+                    return None;
+                }
+                misses = misses.saturating_add(1);
+            }
+        }
+        (!written.is_empty() || !listed || parent == 0).then_some(misses)
+    }
+
+    /// Smaller is better. Of a path: how well it fits, junk last, folders before files. Then the name and where it lies, what is not deep down, short names, the newest.
     fn rank(&self, id: usize, query: &Query, kind: Kind) -> Option<Rank> {
         let node = &self.index.nodes[id];
         let wanted = match kind {
@@ -163,8 +184,11 @@ impl Drive {
             return None;
         }
         let fit = query.fit(&name.to_lowercase())?;
+        let listed = query.words.is_empty(); // all there is in a folder, by the alphabet
+        let misses = query.above.as_ref().map_or(Some(0), |above| self.above(node.parent, above, listed))?;
         let depth = std::iter::successors(Some(node.parent), |&id| Some(self.index.nodes[id as usize].parent)).take_while(|&id| id > 0).count();
-        Some((fit + place, depth, node.length, Reverse(node.changed)))
+        let (fit, length, changed) = if listed { (name.starts_with(['$', '.']) as u8, 0, 0) } else { (fit, node.length, node.changed) };
+        Some((misses, if query.above.is_some() { (place >= JUNK, node.files < 0) } else { (false, false) }, fit + place, depth, length, Reverse(changed)))
     }
 
     fn best(&self, query: &Query, kind: Kind) -> Vec<(Rank, Found)> {
@@ -193,12 +217,20 @@ fn fixed_drives() -> Vec<String> {
 struct Query {
     text: String, // lowered
     words: Vec<String>,
+    above: Option<Vec<String>>, // the folders before the name in a path, lowered; None: no path
+}
+
+pub fn is_path(text: &str) -> bool {
+    text.contains(['/', '\\'])
 }
 
 impl Query {
     fn new(text: &str) -> Self {
-        let words: Vec<String> = text.to_lowercase().split_whitespace().map(String::from).collect();
-        Self { text: words.join(" "), words }
+        let text = text.trim().trim_matches('"').to_lowercase(); // Explorer copies a path in quotes
+        let (above, name) = text.rsplit_once(['/', '\\']).map_or((None, text.as_str()), |(above, name)| (Some(above), name));
+        let above = above.map(|above| above.split(['/', '\\']).map(str::trim).filter(|part| !part.is_empty()).map(String::from).collect());
+        let words: Vec<String> = name.split_whitespace().map(String::from).collect();
+        Self { text: words.join(" "), words, above }
     }
 
     /// 0: the whole name, 1: its start, 2: starts of its words, 3: somewhere in it. `name` is lowered.
@@ -206,7 +238,7 @@ impl Query {
         let starts = |word: &str| name.match_indices(word).any(|(at, _)| !name[..at].chars().next_back().is_some_and(char::is_alphanumeric));
         let whole = name == self.text || name.rsplit_once('.').is_some_and(|(stem, _)| stem == self.text);
         self.words.iter().all(|word| name.contains(word.as_str())).then(|| match () {
-            _ if whole => 0,
+            _ if whole || self.words.is_empty() => 0,
             _ if name.starts_with(&self.text) => 1,
             _ if self.words.iter().all(|word| starts(word)) => 2,
             _ => 3,
@@ -266,7 +298,40 @@ pub fn forget() -> bool {
     true
 }
 
-/// The best first. Without a text: all the programs.
+/// The list of a library names the folder of each of its games.
+fn steam_folder(game: &str) -> Option<String> {
+    let list = find(&format!("appmanifest_{game}.acf"), Kind::Files).into_iter().next()?;
+    let folder = Path::new(&list.folder).join("common").join(installed_in(&std::fs::read_to_string(&list.target).ok()?)?);
+    folder.is_dir().then(|| folder.to_string_lossy().into_owned())
+}
+
+/// `"installdir"  "A Way Out"`
+fn installed_in(list: &str) -> Option<&str> {
+    list.lines().find_map(|line| line.trim().strip_prefix("\"installdir\"")).map(|name| name.trim().trim_matches('"')).filter(|name| !name.is_empty())
+}
+
+/// Where it lies: a file, a folder, for a program from the Store the folder of its package.
+pub fn place(found: &Found) -> Res<String> {
+    const FILE: PROPERTYKEY = PROPERTYKEY { fmtid: GUID::from_u128(0xB9B4B3FC_2B51_4A42_B5D8_324146AFCF25), pid: 2 }; // System.Link.TargetParsingPath
+    const PACKAGE: PROPERTYKEY = PROPERTYKEY { fmtid: GUID::from_u128(0x9F4C2855_9F79_4B39_A8D0_E1D42DE1D5F3), pid: 15 }; // System.AppUserModel.PackageInstallPath
+    if found.kind != Kind::Programs {
+        return Ok(found.target.clone());
+    }
+    if let Some((_, game)) = found.target.split_once("steam://rungameid/") {
+        return steam_folder(game).ok_or_else(|| "папка игры не найдена".into());
+    }
+    on_com_thread(|| unsafe {
+        let item: IShellItem2 = SHCreateItemFromParsingName(&HSTRING::from(&found.target), None).ok()?;
+        [FILE, PACKAGE].iter().find_map(|key| {
+            let text = item.GetString(key).ok()?;
+            let path = text.to_string().ok();
+            CoTaskMemFree(Some(text.0 as _));
+            path.filter(|path| Path::new(path).is_absolute() && Path::new(path).exists())
+        })
+    })?.ok_or_else(|| "у этой программы нет своего файла".into())
+}
+
+/// The best first. Without a text: all the programs. A path: what lies there.
 pub fn find(text: &str, kind: Kind) -> Vec<Found> {
     let drives: Vec<_> = lock(&DRIVES).values().cloned().collect();
     let programs = lock(&KNOWN_PROGRAMS).clone();
@@ -276,7 +341,7 @@ pub fn find(text: &str, kind: Kind) -> Vec<Found> {
 fn search(programs: &[Program], drives: &[Arc<Drive>], text: &str, kind: Kind) -> Vec<Found> {
     let query = Query::new(text);
     let mut found = vec![];
-    if matches!(kind, Kind::All | Kind::Programs) {
+    if matches!(kind, Kind::All | Kind::Programs) && query.above.is_none() {
         let mut best: Vec<_> = programs.iter().filter_map(|program| {
             let fit = query.fit(&program.name.to_lowercase()).or_else(|| query.fit(&program.other).filter(|&fit| fit < 2).map(|_| 1))?; // «steam» is not in «MSTeams»
             Some((fit, program))
@@ -285,9 +350,9 @@ fn search(programs: &[Program], drives: &[Arc<Drive>], text: &str, kind: Kind) -
         let most = if kind == Kind::All && !query.words.is_empty() { PROGRAMS } else { usize::MAX };
         found.extend(best.into_iter().take(most).map(|(_, program)| program.found()));
     }
-    if kind != Kind::Programs && !query.words.is_empty() {
+    if kind != Kind::Programs && (query.above.is_some() || !query.words.is_empty()) {
         let mut best: Vec<_> = drives.iter().flat_map(|drive| drive.best(&query, kind)).collect();
-        best.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.target.cmp(&b.1.target)));
+        best.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.target.to_lowercase().cmp(&b.1.target.to_lowercase())));
         found.extend(best.into_iter().take(MOST).map(|(_, found)| found));
     }
     found
@@ -349,6 +414,35 @@ mod tests {
     }
 
     #[test]
+    fn a_game_of_steam_names_its_folder() {
+        assert_eq!(installed_in("\"AppState\"\n{\n\t\"appid\"\t\t\"1222700\"\n\t\"installdir\"\t\t\"A Way Out\"\n}"), Some("A Way Out"));
+        assert!(installed_in("").is_none() && installed_in("\"installdir\" \"\"").is_none());
+    }
+
+    #[test]
+    fn a_path_is_understood() {
+        let folder = std::env::temp_dir().join(format!("PulseSearchPath-{}", std::process::id()));
+        for file in [r"Windows\System32\notepad.exe", r"Tools\Windows kits\x.txt", r"Work\Project\src\main.rs", r"Work\Project\notes.txt", r"Work\Project\.env", r"Old project\src\main.rs", r"Games\project.sav", r"Games\A Way Out\game.exe", r"node_modules\x\project\y.js"] {
+            let file = folder.join(file);
+            fs::create_dir_all(file.parent().unwrap()).unwrap();
+            fs::write(file, "").unwrap();
+        }
+        let root = folder.display().to_string();
+        let drive = Arc::new(Drive::read(&root).unwrap());
+        fs::remove_dir_all(&folder).unwrap();
+        let find = |text: &str, kind| search(&programs(), &[drive.clone()], text, kind).iter().map(|found| found.target[root.len()..].to_string()).collect::<Vec<_>>();
+        assert_eq!(find("/project", Kind::All), [r"\Work\Project", r"\Old project", r"\Games\project.sav", r"\node_modules\x\project"], "the folders first");
+        assert_eq!(find(r"project\src", Kind::All), [r"\Work\Project\src", r"\Old project\src"]);
+        assert_eq!(find("/work/main", Kind::All), [r"\Work\Project\src\main.rs"], "folders may be left out");
+        assert_eq!(find("/work/project/", Kind::All), [r"\Work\Project\src", r"\Work\Project\notes.txt", r"\Work\Project\.env"], "what is in it, no deeper");
+        assert_eq!(find("/", Kind::All), [r"\Games", r"\node_modules", r"\Old project", r"\Tools", r"\Windows", r"\Work"]);
+        assert_eq!(find(&format!("\"PulseSearchPath-{}\\Games\\a way out\"", std::process::id()), Kind::All), [r"\Games\A Way Out"], "as Explorer copies it");
+        assert_eq!(find("/windows/", Kind::All), [r"\Windows\System32", r"\Tools\Windows kits\x.txt"], "the very folder first, whatever lies in it");
+        assert_eq!(find("/project", Kind::Files), [r"\Games\project.sav"]);
+        assert!(find("/word", Kind::All).is_empty() && find("/project", Kind::Programs).is_empty() && find("/games/src", Kind::All).is_empty());
+    }
+
+    #[test]
     fn the_list_is_cut() {
         let folder = std::env::temp_dir().join(format!("PulseSearchMany-{}", std::process::id()));
         fs::create_dir_all(&folder).unwrap();
@@ -370,7 +464,10 @@ mod tests {
         for (root, drive) in lock(&DRIVES).iter() {
             println!("{root} {} files and folders", drive.index.nodes.len());
         }
-        for (text, kind) in [("e", Kind::All), ("pulse", Kind::All), ("steam", Kind::Folders), ("hosts", Kind::Files), ("calc", Kind::Programs)] {
+        for program in find("", Kind::Programs) {
+            println!("    {} — {:?}", program.name, place(&program));
+        }
+        for (text, kind) in [("/", Kind::All), ("/src/main", Kind::All), ("c:/windows/", Kind::All), ("e", Kind::All), ("pulse", Kind::All), ("steam", Kind::Folders), ("hosts", Kind::Files), ("calc", Kind::Programs)] {
             let started = Instant::now();
             let found = find(text, kind);
             println!("«{text}»: {} in {:?}", found.len(), started.elapsed());

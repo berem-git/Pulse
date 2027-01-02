@@ -1,19 +1,14 @@
 // «Мониторинг», «В играх»: the settings of the readings over a game. Every change is applied and saved at once.
 (()=>{
-  const names={19:"Pause",33:"Page Up",34:"Page Down",35:"End",36:"Home",45:"Insert",46:"Delete",145:"Scroll Lock",192:"`"};
-  for(let i=0;i<24;i++)names[112+i]="F"+(i+1);
-  for(let i=0;i<10;i++)names[96+i]="Num "+i;
-  const letter=code=>code>=48&&code<=57||code>=65&&code<=90;
-  const nameOf=key=>[...[[2,"Ctrl"],[1,"Alt"],[4,"Shift"]].filter(([bit])=>key>>16&bit).map(m=>m[1]),letter(key&0xFFFF)?String.fromCharCode(key&0xFFFF):names[key&0xFFFF]||"клавиша "+(key&0xFFFF)].join(" + ");
-  const keyButton=$("#overlayKey"),corners=[...$("#overlayCorner").children],size=$("#overlaySize"),shade=$("#overlayShade"),every=$("#overlayEvery");
+  const corners=[...$("#overlayCorner").children],size=$("#overlaySize"),shade=$("#overlayShade"),every=$("#overlayEvery");
   const host=$("#overlayRows"),picture=$("#overlayPicture"),standardButton=$("#overlayStandard");
   const kinds={threads:"Загрузка потоков процессора",graph:"График времени кадров",gap:"Пустая строка"},MOST=30;
   const node=(tag,text,cls)=>{const n=document.createElement(tag);n.textContent=text||"";if(cls)n.className=cls;return n};
-  let own,asking=false,sent=0,standard=[],hardware={},choice,before; // `before`: the rows to go back to, right after the standard ones were taken
+  let own,sent=0,standard=[],hardware={},choice,before; // `before`: the rows to go back to, right after the standard ones were taken
   function show(){
     const on=$("#overlayOn");
     on.classList.toggle("on",own.on);on.setAttribute("aria-checked",String(own.on));
-    keyButton.textContent=asking?"Нажмите клавиши… Esc — отмена":nameOf(own.key);
+    picker.show();
     corners.forEach((b,i)=>{b.classList.toggle("on",i===own.corner);b.setAttribute("aria-pressed",String(i===own.corner))});
     for(const [range,value] of [[size,own.size],[shade,own.shade],[every,own.every]]){
       range.value=value;range.style.setProperty("--p",(value-range.min)/(range.max-range.min)*100+"%");
@@ -102,18 +97,7 @@
     range.oninput=()=>{own[name]=+range.value;sent=Date.now();show()};
     range.onchange=()=>change({[name]:+range.value});
   }
-  keyButton.onclick=()=>{asking=!asking;show()};
-  keyButton.onblur=()=>{asking=false;show()};
-  keyButton.onkeydown=e=>{
-    if(!asking)return;
-    e.preventDefault();e.stopPropagation();
-    if(e.key==="Escape"){asking=false;show();return}
-    if(["Control","Alt","Shift","Meta"].includes(e.key))return; // the rest of the combination is still to come
-    const held=e.ctrlKey*2|e.altKey*1|e.shiftKey*4,code=e.keyCode;
-    if(!letter(code)&&!names[code])return toast("Эту клавишу выбрать нельзя",true);
-    if((letter(code)||code===192)&&!(held&3))return toast("Добавьте Ctrl или Alt: одна буква нужна самой игре",true);
-    asking=false;change({key:held<<16|code});
-  };
+  const picker=keyPicker($("#overlayKey"),{key:()=>own.key,choose:key=>change({key}),alone:code=>!keyLetter(code)&&code!==192&&code!==32,why:"Добавьте Ctrl или Alt: одна буква нужна самой игре"});
   window.showOverlay=({settings,status,standard:usual,items,names:called,picture:image})=>{
     const known=JSON.stringify([own?.rows,hardware]);
     if(!choice){
@@ -126,7 +110,7 @@
       standardButton.textContent="Вернуть исходный вид";
     }
     standard=usual;hardware=called||hardware;
-    if(!own||Date.now()-sent>3000&&!asking){own=settings;show()} // an answer on its way may still have the old values
+    if(!own||Date.now()-sent>3000&&!picker.asking){own=settings;show()} // an answer on its way may still have the old values
     if(JSON.stringify([own.rows,hardware])!==known&&!host.contains(document.activeElement)||!host.children.length)draw(own.rows);
     if(image!=null){ // null: the sensors are being read, the last picture stays
       picture.hidden=!image;
@@ -135,7 +119,7 @@
     }
     const verdict=$("#overlayVerdict"),last=status.last,isGame=own.games?.[last]??status.isGame;
     $("#overlayStatus").textContent=!own.on?"":status.error?"Не получается: "+status.error:
-      (status.hidden?"Сейчас спрятано, вернуть — "+nameOf(own.key)+" в игре. ":"")+(last&&!isGame?"На весь экран была открыта программа "+last.split("\\").pop()+". Pulse не считает её игрой, поэтому показаний поверх неё нет.":
+      (status.hidden?"Сейчас спрятано, вернуть — "+keyName(own.key)+" в игре. ":"")+(last&&!isGame?"На весь экран была открыта программа "+last.split("\\").pop()+". Pulse не считает её игрой, поэтому показаний поверх неё нет.":
         status.game?"Последняя игра: "+status.game+".":"Запустите игру: показания появятся через две-три секунды.");
     verdict.hidden=!own.on||!last;
     verdict.textContent=isGame?"Это не игра":"Это игра";verdict.title=last||"";
